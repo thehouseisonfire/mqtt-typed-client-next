@@ -6,6 +6,8 @@ use mqtt_topic_engine::QoS;
 
 use super::error::MqttClientError;
 use super::protocol::BackendClient;
+use super::publish_options::{PublishOptions, PublishPropsWire};
+use super::receipt::{PublishOutcome, PublishReceipt};
 use crate::message_serializer::MessageSerializer;
 
 /// Typed MQTT publisher for a specific topic.
@@ -86,22 +88,43 @@ where F: MessageSerializer<T>
 		self.publish_with_retain_override(data, false).await
 	}
 
+	/// Publishes data with per-publish [`PublishOptions`] (QoS/retain overrides
+	/// and MQTT 5 properties).
+	///
+	/// Options left unset fall back to this publisher's configured QoS/retain.
+	/// On a v4 connection a publish that sets any MQTT 5 property is rejected
+	/// with a typed [`CapabilityError`](crate::errors::CapabilityError).
+	pub async fn publish_with(
+		&self,
+		data: &T,
+		opts: PublishOptions,
+	) -> Result<PublishReceipt, MqttClientError> {
+		let payload = self.serialize(data)?;
+		let wire = opts.into_wire(self.qos, self.retain);
+		self.client
+			.publish_raw(self.topic.as_str(), Bytes::from(payload), wire)
+			.await?;
+		Ok(PublishReceipt::immediate(PublishOutcome::success()))
+	}
+
+	fn serialize(&self, data: &T) -> Result<Vec<u8>, MqttClientError> {
+		self.serializer
+			.serialize(data)
+			.map_err(|e| MqttClientError::Serialization(format!("{e:?}")))
+	}
+
 	/// Internal helper to avoid code duplication
 	async fn publish_with_retain_override(
 		&self,
 		data: &T,
 		retain: bool,
 	) -> Result<(), MqttClientError> {
-		let payload = self
-			.serializer
-			.serialize(data)
-			.map_err(|e| MqttClientError::Serialization(format!("{e:?}")))?;
+		let payload = self.serialize(data)?;
 		self.client
 			.publish_raw(
 				self.topic.as_str(),
-				self.qos,
-				retain,
 				Bytes::from(payload),
+				PublishPropsWire::plain(self.qos, retain),
 			)
 			.await
 	}
@@ -112,7 +135,11 @@ where F: MessageSerializer<T>
 	/// Uses the same QoS level as configured for this publisher.
 	pub async fn clear_retained(&self) -> Result<(), MqttClientError> {
 		self.client
-			.publish_raw(self.topic.as_str(), self.qos, true, Bytes::new())
+			.publish_raw(
+				self.topic.as_str(),
+				Bytes::new(),
+				PublishPropsWire::plain(self.qos, true),
+			)
 			.await
 	}
 }

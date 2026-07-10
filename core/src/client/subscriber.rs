@@ -16,6 +16,7 @@ use crate::topic::topic_match::TopicMatch;
 /// arrived with it. `topic` and `meta` are shared (`Arc`) across every
 /// subscriber of the same publish; `payload` is this subscriber's own decoded
 /// value.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct IncomingMessage<T> {
 	/// The concrete topic the message arrived on (wildcards resolved).
@@ -26,9 +27,27 @@ pub struct IncomingMessage<T> {
 	pub payload: T,
 }
 
+impl<T> IncomingMessage<T> {
+	/// Construct an incoming message. The library builds these on the receive
+	/// path; it is public so downstream tests can construct one (the type is
+	/// `#[non_exhaustive]`, so a struct literal is not available off-crate).
+	pub fn new(
+		topic: Arc<TopicMatch>,
+		meta: Arc<MessageMeta>,
+		payload: T,
+	) -> Self {
+		Self {
+			topic,
+			meta,
+			payload,
+		}
+	}
+}
+
 /// A message arrived but its payload could not be deserialized. Carries the same
 /// context as [`IncomingMessage`] so a handler can still see which topic (and
 /// with what metadata) failed. The stream continues after this event.
+#[non_exhaustive]
 #[derive(Debug)]
 pub struct DecodeFailure<E> {
 	/// The concrete topic the undecodable message arrived on.
@@ -37,6 +56,19 @@ pub struct DecodeFailure<E> {
 	pub meta: Arc<MessageMeta>,
 	/// The deserialization error.
 	pub error: E,
+}
+
+impl<E> DecodeFailure<E> {
+	/// Construct a decode failure. Public so downstream tests can build one (the
+	/// type is `#[non_exhaustive]`, so a struct literal is not available
+	/// off-crate).
+	pub fn new(
+		topic: Arc<TopicMatch>,
+		meta: Arc<MessageMeta>,
+		error: E,
+	) -> Self {
+		Self { topic, meta, error }
+	}
 }
 
 /// A stream event from a typed subscriber (the value yielded by
@@ -111,11 +143,9 @@ where
 					}
 
 					return Some(match self.serializer.deserialize(&bytes) {
-						| Ok(value) => ReceiveEvent::Message(IncomingMessage {
-							topic,
-							meta,
-							payload: value,
-						}),
+						| Ok(value) => ReceiveEvent::Message(
+							IncomingMessage::new(topic, meta, value),
+						),
 						| Err(err) => {
 							warn!(
 								topic = %topic.topic_path(),
@@ -123,11 +153,9 @@ where
 								error = ?err,
 								"Failed to deserialize MQTT message payload"
 							);
-							ReceiveEvent::DecodeFailed(DecodeFailure {
-								topic,
-								meta,
-								error: err,
-							})
+							ReceiveEvent::DecodeFailed(DecodeFailure::new(
+								topic, meta, err,
+							))
 						}
 					});
 				}

@@ -9,7 +9,10 @@ use bytes::Bytes;
 use mqtt_topic_engine::QoS;
 use tracing::warn;
 
-use super::error::{ConnectionEstablishmentError, MqttClientError};
+use super::error::{
+	CapabilityError, ConnectionEstablishmentError, MqttClientError,
+};
+use super::publish_options::PublishPropsWire;
 use crate::connection_state::DisconnectReasonCode;
 use crate::message_meta::{Mqtt5Meta, RawMeta};
 
@@ -124,25 +127,46 @@ impl std::fmt::Display for BackendPollError {
 impl BackendClient {
 	/// Publish raw bytes to a concrete topic.
 	///
-	/// Interim signature (Step 1): the v5 arm sends empty properties. Step 3
-	/// widens this to carry a `PublishOptions`-derived property set plus the
-	/// capability check.
+	/// `wire` carries the resolved QoS/retain plus the optional v5 property
+	/// block. On a v4 connection a publish that carries any MQTT 5 property is
+	/// rejected with a typed [`CapabilityError`] — never silently dropped; the
+	/// v5 arm forwards the properties when present.
 	pub(crate) async fn publish_raw(
 		&self,
 		topic: &str,
-		qos: QoS,
-		retain: bool,
 		payload: Bytes,
+		wire: PublishPropsWire,
 	) -> Result<(), MqttClientError> {
 		match self {
-			| BackendClient::V4(client) => client
-				.publish(topic, qos.to_rumqttc(), retain, payload)
-				.await
-				.map_err(MqttClientError::from_backend_client_error),
-			| BackendClient::V5(client) => client
-				.publish_bytes(topic, qos.to_rumqttc_v5(), retain, payload)
-				.await
-				.map_err(MqttClientError::from_backend_v5_client_error),
+			| BackendClient::V4(client) => {
+				if wire.has_v5_fields() {
+					return Err(CapabilityError::RequiresV5 {
+						feature: "MQTT 5 publish properties",
+					}
+					.into());
+				}
+				let (qos, retain, _) = wire.into_parts();
+				client
+					.publish(topic, qos.to_rumqttc(), retain, payload)
+					.await
+					.map_err(MqttClientError::from_backend_client_error)
+			}
+			| BackendClient::V5(client) => match wire.into_parts() {
+				| (qos, retain, Some(props)) => client
+					.publish_bytes_with_properties(
+						topic,
+						qos.to_rumqttc_v5(),
+						retain,
+						payload,
+						props,
+					)
+					.await
+					.map_err(MqttClientError::from_backend_v5_client_error),
+				| (qos, retain, None) => client
+					.publish_bytes(topic, qos.to_rumqttc_v5(), retain, payload)
+					.await
+					.map_err(MqttClientError::from_backend_v5_client_error),
+			},
 		}
 	}
 
@@ -340,5 +364,53 @@ impl BackendEvent {
 			}
 			| _ => BackendEvent::Progress,
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use bytes::Bytes;
+	use mqtt_topic_engine::QoS;
+	use rumqttc::{AsyncClient, MqttOptions};
+
+	use super::BackendClient;
+	use crate::client::error::{CapabilityError, MqttClientError};
+	use crate::client::publish_options::{PublishOptions, PublishPropsWire};
+
+	/// A v4 client paired with its event loop. The loop is never polled but MUST
+	/// be kept alive by the caller: it owns the request-channel receiver, so
+	/// dropping it closes the channel and every `publish` then fails with
+	/// `RequestChannelClosed`.
+	fn v4_client() -> (BackendClient, rumqttc::EventLoop) {
+		let (client, eventloop) =
+			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
+		(BackendClient::V4(client), eventloop)
+	}
+
+	#[tokio::test]
+	async fn v4_publish_with_v5_property_is_capability_error() {
+		let (client, _eventloop) = v4_client();
+		let wire = PublishOptions::builder()
+			.content_type("application/json")
+			.build()
+			.into_wire(QoS::AtMostOnce, false);
+		let err = client
+			.publish_raw("t", Bytes::from_static(b"x"), wire)
+			.await
+			.expect_err("a v5 property on a v4 connection must be rejected");
+		assert!(matches!(
+			err,
+			MqttClientError::Capability(CapabilityError::RequiresV5 { .. })
+		));
+	}
+
+	#[tokio::test]
+	async fn v4_plain_publish_enqueues() {
+		let (client, _eventloop) = v4_client();
+		let wire = PublishPropsWire::plain(QoS::AtMostOnce, false);
+		client
+			.publish_raw("t", Bytes::from_static(b"x"), wire)
+			.await
+			.expect("a qos/retain-only publish is v4-legal and enqueues");
 	}
 }

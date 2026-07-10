@@ -13,8 +13,12 @@ pub mod error;
 pub mod last_will;
 /// Runtime protocol-backend abstraction over the v4/v5 rumqttc stacks
 pub(crate) mod protocol;
+/// Per-publish options (QoS, retain, MQTT 5 properties)
+pub mod publish_options;
 /// Typed MQTT publishers
 pub mod publisher;
+/// Publish receipts and outcomes
+pub mod receipt;
 /// Typed MQTT subscribers
 pub mod subscriber;
 /// Subscription builder for flexible configuration
@@ -30,11 +34,16 @@ pub use connection_options::{
 	SessionPolicy, TlsConfig, Transport,
 };
 pub use error::{
-	BackendError, ClientOperationError, ConnectReasonCode,
+	BackendError, CapabilityError, ClientOperationError, ConnectReasonCode,
 	ConnectionEstablishmentError, MqttClientError, UrlParseError,
 };
 pub use last_will::TypedLastWill;
+pub use publish_options::{PublishOptions, PublishOptionsBuilder};
 pub use publisher::MqttPublisher;
+pub use receipt::{
+	Mqtt5AckMeta, PubReasonCode, PublishOutcome, PublishReceipt,
+	PublishReceiptFuture,
+};
 pub use subscriber::{DecodeFailure, IncomingMessage, MqttSubscriber};
 pub use subscription_builder::SubscriptionBuilder;
 

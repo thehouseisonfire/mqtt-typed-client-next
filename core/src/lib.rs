@@ -146,6 +146,11 @@ pub use client::{
 	DecodeFailure, IncomingMessage, MqttPublisher, MqttSubscriber,
 	SubscriptionBuilder,
 };
+// Publish options and receipts
+pub use client::{
+	Mqtt5AckMeta, PubReasonCode, PublishOptions, PublishOptionsBuilder,
+	PublishOutcome, PublishReceipt, PublishReceiptFuture,
+};
 pub use connection::MqttConnection;
 // Observable connection lifecycle state
 pub use connection_state::{
@@ -267,7 +272,7 @@ pub mod errors {
 
 	// Client and connection errors
 	pub use crate::client::{
-		BackendError, ClientOperationError, ConnectReasonCode,
+		BackendError, CapabilityError, ClientOperationError, ConnectReasonCode,
 		ConnectionEstablishmentError, UrlParseError,
 	};
 	// High-level routing errors
