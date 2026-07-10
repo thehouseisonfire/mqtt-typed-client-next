@@ -220,20 +220,27 @@ impl BackendEventLoop {
 					| Ok(ev) => Ok(BackendEvent::from_v5(ev)),
 					// A v5 broker DISCONNECT does NOT arrive as
 					// `Ok(Incoming(Disconnect))` — the state machine turns it
-					// into `ServerDisconnect` on the poll ERROR path. Recover it
-					// as a graceful broker disconnect carrying the reason code,
-					// instead of treating it as a transient error to back off on.
+					// into `ServerDisconnect` on the poll ERROR path. A
+					// non-recoverable reason (auth, takeover, capability, our-fault
+					// protocol errors) terminates the loop gracefully with the
+					// code; a recoverable one (`reason_code` is Copy, so the guard
+					// doesn't consume the error) falls through to the `Err` arm so
+					// `run` backs off and reconnects, as for any dropped link.
 					| Err(rumqttc::v5::ConnectionError::MqttState(
 						rumqttc::v5::StateError::ServerDisconnect {
 							reason_code,
 							..
 						},
-					)) => Ok(BackendEvent::Disconnected {
-						initiator: DisconnectInitiator::Broker,
-						reason_code: Some(DisconnectReasonCode::from_v5(
-							reason_code,
-						)),
-					}),
+					)) if !DisconnectReasonCode::from_v5(reason_code)
+						.is_recoverable() =>
+					{
+						Ok(BackendEvent::Disconnected {
+							initiator: DisconnectInitiator::Broker,
+							reason_code: Some(DisconnectReasonCode::from_v5(
+								reason_code,
+							)),
+						})
+					}
 					| Err(e) => Err(BackendPollError::V5(e)),
 				}
 			}

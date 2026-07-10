@@ -264,10 +264,11 @@ pub enum ConnectionEstablishmentError {
 	///
 	/// Distinct from [`BrokerRejected`](Self::BrokerRejected) (a failed CONNACK):
 	/// here the broker tore the connection down with a v5 DISCONNECT. Only
-	/// reachable on MQTT 5; `reason_code` is `None` if the broker sent none.
+	/// reachable on MQTT 5, where the reason code is always present (a bare
+	/// DISCONNECT decodes as `NormalDisconnection`).
 	#[error("Broker disconnected during establishment: {reason_code:?}")]
 	BrokerDisconnected {
-		/// The v5 disconnect reason code, if the broker supplied one.
+		/// The v5 disconnect reason code.
 		reason_code: Option<DisconnectReasonCode>,
 	},
 }

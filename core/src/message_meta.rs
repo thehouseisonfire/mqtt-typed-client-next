@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use bytes::Bytes;
 use mqtt_topic_engine::QoS;
 
 /// Protocol metadata attached to an incoming MQTT message.
@@ -95,7 +94,7 @@ pub struct Mqtt5Meta {
 	/// User properties (ordered, duplicate keys allowed), as sent by the peer.
 	pub user_properties: Vec<(String, String)>,
 	/// Correlation data, echoed back on RPC-style responses.
-	pub correlation_data: Option<Bytes>,
+	pub correlation_data: Option<Vec<u8>>,
 	/// Topic a response should be published to (RPC request/response).
 	pub response_topic: Option<String>,
 	/// MIME-style content type describing the payload.
@@ -117,9 +116,11 @@ impl Mqtt5Meta {
 	) -> Self {
 		Self {
 			user_properties: props.user_properties,
-			correlation_data: props.correlation_data,
+			correlation_data: props.correlation_data.map(|b| b.to_vec()),
 			response_topic: props.response_topic,
 			content_type: props.content_type,
+			// MQTT 5 caps subscription identifiers at 268,435,455, so they always
+			// fit in u32 — the cast never truncates a spec-conformant value.
 			subscription_identifiers: props
 				.subscription_identifiers
 				.into_iter()
@@ -159,7 +160,7 @@ mod tests {
 			message_expiry_interval: Some(60),
 			topic_alias: Some(7),
 			response_topic: Some("resp/topic".into()),
-			correlation_data: Some(Bytes::from_static(b"corr")),
+			correlation_data: Some(bytes::Bytes::from_static(b"corr")),
 			user_properties: vec![("k".into(), "v".into())],
 			subscription_identifiers: vec![3, 9],
 			content_type: Some("application/json".into()),
@@ -169,7 +170,7 @@ mod tests {
 		assert_eq!(meta.payload_format, PayloadFormat::Utf8);
 		assert_eq!(meta.message_expiry, Some(Duration::from_secs(60)));
 		assert_eq!(meta.response_topic.as_deref(), Some("resp/topic"));
-		assert_eq!(meta.correlation_data, Some(Bytes::from_static(b"corr")));
+		assert_eq!(meta.correlation_data.as_deref(), Some(&b"corr"[..]));
 		assert_eq!(
 			meta.user_properties,
 			vec![("k".to_string(), "v".to_string())]

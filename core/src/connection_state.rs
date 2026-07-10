@@ -54,14 +54,15 @@ pub enum DisconnectReason {
 	/// (the outgoing-DISCONNECT path).
 	CleanShutdown,
 
-	/// The broker sent a DISCONNECT (the incoming-DISCONNECT path).
+	/// The broker sent a DISCONNECT with a non-recoverable reason (a recoverable
+	/// one triggers a reconnect instead of this terminal state).
 	///
-	/// `reason_code` carries the MQTT 5 disconnect reason code when the broker
-	/// supplied one; it is always `None` on MQTT 3.1.1 (which has no such code)
-	/// and may be `None` on v5 for a bare DISCONNECT.
+	/// `reason_code` is `None` on MQTT 3.1.1 (which has no disconnect reason
+	/// code) and always `Some` on MQTT 5 — a bare v5 DISCONNECT decodes as
+	/// `NormalDisconnection`, not an absent code.
 	#[non_exhaustive]
 	BrokerDisconnected {
-		/// The MQTT 5 disconnect reason code, if the broker sent one.
+		/// The MQTT 5 disconnect reason code (always present on v5).
 		reason_code: Option<DisconnectReasonCode>,
 	},
 
@@ -142,6 +143,40 @@ pub enum DisconnectReasonCode {
 }
 
 impl DisconnectReasonCode {
+	/// Whether a broker DISCONNECT with this code is worth reconnecting after.
+	///
+	/// Transient/advisory codes (server cycling, load shedding, rate limits, a
+	/// normal close) are recoverable: the client backs off and reconnects, as it
+	/// does for any dropped connection. Codes that reconnecting cannot fix or
+	/// would make worse are terminal:
+	/// - `SessionTakenOver` — another client owns the id; reconnecting starts a
+	///   takeover ping-pong.
+	/// - auth/redirect — `NotAuthorized`, `ServerMoved`.
+	/// - our-fault protocol/packet errors — reconnecting resends the same bad
+	///   data (`MalformedPacket`, `ProtocolError`, `TopicNameInvalid`, …).
+	/// - capability gaps — `*NotSupported`.
+	pub(crate) fn is_recoverable(self) -> bool {
+		!matches!(
+			self,
+			Self::MalformedPacket
+				| Self::ProtocolError
+				| Self::ImplementationSpecificError
+				| Self::NotAuthorized
+				| Self::SessionTakenOver
+				| Self::TopicFilterInvalid
+				| Self::TopicNameInvalid
+				| Self::TopicAliasInvalid
+				| Self::PacketTooLarge
+				| Self::PayloadFormatInvalid
+				| Self::RetainNotSupported
+				| Self::QoSNotSupported
+				| Self::ServerMoved
+				| Self::SharedSubscriptionNotSupported
+				| Self::SubscriptionIdentifiersNotSupported
+				| Self::WildcardSubscriptionsNotSupported
+		)
+	}
+
 	pub(crate) fn from_v5(
 		code: rumqttc::v5::mqttbytes::v5::DisconnectReasonCode,
 	) -> Self {
@@ -191,6 +226,23 @@ impl DisconnectReasonCode {
 #[cfg(test)]
 mod tests {
 	use super::DisconnectReasonCode;
+
+	#[test]
+	fn is_recoverable_policy() {
+		// Recoverable: transient / advisory.
+		assert!(DisconnectReasonCode::NormalDisconnection.is_recoverable());
+		assert!(DisconnectReasonCode::ServerShuttingDown.is_recoverable());
+		assert!(DisconnectReasonCode::ServerBusy.is_recoverable());
+		assert!(DisconnectReasonCode::ConnectionRateExceeded.is_recoverable());
+		// Terminal: reconnecting is futile or harmful.
+		assert!(!DisconnectReasonCode::SessionTakenOver.is_recoverable());
+		assert!(!DisconnectReasonCode::NotAuthorized.is_recoverable());
+		assert!(!DisconnectReasonCode::ServerMoved.is_recoverable());
+		assert!(
+			!DisconnectReasonCode::WildcardSubscriptionsNotSupported
+				.is_recoverable()
+		);
+	}
 
 	#[test]
 	fn disconnect_reason_from_v5_maps_key_codes() {

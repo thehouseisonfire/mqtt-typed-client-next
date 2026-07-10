@@ -530,9 +530,7 @@ impl ConnectionOptions {
 	) -> Result<(), MqttClientError> {
 		if is_persistent && self.client_id.is_empty() {
 			return Err(MqttClientError::ConfigurationValue(
-				"a persistent session (SessionPolicy::Resume / ResumeFor) \
-				 requires a non-empty client_id"
-					.into(),
+				"a persistent session requires a non-empty client_id".into(),
 			));
 		}
 		Ok(())

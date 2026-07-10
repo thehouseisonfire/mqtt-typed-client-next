@@ -134,9 +134,6 @@ pub mod topic;
 // === Core Public API ===
 // Main client types
 // SEMVER-EXEMPT raw backend access (escape hatch)
-// Re-exported so `Mqtt5Meta::correlation_data` (and the v5 publish options) can
-// be named/constructed without a version-matched `bytes` dependency of your own.
-pub use bytes::Bytes;
 #[cfg(feature = "unstable-backend-api")]
 pub use client::backend;
 pub use client::{
@@ -151,7 +148,9 @@ pub use client::{
 };
 pub use connection::MqttConnection;
 // Observable connection lifecycle state
-pub use connection_state::{ConnectionState, DisconnectReason};
+pub use connection_state::{
+	ConnectionState, DisconnectReason, DisconnectReasonCode,
+};
 // Per-message metadata
 pub use message_meta::{MessageMeta, Mqtt5Meta, PayloadFormat};
 // Message serialization
