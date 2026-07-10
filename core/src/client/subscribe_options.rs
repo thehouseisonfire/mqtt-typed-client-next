@@ -31,14 +31,14 @@ pub struct SubscribeOptions {
 	// `Filter` built in `build_v5_filter`. No reader exists until that wiring and
 	// a builder setter land, so they are `dead_code` by construction in 0.4 —
 	// present now only to keep the struct shape stable (additive setters later).
-	#[allow(dead_code)]
 	/// Subscription identifier echoed on matching deliveries (MQTT 5).
+	#[allow(dead_code)]
 	subscription_id: Option<usize>,
-	#[allow(dead_code)]
 	/// Shared-subscription group name (`$share/{group}/…`).
-	share_group: Option<String>,
 	#[allow(dead_code)]
+	share_group: Option<String>,
 	/// SUBSCRIBE user properties (MQTT 5).
+	#[allow(dead_code)]
 	user_properties: Vec<(String, String)>,
 }
 
