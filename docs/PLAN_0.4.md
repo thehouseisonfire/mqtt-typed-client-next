@@ -1,155 +1,172 @@
-# 0.4 Plan (draft)
+# 0.4 Plan
 
-*Split out of [PLAN_0.3.md](./PLAN_0.3.md) on 2026-07-10. These sections were
-designed during the 0.3 cycle but **deferred to 0.4**: clean addressable SubAck
-correlation requires the `rumqttc-v4-next` backend, whose audited fixes are not
-yet on crates.io. 0.3 shipped upstream-only.*
+*Reordered 2026-07-10. **0.4 = MQTT 5 protocol support on UPSTREAM `rumqttc::v5`**
+(already in the 0.3 dependency tree — rumqttc 0.25.1, edition 2021 / MSRV 1.64, no
+bump), **not** the `-next` fork. The detailed forward-proof type/API design lives in
+[PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md) — this file is the scope/ordering
+plan; the foundation doc is the design of record.*
 
-**The gating chain:** §6 backend swap → unblocks §3 SubAck surfacing (typed,
-addressable) → unblocks §2c resubscribe-failure surfacing. All three land
-together in 0.4 on the next backend; log-only half-measures on upstream were
-rejected (YAGNI — they would be rewritten). See the feasibility record in the
-0.3 research memory and
-[research/RUMQTTC_NEXT_AUDIT_2026.md](./research/RUMQTTC_NEXT_AUDIT_2026.md).
+## The reorder (why this replaces the old fork-first plan)
 
-**Backend-neutral design constraint (locked):** the public ack surface must NOT
-leak `rumqttc-v4-next` types (`SubscribeNotice` etc.). Expose our own
-`#[non_exhaustive]` types (`ReceiveEvent::SubscriptionLost`, a v5-shaped publish
-result); the backend stays behind the facade so a future backend switch (or the
-mqtt5 opt-in) is not a breaking change. This is why §1 de-leak shipped first in
-0.3.
+The old 0.4 plan gated everything on swapping to `rumqttc-v4-next` (a fork, blocked on
+a single pseudonymous maintainer publishing to crates.io). Verified 2026-07-10: upstream
+`rumqttc::v5` (`lib.rs:113`) is a near-complete MQTT-5 **protocol** implementation whose
+reconnect/state machine is structurally identical to upstream v4 (the most-used Rust
+MQTT client) — so it ships at v4-parity reliability with zero dependency/MSRV cost. The
+one thing it does NOT give is **addressable ack correlation**: `subscribe()`/`publish()`
+return `Ok(())` with no pkid (`v5/client.rs:113-125,268-279`), exactly like v4. The
+ecosystem lives without that.
 
-**Dependencies from 0.3 (already shipped):** §2b `ReceiveEvent` enum
-(`#[non_exhaustive]`, delivered per-subscriber) is the home for the new
-`SubscriptionLost` variant; §4 connection-state watch channel is live; the §1
-facade is in place.
+So 0.4 splits into two independent tracks:
 
----
+- **Track A (this release): MQTT 5 protocol on upstream v5.** Unblocked; a big
+  user-visible feature; the 0.3 facade was built for it (`MessageMeta.v5`,
+  `ProtocolVersion`, v5-superset reason-code enum, `?protocol=`).
+- **Track B (post-0.4, backend-gated): addressable ack correlation** (§"Ack track"
+  below). Deferred, not a blocker, and the 0.4 foundation reserves every slot it needs
+  so it lands with **no semver break**.
 
-## 3. Ack surfacing
+**Public API = Design A** (`research/DUAL_PROTOCOL_API_DESIGN_2026.md:9-14`): one unified
+surface, protocol chosen at connect, internal `enum BackendClient { V4, V5 }`, no
+protocol type-parameter, no split public modules, `#[mqtt_topic]` macro stays
+protocol-agnostic. Because upstream ships both protocols inside ONE crate, there is no
+diamond-dependency risk and `BackendClient` is a runtime enum with no cargo gate (see
+FOUNDATION §0).
 
-- **SubAck (minimal, backend-independent):** stop dropping
-  `SubAck.return_codes` — surface broker-side subscription rejection and QoS
-  downgrade (log + typed event/error to the subscriber).
-- **Must cover the RECONNECT path, not only `subscribe()`** (from r/rust
-  feedback, verified 2026-07-09). The initial-`subscribe()` surfacing and the
-  resubscribe-after-reconnect surfacing read the same `SubAck.return_codes`;
-  scoping SubAck to `subscribe()` only leaves the reconnect hole open. Honest
-  resubscribe-failure detection (§2c) *requires* this — so §3-on-the-reconnect-path
-  GATES §2c.
-- **Full correlation (publish → PUBACK/PUBCOMP future, subscribe → granted
-  QoS)** rides on the rumqttc-next backend (`publish_tracked`/`subscribe_tracked`,
-  returning a `SubscribeNotice` that correlates the SUBACK itself and resolves
-  per-filter failures as a typed error). Public shape: `publish()` returns a
-  future resolving to a v5-shaped result (reason code; `Success` on v4). Design
-  the public API backend-neutral; wire it to the notice layer when the backend
-  lands.
-- `PublishOptions` builder (`#[non_exhaustive]`, private fields):
-  qos + retain now; v5 knobs (expiry, user properties, content type) arrive
-  additively later. Replaces loose (qos, retain) args where public.
+**Backend-neutral constraint (locked):** the public surface must not leak
+`rumqttc`/`rumqttc-v5` types. This protects both the v4/v5 split now and the eventual
+ack-track backend swap later. This is why §1 de-leak shipped first in 0.3.
 
-> **Feasibility note (2026-07-10, read-only audit of rumqttc 0.25.1):** on
-> upstream, `client.subscribe().await` returns `Ok(())` with no pkid, and SUBACK
-> carries `pkid + return_codes` but not the topic filters — so addressable typed
-> delivery is only achievable via a fragile FIFO `pkid → topic` correlation over
-> `Outgoing::Subscribe(pkid)` that rests on unenforced invariants and cannot
-> signal a subscribe lost on reconnect. Rejected as the hack CLAUDE.md forbids.
-> The clean path is `rumqttc-v4-next`'s `subscribe_tracked() -> SubscribeNotice`
-> (§6).
+## A. Backend enum + v5 protocol (the foundation)
 
-## 2c. Resubscribe-failure surfacing (from r/rust feedback, verified 2026-07-09)
+The full design — `BackendClient`/`BackendEvent`, `PublishOptions`, generated
+`publish_with`, `Mqtt5Meta` fill, `PublishReceipt`, `SubscribeOptions`, capability
+errors, v5 session semantics, the subscribe-grant channel, and `#[non_exhaustive]`
+receive structs — is specified in **[PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md)**
+(10 forward-proof points, design→critic done, verdict SOUND). Highlights:
 
-**The real reconnect gap.** After a session-less reconnect we call
-`resubscribe_all()`, but its result is invisible and never acted on. Three
-stacked defects (`subscription_manager.rs:479-511`, `async_client.rs:153-158` —
-line numbers from the 0.3 tree; re-verify):
+- No MSRV/edition bump; same `rumqttc` crate, same features, no new transitive tree.
+- One deliberate macro break: generated `publish()` return `Result<(), _>` →
+  `Result<PublishReceipt, _>` + additive `publish_with(opts)`. This is the *sole*
+  `macros/` change in 0.4.
+- Every deferred feature (RPC, shared-subs, ack-track, profiles) lands additively —
+  proven point-by-point in the foundation doc.
 
-1. **The `Ok` arm is a lie.** rumqttc's `client.subscribe().await == Ok(_)` means
-   "enqueued onto the event-loop channel", NOT "broker accepted". A broker that
-   rejects the subscription (SUBACK `0x80`) or silently downgrades QoS produces
-   `Ok` here. So `failed_topics` only ever catches `ClientError` (channel
-   closed/full) — i.e. the client is already dead. The failure that matters
-   (broker refuses the resubscribe) is completely invisible. **Cannot be fixed
-   without §3 SubAck surfacing on the reconnect path** — that gates this section.
-2. **The error carries no data.** `failed_topics` is collected then discarded;
-   the function returns the unit `SubscriptionError::ResubscribeFailed`. Which
-   topics failed is lost.
-3. **Nobody consumes it.** `async_client.rs` does `.inspect_err(|e| error!(...))`
-   and continues — no retry, no state change, no notification. An affected
-   `Subscriber<T>` looks healthy and simply never receives another message.
+## 3a. SubAck reason-code surfacing — non-addressable (in 0.4)
 
-**Home: the `ReceiveEvent` enum (§2b, shipped in 0.3), NOT `ConnectionState`.**
-It is already `#[non_exhaustive]`, already carries this class of "stream alive
-but you lost something" event (`Lagged`), is delivered to exactly the affected
-subscriber, and has no external users yet. Add a variant (name a strawman):
+Stop dropping `SubAck.return_codes`. Upstream v5 pushes the whole packet onto the event
+queue (`v5/state.rs:206`), so the poller observes
+`Event::Incoming(SubAck { pkid, return_codes, properties })`; `SubscribeReasonCode`
+carries the full v5 set (`v5/mqttbytes/v5/suback.rs:81-94`). Surface "broker rejected /
+downgraded a subscription (with reason codes)" — on **both** the initial `subscribe()`
+and the reconnect-resubscribe path (they hit the same `Incoming(SubAck)`; there is no
+separate reconnect code path).
 
-```rust
-ReceiveEvent::SubscriptionLost { reason: ... }  // broker refused to restore this subscription
-```
+**Non-addressable at this layer.** SubAck carries pkid + codes but not the topic filters,
+and the subscribe pkid is not soundly correlatable under load (`v5/state.rs:595,614`
+share the publish pkid counter with no cross-check — the "subscribe pkid reuse" hazard).
+So 0.4 surfaces this as a **connection-level** event/log, not per-subscriber. Addressable
+per-subscriber delivery is §3b.
 
-**Mechanical prerequisite:** `get_topics_for_resubscribe()`
-(`mqtt-topic-engine/src/topic_router.rs:278`) returns `HashMap<ArcStr, QoS>` —
-pattern→QoS with NO reverse mapping to the subscriber IDs that must be notified.
-`TopicRouter` has the data (`self.subscriptions`), it just isn't returned.
-Changing that return type **touches `mqtt-topic-engine`** (published standalone
-→ version bump).
+## 3b. Addressable ack surfacing → Ack track (deferred)
 
-**Retry policy (open, lean (a)):** (a) mark the subscription lost + notify;
-(b) bounded retry with backoff then notify. Lean (a) for the 0.4 landing —
-without SubAck confirmation a retry cannot tell success from failure, so it is
-just a louder no-op. At minimum: do not silently continue.
+- `subscribe()` → granted QoS, and `publish()` → PUBACK/PUBCOMP future, correlated to the
+  specific subscriber/message. Requires the tracked-notice backend
+  (`subscribe_tracked`/`publish_tracked` returning a notice that correlates the ack
+  itself). See §"Ack track".
+- **Forward-proofed in the foundation:** the reserved `PublishReceipt` (FOUNDATION §5)
+  and `ReceiveEvent::{SubscriptionGranted,SubscriptionLost}` variants (FOUNDATION §9)
+  fill in with real reason codes when the backend lands — no signature change.
 
-## 6. Backend switch to rumqttc-v4-next (decision: adopt-with-mitigations)
+## 2c. Resubscribe-failure surfacing — re-scoped
 
-- Swap `rumqttc` → `rumqttc-v4-next` **pinned to an audited git rev / next
-  audited release** (crates.io 0.33.2 lacks audited fixes — see audit doc).
-  Migration recipe validated by the maintainer's port (S–M, ~1 day):
-  builder construction, `Broker::tcp`, `PublishOptions`, `Bytes` topics
-  (reject non-UTF-8, do NOT `from_utf8_lossy`), explicit-transport story for
-  `mqtts://`/`wss://` URLs. MSRV → 1.89, edition 2024 implications.
-- Timing gate: coordinate with "eagle" (mqtt-typed-client-next#1) first; his
-  response may add a QoS-downgrade PR and a crates.io release. **The hard blocker
-  is a crates.io release** carrying the `[Unreleased]` work — `cargo` forbids
-  publishing a crate with a git dependency (even optional/feature-gated), so
-  until the next backend is on crates.io we cannot publish 0.4 against it.
-- **Expose behind a feature flag**, default backend = upstream rumqttc (stable,
-  on crates.io); next behind an opt-in feature with backend-neutral public ack
-  types (feature switches the impl, not the public API — avoids semver churn).
-  `mqtt-topic-engine`'s rumqttc-interop feature gains a `-next` variant so
-  upstream-rumqttc users keep working.
-- **Fallbacks if eagle never publishes** (bus factor 1, pseudonymous):
-  (a) own-publish the next fork under our crate name (audit contingency #4 —
-  cheapest, keeps our API, Apache-2.0 verified) ≫ (b) migrate to `mqtt5`
-  (LabOverWire/mqtt-lib — full rewrite, swaps one bus-factor-1 dep for another,
-  but IS on crates.io). mqtt5 = 0.4+ experimental opt-in only, not primary.
-  Full multi-backend trait abstraction = premature (both audit docs), don't
-  build yet.
-- This is also what answers the user-facing "what happens to a publish issued
-  mid-outage?" question: inflight QoS 1/2 replay and offline queueing live in
-  rumqttc's `EventLoop`/`state.rs`, and the `-next` audit
-  (`research/RUMQTTC_NEXT_AUDIT_2026.md:25-28`) confirms reconnect retransmission
-  with notice senders preserved + `SessionReset` on session loss. On upstream
-  rumqttc today we cannot honestly state the outcome; §6 makes it answerable. (An
-  own managed offline queue stays out of scope — see the standing negative
-  decision in `research/CLIENT_LIBRARY_LANDSCAPE_2026.md`.)
+**The real reconnect gap.** After a session-less reconnect we call `resubscribe_all()`,
+but its result is invisible (`subscription_manager.rs:489-521`, `async_client.rs:153-158`
+— re-verify line numbers against the current tree). Three stacked defects:
 
-## Order of work (0.4)
+1. **The `Ok` arm is a lie.** `client.subscribe().await == Ok(_)` means "enqueued", not
+   "broker accepted". A broker that rejects (SUBACK `0x80`) or downgrades QoS still
+   produces `Ok`. Fixed by §3a (SubAck surfacing on the reconnect path).
+2. **The error carries no data.** `failed_topics` is collected then discarded.
+3. **Nobody consumes it.** `async_client.rs` does `.inspect_err(error!)` and continues —
+   no retry, no state change, no notification. An affected `Subscriber<T>` looks healthy
+   and never receives another message.
 
-1. §6 backend swap to `rumqttc-v4-next` behind a feature flag (gated on the
-   eagle coordination outcome + the next backend reaching crates.io).
-2. §3 typed SubAck surfacing on the next backend (`subscribe()` AND the
-   reconnect/resubscribe path) via `subscribe_tracked`/`SubscribeNotice`,
-   surfaced through backend-neutral public types.
-3. §2c resubscribe-failure surfacing — `ReceiveEvent::SubscriptionLost` on the
-   affected subscriber; gated on step 2. Touches `mqtt-topic-engine`
-   (return-type change → version bump).
-4. `PublishOptions` builder + publish-ack future (v5-shaped result).
+**0.4 deliverable (upstream v5, non-addressable):** (i) stop silently continuing after
+`resubscribe_all()`; (ii) surface a **connection-level** "subscription(s) rejected/
+downgraded on reconnect, reasons: […]" event/log, via §3a.
+
+**Deferred to the ack track (addressable):** per-subscriber
+`ReceiveEvent::SubscriptionLost { reason }` delivered to exactly the affected
+`Subscriber<T>` — the variant is already reserved (FOUNDATION §9). Its mechanical
+prerequisite (`get_topics_for_resubscribe()` returning subscriber-id reverse-mapping,
+`mqtt-topic-engine/src/topic_router.rs` — touches the standalone engine → version bump)
+is an ack-track task, not a 0.4 one.
+
+## Ack track (post-0.4): backend switch to a tracked-notice backend
+
+*Formerly the fork-first §6. Re-scoped: this is Track B, deferred, and no longer gates
+MQTT 5. Upstream v5 already answers the "publish mid-outage" question at v4 reliability
+(FOUNDATION §1 / research Q1); the tracked backend is needed only for addressable
+**confirmation**, not baseline reliability.*
+
+- **Backend:** `rumqttc-v4-next`/`-v5-next` (the fork, `subscribe_tracked`/
+  `publish_tracked` + typed `SubAckFailure`) or the `mqtt5` crate. Audited:
+  `research/RUMQTTC_NEXT_AUDIT_2026.md` (verdict adopt-with-mitigations),
+  `research/MQTT5_CRATE_EVALUATION_2026.md` (mqtt5 = experimental opt-in only).
+- **Hard blocker:** a crates.io release carrying the fork's `[Unreleased]` tracked-notice
+  work — `cargo` forbids publishing a crate with a git dependency. Until then 0.4-B
+  cannot publish against it.
+- **How it plugs in:** an **additive third `BackendClient` arm** behind a `backend-tracked`
+  feature, filling the reserved `BackendEvent::AckNotice` / `PublishReceipt::Tracked` /
+  `ReceiveEvent::{SubscriptionGranted,SubscriptionLost}` slots. No public type changes
+  (FOUNDATION §1c/§5c/§9c). Default backend stays upstream.
+- **Mitigations** (from the audit): pin an audited git rev, treat every upgrade as a
+  supply-chain event (diff `state.rs`/`eventloop.rs`), keep the backend 100% behind the
+  facade (done in 0.3), Apache-2.0 vendoring contingency if the maintainer vanishes.
+- **Fallbacks if eagle never publishes** (bus factor 1): (a) own-publish the fork under
+  our crate name (cheapest, keeps our API, Apache-2.0 verified) ≫ (b) migrate to `mqtt5`
+  (full rewrite, swaps one bus-factor-1 dep for another, but IS on crates.io). Full
+  multi-backend trait abstraction = premature.
+
+## Order of work (0.4, Track A)
+
+1. `BackendClient` enum + config converters (`to_backend_v5`) + error/QoS `From` impls +
+   capability-error mechanism (FOUNDATION §1/§7/§8). Backend-neutral facade already in 0.3.
+2. v5 event-loop normalization → `BackendEvent`; populate `Mqtt5Meta` (FOUNDATION §1/§4).
+3. Publish path: `PublishOptions` + generated `publish_with` + `PublishReceipt`
+   (synthesized `Success`) (FOUNDATION §2/§3/§5). Add `#[non_exhaustive]` + `::new` to
+   `IncomingMessage`/`DecodeFailure` (FOUNDATION §10).
+4. Subscribe path: `SubscribeOptions` slot; reserve the `ReceiveEvent` grant variants +
+   `SubReasonCode` types (FOUNDATION §6/§9).
+5. §3a + §2c-minimal: non-addressable SubAck reason-code surfacing (initial + reconnect)
+   via `Event::Incoming(SubAck)`.
+6. Ship 0.4.
+
+**Ack track (post-0.4, separate):** fork/mqtt5 backend on crates.io → third
+`BackendClient` arm → `subscribe_tracked`/`publish_tracked` → fill the reserved slots
+(addressable `SubscriptionLost`, publish ack-future, granted QoS).
+
+## Documented "not in 0.4"
+
+- **Enhanced AUTH exchange (AUTH packet, SCRAM/JWT).** Upstream v5 is decode-only: the
+  `Auth` struct exists but `Request` has no `Auth` variant and an incoming AUTH tears the
+  connection down (`v5/state.rs:219-222`). Only CONNECT-time `authentication_method`/
+  `authentication_data` work. Document as unsupported; reject early at config time via the
+  capability-error mechanism (FOUNDATION §7).
+- **Addressable ack correlation** — the ack track (§3b, above).
+- **Additive v5 features left reserved** (fields/slots present, not wired): topic-alias
+  management as a knob, per-filter subscribe options (no_local, retain-as-published,
+  retain-handling, subscription-id, `$share`), profiles, `Topic`/`TopicFilter` split,
+  subscription-id fast-dispatch, AsyncAPI export. RPC (`#[mqtt_rpc]`) is a separate 0.5+
+  track — the foundation reserves its hooks (`response_topic`/`correlation_data` on both
+  send and receive) so it lands with no core change.
 
 ## Open items (external)
 
-- eagle's response to mqtt-typed-client-next#1 (coordination). Pinged 2026-07-10
-  with the crates.io-release timeline question; answered our upstream #1056/#1057
-  but not yet the coordination issue.
+- eagle's response to mqtt-typed-client-next#1 (fork crates.io-release timeline). Pinged
+  2026-07-10; answered our upstream #1056/#1057 but not the coordination issue. **No
+  longer 0.4-blocking** — it gates only Track B.
 - Fallback ladder above if the coordination stalls.
-- LabOverWire/mqtt-lib#100 RESOLVED (broker gated behind `broker` feature, ships
-  mqtt5 0.36.0) — positive signal for mqtt5 as a 0.4+ opt-in backend.
+- LabOverWire/mqtt-lib#100 RESOLVED (broker gated behind `broker` feature, mqtt5 0.36.0)
+  — positive signal for mqtt5 as a Track-B opt-in backend.

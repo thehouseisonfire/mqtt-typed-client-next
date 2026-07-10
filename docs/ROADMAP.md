@@ -2,9 +2,18 @@
 
 *This document outlines the long-term vision for mqtt-typed-client development. Items are grouped by theme rather than strict version numbers.*
 
-*Deep-dive research backing several of these items (MQTT v5, ack correlation, `no_std`) lives in [FUTURE_WORK_RESEARCH.md](./FUTURE_WORK_RESEARCH.md).*
+*Deep-dive research backing several of these items (MQTT v5, ack correlation, `no_std`) lives in [FUTURE_WORK_RESEARCH.md](./FUTURE_WORK_RESEARCH.md). The 0.4 protocol plan is [PLAN_0.4.md](./PLAN_0.4.md); its forward-proof type/API design is [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md).*
 
 ## Core Protocol Enhancements
+
+- [ ] **MQTT 5 protocol support** (0.4) — on **upstream `rumqttc::v5`** (already in the
+  0.3 dependency tree; no MSRV/edition bump), via Design A: one unified surface, protocol
+  chosen at connect, internal `enum BackendClient { V4, V5 }`. Delivers user properties,
+  session expiry, subscription identifiers, shared-subs `$share`, topic aliases (internal),
+  correlation data / response topic, retain handling, receive-maximum, and v5 reason codes.
+  Public v5 receive data rides `MessageMeta.v5` (the slot shipped in 0.3). See
+  [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md). **Not in 0.4:** enhanced AUTH exchange
+  (upstream v5 is decode-only); addressable ack correlation (the ack track below).
 
 - [x] **Add retain, qos, dup flags to incoming message metadata** — **DONE (shipped 0.3 as `MessageMeta`)**  
   Delivered as `MessageMeta` (`qos`, `retain`, `dup`, plus a reserved `v5` slot),
@@ -12,18 +21,26 @@
   `#[mqtt_topic]` structs — the auto-populated `topic: Arc<TopicMatch>` pattern
   this item anticipated.
 
-- [ ] **Add subscription acknowledgment confirmation** (0.4)  
-  Currently `subscribe()` doesn't analyze subscription results — `SubAck.return_codes`
-  (where the broker can reject a subscription or downgrade QoS) are silently dropped.
-  Minimal surfacing needs no rumqttc changes; reliable per-request correlation requires
-  a fork (source-verified 2026-07-08, see FUTURE_WORK_RESEARCH.md §2 — subscribe pkid
-  reuse makes fork-free correlation unsound under load).
+- [ ] **Subscription acknowledgment — non-addressable surfacing** (0.4)  
+  On upstream v5 the `SubAck` reason codes are observable in `Event::Incoming(SubAck)`
+  (source-verified `v5/mqttbytes/v5/suback.rs:5-10,81-94`), so 0.4 stops silently dropping
+  them and surfaces "broker rejected / downgraded a subscription (reason codes)" — on both
+  the initial `subscribe()` and the reconnect-resubscribe path. **Non-addressable** at this
+  layer (SubAck carries pkid + codes but not the topic filters, and the subscribe pkid is
+  not soundly correlatable under load — FUTURE_WORK_RESEARCH.md §2). Forward-proofed: the
+  reserved `ReceiveEvent::{SubscriptionGranted,SubscriptionLost}` variants
+  ([PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md) §9) become **addressable** per-subscriber
+  when the ack track lands — with no signature change.
 
-- [ ] **Add publish acknowledgment confirmation** (0.4)  
-  Currently we don't know when the broker has actually confirmed message publication
-  (according to QoS level). Decision: thin fork of rumqttc carrying an ack-notification
-  channel (source-verified analysis in FUTURE_WORK_RESEARCH.md §2; a fork-free
-  pkid-aware wrapper is possible for publishes but fragile).
+- [ ] **Addressable ack correlation — the ack track** (post-0.4, backend-gated)  
+  Real publish→PUBACK/PUBCOMP futures, `subscribe()`→granted-QoS, and per-subscriber
+  `SubscriptionLost` require a tracked-notice backend (the `rumqttc-v4-next` fork or the
+  `mqtt5` crate). Upstream v5 `publish()`/`subscribe()` return `Ok(())` with no pkid
+  (`v5/client.rs:113-125,268-279`), same as v4 — so this cannot ride upstream. Lands as an
+  **additive third `BackendClient` arm** on the 0.4 foundation, filling the reserved
+  `AckNotice` / `PublishReceipt::Tracked` / `SubscriptionGranted` slots — **no semver break**.
+  Blocked on the fork reaching crates.io (see PLAN_0.4.md §"Ack track"); fallback ladder
+  own-publish ≫ mqtt5.
 
 ## Performance & Optimization
 
@@ -88,7 +105,10 @@
   usual "stay on 2021 for a lower MSRV" reason no longer applies to them and
   the migration cost is near zero. No 2024 feature is needed today, so this is
   pure housekeeping (`cargo fix --edition` + review the temporary-scope / RPIT
-  capture semantic changes), deferred to a future release. Keep
+  capture semantic changes), deferred to a future release. Note: the 0.4 upstream-v5
+  backend does **not** force this — `rumqttc` 0.25.1 is edition 2021 / MSRV 1.64, so the
+  v5 work is decoupled from the edition migration (unlike the `-next` fork, which is
+  edition 2024 / MSRV 1.89). Keep
   `mqtt-topic-engine` on edition 2021 deliberately: it publishes standalone
   with MSRV 1.82, and a low MSRV has value for embedded/standalone consumers
   (2024 would force it up to 1.85).
