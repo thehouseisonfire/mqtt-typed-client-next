@@ -137,22 +137,24 @@ impl BackendClient {
 		payload: Bytes,
 		wire: PublishPropsWire,
 	) -> Result<(), MqttClientError> {
+		let PublishPropsWire { qos, retain, v5 } = wire;
 		match self {
 			| BackendClient::V4(client) => {
-				if wire.has_v5_fields() {
+				// A v5 property on a v4 connection is a hard capability error,
+				// never a silent drop.
+				if v5.is_some() {
 					return Err(CapabilityError::RequiresV5 {
 						feature: "MQTT 5 publish properties",
 					}
 					.into());
 				}
-				let (qos, retain, _) = wire.into_parts();
 				client
 					.publish(topic, qos.to_rumqttc(), retain, payload)
 					.await
 					.map_err(MqttClientError::from_backend_client_error)
 			}
-			| BackendClient::V5(client) => match wire.into_parts() {
-				| (qos, retain, Some(props)) => client
+			| BackendClient::V5(client) => match v5 {
+				| Some(props) => client
 					.publish_bytes_with_properties(
 						topic,
 						qos.to_rumqttc_v5(),
@@ -162,7 +164,7 @@ impl BackendClient {
 					)
 					.await
 					.map_err(MqttClientError::from_backend_v5_client_error),
-				| (qos, retain, None) => client
+				| None => client
 					.publish_bytes(topic, qos.to_rumqttc_v5(), retain, payload)
 					.await
 					.map_err(MqttClientError::from_backend_v5_client_error),

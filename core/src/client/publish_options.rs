@@ -57,17 +57,7 @@ impl PublishOptions {
 		let qos = self.qos.unwrap_or(default_qos);
 		let retain = self.retain.unwrap_or(default_retain);
 
-		// `qos`/`retain` are PUBLISH-header fields, not v5 properties, so they
-		// never count here — a qos/retain-only publish stays v4-legal (M6b).
-		let has_v5 = self.message_expiry.is_some()
-			|| !self.user_properties.is_empty()
-			|| self.content_type.is_some()
-			|| self.payload_format != PayloadFormat::Unspecified
-			|| self.response_topic.is_some()
-			|| self.correlation_data.is_some()
-			|| self.topic_alias.is_some();
-
-		let v5 = has_v5.then(|| PublishProperties {
+		let props = PublishProperties {
 			payload_format_indicator: match self.payload_format {
 				| PayloadFormat::Utf8 => Some(1),
 				| PayloadFormat::Unspecified => None,
@@ -81,7 +71,15 @@ impl PublishOptions {
 			// broker→client only.
 			subscription_identifiers: Vec::new(),
 			content_type: self.content_type,
-		});
+		};
+
+		// Derive "carries a v5 property" from the built block rather than a
+		// parallel field list: an all-default block means nothing v5-specific was
+		// set, so the publish stays v4-legal (`qos`/`retain` are PUBLISH-header
+		// fields, not v5 properties — M6b). This is the single source of truth for
+		// the v4 capability check, so a newly mapped property can never silently
+		// bypass it.
+		let v5 = (props != PublishProperties::default()).then_some(props);
 
 		PublishPropsWire { qos, retain, v5 }
 	}
@@ -156,7 +154,7 @@ impl PublishOptionsBuilder {
 		self
 	}
 
-	/// Finish building.
+	/// Consume the builder and return the assembled [`PublishOptions`].
 	pub fn build(self) -> PublishOptions {
 		self.opts
 	}
@@ -164,11 +162,12 @@ impl PublishOptionsBuilder {
 
 /// Backend-facing resolved publish parameters: QoS/retain flattened against the
 /// publisher defaults, plus the v5 property block. `v5` is `Some` iff at least
-/// one MQTT 5 property was set — which is exactly the capability-check predicate.
+/// one MQTT 5 property was set — which is exactly the v4 capability-check
+/// predicate (`v5.is_some()`). The backend consumes this by destructuring.
 pub(crate) struct PublishPropsWire {
 	pub(crate) qos: QoS,
 	pub(crate) retain: bool,
-	v5: Option<PublishProperties>,
+	pub(crate) v5: Option<PublishProperties>,
 }
 
 impl PublishPropsWire {
@@ -180,17 +179,6 @@ impl PublishPropsWire {
 			retain,
 			v5: None,
 		}
-	}
-
-	/// Whether this publish carries any MQTT 5 property (drives the v4
-	/// capability check).
-	pub(crate) fn has_v5_fields(&self) -> bool {
-		self.v5.is_some()
-	}
-
-	/// Consume into `(qos, retain, v5_properties)` for backend dispatch.
-	pub(crate) fn into_parts(self) -> (QoS, bool, Option<PublishProperties>) {
-		(self.qos, self.retain, self.v5)
 	}
 }
 
@@ -206,7 +194,7 @@ mod tests {
 			.retain(true)
 			.build()
 			.into_wire(QoS::AtMostOnce, false);
-		assert!(!wire.has_v5_fields());
+		assert!(wire.v5.is_none());
 		assert_eq!(wire.qos, QoS::AtLeastOnce);
 		assert!(wire.retain);
 	}
@@ -216,7 +204,7 @@ mod tests {
 		let wire = PublishOptions::default().into_wire(QoS::ExactlyOnce, true);
 		assert_eq!(wire.qos, QoS::ExactlyOnce);
 		assert!(wire.retain);
-		assert!(!wire.has_v5_fields());
+		assert!(wire.v5.is_none());
 	}
 
 	#[test]
@@ -230,10 +218,7 @@ mod tests {
 			.correlation_data(b"corr".to_vec())
 			.build();
 		let wire = opts.into_wire(QoS::AtMostOnce, false);
-		assert!(wire.has_v5_fields());
-
-		let (_, _, v5) = wire.into_parts();
-		let props = v5.expect("v5 properties present");
+		let props = wire.v5.expect("v5 properties present");
 		assert_eq!(props.payload_format_indicator, Some(1));
 		assert_eq!(props.message_expiry_interval, Some(60));
 		assert_eq!(props.response_topic.as_deref(), Some("resp/topic"));
@@ -247,43 +232,29 @@ mod tests {
 	}
 
 	#[test]
-	fn each_v5_field_alone_trips_has_v5_fields() {
-		let base = || PublishOptions::builder();
-		assert!(
-			base()
+	fn each_v5_field_alone_trips_capability_predicate() {
+		let has_v5 = |opts: PublishOptions| {
+			opts.into_wire(QoS::AtMostOnce, false).v5.is_some()
+		};
+		assert!(has_v5(
+			PublishOptions::builder()
 				.message_expiry(Duration::from_secs(1))
 				.build()
-				.into_wire(QoS::AtMostOnce, false)
-				.has_v5_fields()
-		);
-		assert!(
-			base()
-				.content_type("x")
-				.build()
-				.into_wire(QoS::AtMostOnce, false)
-				.has_v5_fields()
-		);
-		assert!(
-			base()
-				.response_topic("x")
-				.build()
-				.into_wire(QoS::AtMostOnce, false)
-				.has_v5_fields()
-		);
-		assert!(
-			base()
+		));
+		assert!(has_v5(PublishOptions::builder().content_type("x").build()));
+		assert!(has_v5(
+			PublishOptions::builder().response_topic("x").build()
+		));
+		assert!(has_v5(
+			PublishOptions::builder()
 				.correlation_data(vec![1u8])
 				.build()
-				.into_wire(QoS::AtMostOnce, false)
-				.has_v5_fields()
-		);
-		assert!(
-			base()
+		));
+		assert!(has_v5(
+			PublishOptions::builder()
 				.payload_format(PayloadFormat::Utf8)
 				.build()
-				.into_wire(QoS::AtMostOnce, false)
-				.has_v5_fields()
-		);
+		));
 	}
 
 	#[test]
@@ -292,7 +263,6 @@ mod tests {
 			.message_expiry(Duration::from_millis(1))
 			.build()
 			.into_wire(QoS::AtMostOnce, false);
-		let (_, _, v5) = wire.into_parts();
-		assert_eq!(v5.unwrap().message_expiry_interval, Some(1));
+		assert_eq!(wire.v5.unwrap().message_expiry_interval, Some(1));
 	}
 }
