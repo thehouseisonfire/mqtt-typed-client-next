@@ -147,6 +147,20 @@ where F: Default + Clone + Send + Sync + 'static
 						session_present,
 					});
 				}
+				// A v5 broker DISCONNECT during the handshake surfaces as a
+				// normalized `Disconnected` (see `BackendEventLoop::poll`); fail
+				// fast with its reason code instead of looping until timeout.
+				| Ok(BackendEvent::Disconnected {
+					initiator: DisconnectInitiator::Broker,
+					reason_code,
+				}) => {
+					debug!(reason_code = ?reason_code, "Broker disconnected during bootstrap");
+					return Err(
+						ConnectionEstablishmentError::BrokerDisconnected {
+							reason_code,
+						},
+					);
+				}
 				| Ok(_) => {
 					debug!("Bootstrap phase event");
 				}
@@ -241,13 +255,15 @@ where F: Default + Clone + Send + Sync + 'static
 				}
 				| Ok(BackendEvent::Disconnected {
 					initiator: DisconnectInitiator::Broker,
+					reason_code,
 				}) => {
-					info!("Received MQTT Disconnect packet from server");
+					info!(reason_code = ?reason_code, "Received MQTT Disconnect packet from server");
 					// Server initiated disconnect - terminate gracefully
-					break DisconnectReason::BrokerDisconnected {};
+					break DisconnectReason::BrokerDisconnected { reason_code };
 				}
 				| Ok(BackendEvent::Disconnected {
 					initiator: DisconnectInitiator::Client,
+					reason_code: _,
 				}) => {
 					info!("Sent MQTT Disconnect packet to server");
 					// Client initiated disconnect (via shutdown()) - terminate gracefully

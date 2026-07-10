@@ -403,17 +403,7 @@ impl ConnectionOptions {
 					.into(),
 			));
 		}
-		// rumqttc's set_keep_alive asserts (zero | >= 1s); validate instead
-		// of inheriting the panic.
-		if !self.keep_alive.is_zero()
-			&& self.keep_alive < Duration::from_secs(1)
-		{
-			return Err(MqttClientError::ConfigurationValue(format!(
-				"keep_alive must be zero (disabled) or at least 1 second, got \
-				 {:?}",
-				self.keep_alive
-			)));
-		}
+		self.validate_keep_alive()?;
 		let clean_session = match self.session {
 			| SessionPolicy::CleanPerConnection => true,
 			| SessionPolicy::Resume => false,
@@ -424,14 +414,7 @@ impl ConnectionOptions {
 				.into());
 			}
 		};
-		// rumqttc's set_clean_session asserts a non-empty client_id.
-		if !clean_session && self.client_id.is_empty() {
-			return Err(MqttClientError::ConfigurationValue(
-				"a persistent session (SessionPolicy::Resume) requires a \
-				 non-empty client_id"
-					.into(),
-			));
-		}
+		self.validate_persistent_client_id(!clean_session)?;
 
 		let mut opts = rumqttc::MqttOptions::new(
 			self.client_id.clone(),
@@ -468,32 +451,23 @@ impl ConnectionOptions {
 	pub(crate) fn to_backend_v5(
 		&self,
 	) -> Result<rumqttc::v5::MqttOptions, MqttClientError> {
-		// Same keep_alive guard as v4 — rumqttc asserts (zero | >= 1s).
-		if !self.keep_alive.is_zero()
-			&& self.keep_alive < Duration::from_secs(1)
-		{
-			return Err(MqttClientError::ConfigurationValue(format!(
-				"keep_alive must be zero (disabled) or at least 1 second, got \
-				 {:?}",
-				self.keep_alive
-			)));
-		}
-		// v5 expresses session persistence as clean_start + session-expiry.
-		let (clean_start, session_expiry) = match self.session {
-			| SessionPolicy::CleanPerConnection => (true, Some(0)),
-			| SessionPolicy::Resume => (false, Some(u32::MAX)),
+		self.validate_keep_alive()?;
+		// v5 expresses session persistence as clean_start + session-expiry
+		// (in whole seconds). `u32::MAX` is the spec's "never expire" sentinel.
+		let (clean_start, session_expiry): (bool, u32) = match self.session {
+			| SessionPolicy::CleanPerConnection => (true, 0),
+			| SessionPolicy::Resume => (false, u32::MAX),
 			| SessionPolicy::ResumeFor(d) => {
-				(false, Some(d.as_secs().min(u32::MAX as u64) as u32))
+				// Round UP to whole seconds (per the `ResumeFor` doc), so a
+				// sub-second request never collapses to 0 (= discard the session
+				// immediately). Saturate just below the never-expire sentinel so
+				// a large finite retention stays finite.
+				let secs =
+					d.as_secs().saturating_add((d.subsec_nanos() > 0) as u64);
+				(false, secs.min(u32::MAX as u64 - 1) as u32)
 			}
 		};
-		// A persistent session is keyed by client_id; empty is meaningless.
-		if !clean_start && self.client_id.is_empty() {
-			return Err(MqttClientError::ConfigurationValue(
-				"a persistent session (SessionPolicy::Resume / ResumeFor) \
-				 requires a non-empty client_id"
-					.into(),
-			));
-		}
+		self.validate_persistent_client_id(!clean_start)?;
 
 		let mut opts = rumqttc::v5::MqttOptions::new(
 			self.client_id.clone(),
@@ -502,7 +476,7 @@ impl ConnectionOptions {
 		);
 		opts.set_keep_alive(self.keep_alive);
 		opts.set_clean_start(clean_start);
-		opts.set_session_expiry_interval(session_expiry);
+		opts.set_session_expiry_interval(Some(session_expiry));
 		opts.set_transport(self.backend_transport()?);
 		if let Some(creds) = &self.credentials {
 			opts.set_credentials(
@@ -530,6 +504,38 @@ impl ConnectionOptions {
 		}
 
 		Ok(opts)
+	}
+
+	/// Protocol-independent keep-alive validation shared by both converters.
+	/// rumqttc's `set_keep_alive` asserts (zero | >= 1s); validate instead of
+	/// inheriting the panic.
+	fn validate_keep_alive(&self) -> Result<(), MqttClientError> {
+		if !self.keep_alive.is_zero()
+			&& self.keep_alive < Duration::from_secs(1)
+		{
+			return Err(MqttClientError::ConfigurationValue(format!(
+				"keep_alive must be zero (disabled) or at least 1 second, got \
+				 {:?}",
+				self.keep_alive
+			)));
+		}
+		Ok(())
+	}
+
+	/// A persistent session is keyed by `client_id`; an empty id is meaningless
+	/// and rumqttc's clean-session/clean-start setters assert on it.
+	fn validate_persistent_client_id(
+		&self,
+		is_persistent: bool,
+	) -> Result<(), MqttClientError> {
+		if is_persistent && self.client_id.is_empty() {
+			return Err(MqttClientError::ConfigurationValue(
+				"a persistent session (SessionPolicy::Resume / ResumeFor) \
+				 requires a non-empty client_id"
+					.into(),
+			));
+		}
+		Ok(())
 	}
 
 	fn backend_transport(&self) -> Result<rumqttc::Transport, MqttClientError> {
@@ -793,6 +799,36 @@ mod tests {
 		let v5 = opts.to_backend_v5().unwrap();
 		assert!(!v5.clean_start());
 		assert_eq!(v5.session_expiry_interval(), Some(90));
+	}
+
+	#[test]
+	fn to_backend_v5_resume_for_rounds_up_and_saturates() {
+		let mut opts = ConnectionOptions::new("c", "h", 1883);
+		opts.protocol = ProtocolVersion::V5;
+
+		// Sub-second must NOT collapse to 0 (which MQTT5 reads as "discard the
+		// session immediately") — round up to 1s.
+		opts.session = SessionPolicy::ResumeFor(Duration::from_millis(800));
+		assert_eq!(
+			opts.to_backend_v5().unwrap().session_expiry_interval(),
+			Some(1)
+		);
+
+		// Fractional seconds round up.
+		opts.session = SessionPolicy::ResumeFor(Duration::from_millis(2500));
+		assert_eq!(
+			opts.to_backend_v5().unwrap().session_expiry_interval(),
+			Some(3)
+		);
+
+		// A huge finite retention must stay finite (below the u32::MAX
+		// "never expire" sentinel that `Resume` uses).
+		opts.session =
+			SessionPolicy::ResumeFor(Duration::from_secs(u32::MAX as u64));
+		assert_eq!(
+			opts.to_backend_v5().unwrap().session_expiry_interval(),
+			Some(u32::MAX - 1)
+		);
 	}
 
 	#[test]

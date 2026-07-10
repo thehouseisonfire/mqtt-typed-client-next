@@ -10,6 +10,7 @@ use mqtt_topic_engine::QoS;
 use tracing::warn;
 
 use super::error::{ConnectionEstablishmentError, MqttClientError};
+use crate::connection_state::DisconnectReasonCode;
 use crate::message_meta::RawMeta;
 
 /// The connected client, dispatching each operation to whichever protocol was
@@ -39,11 +40,11 @@ pub(crate) enum BackendEventLoop {
 	V5(rumqttc::v5::EventLoop),
 }
 
-/// Who initiated a terminating disconnect.
+/// Who initiated a terminating disconnect. Any protocol-specific detail (the v5
+/// reason code) rides [`BackendEvent::Disconnected`], not this enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DisconnectInitiator {
-	/// The broker sent a DISCONNECT. Step 2.5 (M4) widens this to carry the v5
-	/// disconnect reason code.
+	/// The broker sent a DISCONNECT.
 	Broker,
 	/// We sent a DISCONNECT (via `MqttConnection::shutdown`).
 	Client,
@@ -65,8 +66,12 @@ pub(crate) enum BackendEvent {
 		payload: Bytes,
 		meta: RawMeta,
 	},
-	/// The connection is terminating.
-	Disconnected { initiator: DisconnectInitiator },
+	/// The connection is terminating. `reason_code` is `Some` only for a v5
+	/// broker DISCONNECT that carried a reason code.
+	Disconnected {
+		initiator: DisconnectInitiator,
+		reason_code: Option<DisconnectReasonCode>,
+	},
 	/// A poll that made progress but needs no further handling (ping, ack, a
 	/// non-success CONNACK on the Ok path — impossible today, see below — or a
 	/// dropped non-UTF-8 v5 message).
@@ -203,11 +208,28 @@ impl BackendEventLoop {
 				.await
 				.map(BackendEvent::from_v4)
 				.map_err(BackendPollError::V4),
-			| BackendEventLoop::V5(event_loop) => event_loop
-				.poll()
-				.await
-				.map(BackendEvent::from_v5)
-				.map_err(BackendPollError::V5),
+			| BackendEventLoop::V5(event_loop) => {
+				match event_loop.poll().await {
+					| Ok(ev) => Ok(BackendEvent::from_v5(ev)),
+					// A v5 broker DISCONNECT does NOT arrive as
+					// `Ok(Incoming(Disconnect))` — the state machine turns it
+					// into `ServerDisconnect` on the poll ERROR path. Recover it
+					// as a graceful broker disconnect carrying the reason code,
+					// instead of treating it as a transient error to back off on.
+					| Err(rumqttc::v5::ConnectionError::MqttState(
+						rumqttc::v5::StateError::ServerDisconnect {
+							reason_code,
+							..
+						},
+					)) => Ok(BackendEvent::Disconnected {
+						initiator: DisconnectInitiator::Broker,
+						reason_code: Some(DisconnectReasonCode::from_v5(
+							reason_code,
+						)),
+					}),
+					| Err(e) => Err(BackendPollError::V5(e)),
+				}
+			}
 		}
 	}
 }
@@ -233,13 +255,16 @@ impl BackendEvent {
 				},
 			},
 			| Event::Incoming(Packet::Disconnect) => {
+				// v4 carries no disconnect reason code.
 				BackendEvent::Disconnected {
 					initiator: DisconnectInitiator::Broker,
+					reason_code: None,
 				}
 			}
 			| Event::Outgoing(Outgoing::Disconnect) => {
 				BackendEvent::Disconnected {
 					initiator: DisconnectInitiator::Client,
+					reason_code: None,
 				}
 			}
 			// Everything else (ping, acks, and — impossibly — a non-success
@@ -286,15 +311,16 @@ impl BackendEvent {
 					}
 				}
 			}
-			| Event::Incoming(Packet::Disconnect(_)) => {
-				// TODO(Step 2.5, M4): carry `d.reason_code` on the initiator.
-				BackendEvent::Disconnected {
-					initiator: DisconnectInitiator::Broker,
-				}
-			}
+			// A real v5 broker DISCONNECT never reaches here as an Ok event — it
+			// surfaces on the poll ERROR path (handled in `poll`). An
+			// `Ok(Incoming(Disconnect))` can only be a stale packet replayed from
+			// the state buffer after a reconnect, so ignore it rather than tear
+			// down a freshly re-established connection.
+			| Event::Incoming(Packet::Disconnect(_)) => BackendEvent::Progress,
 			| Event::Outgoing(Outgoing::Disconnect) => {
 				BackendEvent::Disconnected {
 					initiator: DisconnectInitiator::Client,
+					reason_code: None,
 				}
 			}
 			| _ => BackendEvent::Progress,

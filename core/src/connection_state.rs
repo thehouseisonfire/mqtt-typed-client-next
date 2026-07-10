@@ -54,10 +54,16 @@ pub enum DisconnectReason {
 	/// (the outgoing-DISCONNECT path).
 	CleanShutdown,
 
-	/// The broker sent a DISCONNECT (the incoming-DISCONNECT path). The v5
-	/// disconnect reason code arrives here additively in 0.4.
+	/// The broker sent a DISCONNECT (the incoming-DISCONNECT path).
+	///
+	/// `reason_code` carries the MQTT 5 disconnect reason code when the broker
+	/// supplied one; it is always `None` on MQTT 3.1.1 (which has no such code)
+	/// and may be `None` on v5 for a bare DISCONNECT.
 	#[non_exhaustive]
-	BrokerDisconnected {},
+	BrokerDisconnected {
+		/// The MQTT 5 disconnect reason code, if the broker sent one.
+		reason_code: Option<DisconnectReasonCode>,
+	},
 
 	/// The event loop terminated after too many consecutive poll errors.
 	#[non_exhaustive]
@@ -65,4 +71,145 @@ pub enum DisconnectReason {
 		/// The consecutive-error count at termination.
 		errors: u32,
 	},
+}
+
+/// MQTT 5 DISCONNECT reason code, surfaced on
+/// [`DisconnectReason::BrokerDisconnected`].
+///
+/// Modeled as the MQTT 5 reason-code set; MQTT 3.1.1 has no disconnect reason
+/// code, so this is only ever populated on a v5 connection.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisconnectReasonCode {
+	/// Normal disconnection (`0x00`)
+	NormalDisconnection,
+	/// Disconnect with Will Message (`0x04`)
+	DisconnectWithWillMessage,
+	/// Unspecified error (`0x80`)
+	UnspecifiedError,
+	/// Malformed packet (`0x81`)
+	MalformedPacket,
+	/// Protocol error (`0x82`)
+	ProtocolError,
+	/// Implementation-specific error (`0x83`)
+	ImplementationSpecificError,
+	/// Not authorized (`0x87`)
+	NotAuthorized,
+	/// Server busy (`0x89`)
+	ServerBusy,
+	/// Server shutting down (`0x8B`)
+	ServerShuttingDown,
+	/// Keep-alive timeout (`0x8D`)
+	KeepAliveTimeout,
+	/// Session taken over by another connection with the same client id (`0x8E`)
+	SessionTakenOver,
+	/// Topic filter invalid (`0x8F`)
+	TopicFilterInvalid,
+	/// Topic name invalid (`0x90`)
+	TopicNameInvalid,
+	/// Receive maximum exceeded (`0x93`)
+	ReceiveMaximumExceeded,
+	/// Topic alias invalid (`0x94`)
+	TopicAliasInvalid,
+	/// Packet too large (`0x95`)
+	PacketTooLarge,
+	/// Message rate too high (`0x96`)
+	MessageRateTooHigh,
+	/// Quota exceeded (`0x97`)
+	QuotaExceeded,
+	/// Administrative action (`0x98`)
+	AdministrativeAction,
+	/// Payload format invalid (`0x99`)
+	PayloadFormatInvalid,
+	/// Retain not supported (`0x9A`)
+	RetainNotSupported,
+	/// QoS not supported (`0x9B`)
+	QoSNotSupported,
+	/// Use another server (`0x9C`)
+	UseAnotherServer,
+	/// Server moved (`0x9D`)
+	ServerMoved,
+	/// Shared subscriptions not supported (`0x9E`)
+	SharedSubscriptionNotSupported,
+	/// Connection rate exceeded (`0x9F`)
+	ConnectionRateExceeded,
+	/// Maximum connect time exceeded (`0xA0`)
+	MaximumConnectTime,
+	/// Subscription identifiers not supported (`0xA1`)
+	SubscriptionIdentifiersNotSupported,
+	/// Wildcard subscriptions not supported (`0xA2`)
+	WildcardSubscriptionsNotSupported,
+}
+
+impl DisconnectReasonCode {
+	pub(crate) fn from_v5(
+		code: rumqttc::v5::mqttbytes::v5::DisconnectReasonCode,
+	) -> Self {
+		use rumqttc::v5::mqttbytes::v5::DisconnectReasonCode as V5;
+		match code {
+			| V5::NormalDisconnection => Self::NormalDisconnection,
+			| V5::DisconnectWithWillMessage => Self::DisconnectWithWillMessage,
+			| V5::UnspecifiedError => Self::UnspecifiedError,
+			| V5::MalformedPacket => Self::MalformedPacket,
+			| V5::ProtocolError => Self::ProtocolError,
+			| V5::ImplementationSpecificError => {
+				Self::ImplementationSpecificError
+			}
+			| V5::NotAuthorized => Self::NotAuthorized,
+			| V5::ServerBusy => Self::ServerBusy,
+			| V5::ServerShuttingDown => Self::ServerShuttingDown,
+			| V5::KeepAliveTimeout => Self::KeepAliveTimeout,
+			| V5::SessionTakenOver => Self::SessionTakenOver,
+			| V5::TopicFilterInvalid => Self::TopicFilterInvalid,
+			| V5::TopicNameInvalid => Self::TopicNameInvalid,
+			| V5::ReceiveMaximumExceeded => Self::ReceiveMaximumExceeded,
+			| V5::TopicAliasInvalid => Self::TopicAliasInvalid,
+			| V5::PacketTooLarge => Self::PacketTooLarge,
+			| V5::MessageRateTooHigh => Self::MessageRateTooHigh,
+			| V5::QuotaExceeded => Self::QuotaExceeded,
+			| V5::AdministrativeAction => Self::AdministrativeAction,
+			| V5::PayloadFormatInvalid => Self::PayloadFormatInvalid,
+			| V5::RetainNotSupported => Self::RetainNotSupported,
+			| V5::QoSNotSupported => Self::QoSNotSupported,
+			| V5::UseAnotherServer => Self::UseAnotherServer,
+			| V5::ServerMoved => Self::ServerMoved,
+			| V5::SharedSubscriptionNotSupported => {
+				Self::SharedSubscriptionNotSupported
+			}
+			| V5::ConnectionRateExceeded => Self::ConnectionRateExceeded,
+			| V5::MaximumConnectTime => Self::MaximumConnectTime,
+			| V5::SubscriptionIdentifiersNotSupported => {
+				Self::SubscriptionIdentifiersNotSupported
+			}
+			| V5::WildcardSubscriptionsNotSupported => {
+				Self::WildcardSubscriptionsNotSupported
+			}
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::DisconnectReasonCode;
+
+	#[test]
+	fn disconnect_reason_from_v5_maps_key_codes() {
+		use rumqttc::v5::mqttbytes::v5::DisconnectReasonCode as V5;
+		assert_eq!(
+			DisconnectReasonCode::from_v5(V5::NormalDisconnection),
+			DisconnectReasonCode::NormalDisconnection
+		);
+		assert_eq!(
+			DisconnectReasonCode::from_v5(V5::SessionTakenOver),
+			DisconnectReasonCode::SessionTakenOver
+		);
+		assert_eq!(
+			DisconnectReasonCode::from_v5(V5::ServerShuttingDown),
+			DisconnectReasonCode::ServerShuttingDown
+		);
+		assert_eq!(
+			DisconnectReasonCode::from_v5(V5::NotAuthorized),
+			DisconnectReasonCode::NotAuthorized
+		);
+	}
 }

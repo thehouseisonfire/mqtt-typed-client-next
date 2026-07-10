@@ -1,6 +1,7 @@
 use tokio::sync::mpsc::error::SendError;
 
 use crate::{
+	connection_state::DisconnectReasonCode,
 	routing::SubscriptionError,
 	topic::{
 		SubscriptionId, TopicError, TopicPatternError,
@@ -257,6 +258,17 @@ pub enum ConnectionEstablishmentError {
 	Timeout {
 		/// The timeout duration that was exceeded, in milliseconds
 		timeout_millis: u64,
+	},
+
+	/// The broker sent a DISCONNECT during the establishment handshake.
+	///
+	/// Distinct from [`BrokerRejected`](Self::BrokerRejected) (a failed CONNACK):
+	/// here the broker tore the connection down with a v5 DISCONNECT. Only
+	/// reachable on MQTT 5; `reason_code` is `None` if the broker sent none.
+	#[error("Broker disconnected during establishment: {reason_code:?}")]
+	BrokerDisconnected {
+		/// The v5 disconnect reason code, if the broker supplied one.
+		reason_code: Option<DisconnectReasonCode>,
 	},
 }
 
