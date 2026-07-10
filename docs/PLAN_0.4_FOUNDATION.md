@@ -168,6 +168,18 @@ Both event enums are structurally `{ Incoming(Incoming), Outgoing(Outgoing) }`
 root — so the two arms differ only in the packet namespace, confirming the
 "near-identical arms" estimate.
 
+**Correction — CONNACK rejection is a poll ERROR, not an `Ok(Incoming(ConnAck))`.**
+The sketch above shows the `ConnAck` arm classifying success-vs-rejection via
+`classify_connack`, implying a non-success CONNACK arrives as a normal incoming
+packet. In `rumqttc 0.25.1` it does not: a non-success CONNACK is returned from
+`poll()` as `Err(ConnectionError::ConnectionRefused(code))` (v4 `eventloop.rs:501-502`;
+v5 `v5/eventloop.rs:432`, where the code is a `ConnectReturnCode`, `v5/eventloop.rs:53`)
+and the `Ok(Incoming(ConnAck))` branch only ever carries `Success`. Therefore
+`BackendEvent::Rejected` must be produced by **classifying the poll `Err` arm
+per-protocol, before boxing into the opaque `BackendError`** (otherwise the reason
+code is lost inside `BackendError`); `classify_connack` on the `Ok` path stays only as
+belt-and-braces. See PLAN_0.4_IMPL Step 1.2 / Step 2 for the concrete mapping.
+
 ### (b) Populated vs reserved in 0.4
 
 | Element | 0.4 |
@@ -454,8 +466,16 @@ enum ReceiptInner {
 
 impl std::future::IntoFuture for PublishReceipt {
     type Output = Result<PublishOutcome, MqttClientError>;
-    type IntoFuture = /* boxed/immediate future */;
+    type IntoFuture = PublishReceiptFuture;   // owned, opaque, private innards — pinned in 0.4
     fn into_future(self) -> Self::IntoFuture { .. }   // Immediate resolves now
+}
+
+// core/src/client/receipt.rs — the nameable associated type, pinned NOW so the
+// Track B switch stays additive. Its innards (Ready vs oneshot-awaiting) are private.
+pub struct PublishReceiptFuture { /* private */ }
+impl std::future::Future for PublishReceiptFuture {
+    type Output = Result<PublishOutcome, MqttClientError>;
+    fn poll(..) -> Poll<Self::Output> { .. }
 }
 
 #[non_exhaustive]
@@ -513,6 +533,15 @@ type is fixed and `PubReasonCode`/`PublishOutcome` are `#[non_exhaustive]`, **no
 signature changes**. Falsifiable: the diff to enable real acks touches only (i) the
 `BackendClient::Tracked` publish arm, (ii) `ReceiptInner`'s private constructor — zero
 public signatures.
+
+**Correction — the `IntoFuture` associated type is public and must be pinned now.**
+`IntoFuture::IntoFuture` is a *nameable* public associated type, so it is itself part
+of the public surface: shipping `type IntoFuture = std::future::Ready<..>` in 0.4 would
+make Track B's switch to a oneshot-awaiting future a semver break. The "zero public
+signatures" claim above holds **only because** 0.4 pins an owned opaque
+`PublishReceiptFuture` (private innards) up front — the §5 sketch above. With that type
+in place the Track B switch changes only `PublishReceiptFuture`'s private innards, and
+stays additive/non-breaking as claimed.
 
 ## 6. Subscribe-options
 
