@@ -109,7 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		"dev_user",                          // {sender} parameter
 	)?;
 
-	custom_publisher.publish(&message).await?;
+	let _ = custom_publisher.publish(&message).await?;
 	println!("Published to: dev/greetings/rust/dev_user");
 
 	// === 4. CUSTOM LAST WILL WITH .last_will_to() ===

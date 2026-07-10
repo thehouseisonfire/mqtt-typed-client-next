@@ -71,7 +71,7 @@ async fn test_macro_per_topic_serializer_round_trip() {
 		message: "operational".to_string(),
 		count: 7,
 	};
-	DeviceStatusTopic::publish(&client, "device-xyz", &sent)
+	let _ = DeviceStatusTopic::publish(&client, "device-xyz", &sent)
 		.await
 		.expect("publish JSON-serialized message");
 

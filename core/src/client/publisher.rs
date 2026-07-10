@@ -68,7 +68,10 @@ where F: MessageSerializer<T>
 	}
 
 	/// Publishes data to the configured topic.
-	pub async fn publish(&self, data: &T) -> Result<(), MqttClientError> {
+	pub async fn publish(
+		&self,
+		data: &T,
+	) -> Result<PublishReceipt, MqttClientError> {
 		self.publish_with_retain_override(data, self.retain).await
 	}
 
@@ -76,7 +79,7 @@ where F: MessageSerializer<T>
 	pub async fn publish_retain(
 		&self,
 		data: &T,
-	) -> Result<(), MqttClientError> {
+	) -> Result<PublishReceipt, MqttClientError> {
 		self.publish_with_retain_override(data, true).await
 	}
 
@@ -84,7 +87,7 @@ where F: MessageSerializer<T>
 	pub async fn publish_normal(
 		&self,
 		data: &T,
-	) -> Result<(), MqttClientError> {
+	) -> Result<PublishReceipt, MqttClientError> {
 		self.publish_with_retain_override(data, false).await
 	}
 
@@ -100,11 +103,8 @@ where F: MessageSerializer<T>
 		opts: PublishOptions,
 	) -> Result<PublishReceipt, MqttClientError> {
 		let payload = self.serialize(data)?;
-		let wire = opts.into_wire(self.qos, self.retain);
-		self.client
-			.publish_raw(self.topic.as_str(), Bytes::from(payload), wire)
-			.await?;
-		Ok(PublishReceipt::immediate(PublishOutcome::success()))
+		self.publish_wire(payload, opts.into_wire(self.qos, self.retain))
+			.await
 	}
 
 	fn serialize(&self, data: &T) -> Result<Vec<u8>, MqttClientError> {
@@ -113,19 +113,28 @@ where F: MessageSerializer<T>
 			.map_err(|e| MqttClientError::Serialization(format!("{e:?}")))
 	}
 
+	/// Enqueue an already-serialized payload with the given wire options and
+	/// return its receipt. In 0.4 the enqueue result is the whole outcome
+	/// (`Success`); Track B threads a real ack through here.
+	async fn publish_wire(
+		&self,
+		payload: Vec<u8>,
+		wire: PublishPropsWire,
+	) -> Result<PublishReceipt, MqttClientError> {
+		self.client
+			.publish_raw(self.topic.as_str(), Bytes::from(payload), wire)
+			.await?;
+		Ok(PublishReceipt::immediate(PublishOutcome::success()))
+	}
+
 	/// Internal helper to avoid code duplication
 	async fn publish_with_retain_override(
 		&self,
 		data: &T,
 		retain: bool,
-	) -> Result<(), MqttClientError> {
+	) -> Result<PublishReceipt, MqttClientError> {
 		let payload = self.serialize(data)?;
-		self.client
-			.publish_raw(
-				self.topic.as_str(),
-				Bytes::from(payload),
-				PublishPropsWire::plain(self.qos, retain),
-			)
+		self.publish_wire(payload, PublishPropsWire::plain(self.qos, retain))
 			.await
 	}
 

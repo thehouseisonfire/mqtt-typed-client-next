@@ -80,7 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Publish message to topic "greetings/rust/rustacean"
 	// Parameters are automatically inserted into topic pattern
-	topic_client
+	let _ = topic_client
 		.publish("rust", "rustacean", &hello_message)
 		.await?;
 

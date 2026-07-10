@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **MQTT 5 support on upstream `rumqttc::v5`.** Connect with protocol version 5
+  (`?protocol=5` in the URL, or `ProtocolVersion::V5` in config) to get v5
+  PUBLISH properties on both send and receive. No MSRV or edition bump; MQTT
+  3.1.1 stays the default.
+- `MqttPublisher::publish_with(data, PublishOptions)`, plus generated
+  `Topic::publish_with` and typed-client `publish_with` wrappers. `PublishOptions`
+  (builder-constructed) sets per-publish QoS/retain overrides and the MQTT 5
+  properties: message expiry, user properties, content type, payload format,
+  response topic, and correlation data. On a v4 connection a publish that carries
+  any v5 property is rejected with `CapabilityError::RequiresV5`, never silently
+  dropped.
+- `Mqtt5Meta` on a received message exposes the inbound v5 PUBLISH properties
+  (user properties, correlation data, response topic, content type, subscription
+  identifiers, payload format, message expiry).
+
+### Changed (BREAKING)
+
+- Every publish now returns `Result<PublishReceipt, _>` instead of
+  `Result<(), _>`. This covers `MqttPublisher::publish` / `publish_retain` /
+  `publish_normal` and the generated `Topic::publish` / typed-client `publish`
+  wrappers. `PublishReceipt` is `#[must_use]` and awaitable (it resolves to a
+  `PublishOutcome`), reserving room for addressable acknowledgements without a
+  future breaking release. **Migration:** a publish used only for its side effect
+  (`publisher.publish(&data).await?;`) now triggers an `unused_must_use` warning;
+  bind it to `_` (`let _ = publisher.publish(&data).await?;`) or await the
+  receipt for its outcome. `clear_retained` still returns `Result<(), _>`.
+- `IncomingMessage` and `DecodeFailure` are now `#[non_exhaustive]`. Off-crate
+  code that built them with a struct literal must switch to `IncomingMessage::new`
+  / `DecodeFailure::new`; field access is unaffected.
+
 ## [0.3.0] - 2026-07-10
 
 ### Changed — public API de-leak (BREAKING)

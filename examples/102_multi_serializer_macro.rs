@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		value: 42,
 		timestamp: 1234567890,
 	};
-	ModernSensor::publish(&client, 101, &modern_data).await?;
+	let _ = ModernSensor::publish(&client, 101, &modern_data).await?;
 	println!("✓ Published modern sensor data with BincodeSerializer");
 
 	// Publish legacy device data (JSON via macro)
@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		message: "System operational".to_string(),
 		count: 5,
 	};
-	LegacyDevice::publish(&client, "device-abc", &legacy_data).await?;
+	let _ = LegacyDevice::publish(&client, "device-abc", &legacy_data).await?;
 	println!("✓ Published legacy device data with JsonSerializer (from macro)");
 
 	// Receive messages

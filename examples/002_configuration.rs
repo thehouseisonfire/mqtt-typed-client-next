@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// === 5. PUBLISH TEMPERATURE DATA ===
 	let reading = TemperatureReading { temperature: 22.5 };
-	publisher.publish(&reading).await?;
+	let _ = publisher.publish(&reading).await?;
 	println!("✓ Published temperature reading with retention\n");
 
 	// === 6. RECEIVE FROM SUBSCRIPTION ===

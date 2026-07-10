@@ -50,7 +50,7 @@
 //!
 //!     // Publish data
 //!     let data = SensorData { temperature: 23.5, humidity: 45.0 };
-//!     publisher.publish(&data).await?;
+//!     let _ = publisher.publish(&data).await?;
 //!
 //!     // Receive data
 //!     if let Some(event) = subscriber.receive().await {

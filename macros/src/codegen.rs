@@ -309,10 +309,31 @@ impl CodeGenerator {
 				client: &::mqtt_typed_client_core::MqttClient<F>,
 				#(#method_params,)*
 				data: &#payload_type,
-			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			) -> ::std::result::Result<
+				::mqtt_typed_client_core::PublishReceipt,
+				::mqtt_typed_client_core::MqttClientError,
+			>
 			#where_clause
 			{
 				Self::get_publisher(client #(, #format_args)*)?.publish(data).await
+			}
+
+			/// Publish message to default topic with per-publish options
+			#[allow(clippy::ptr_arg)]
+			pub async fn publish_with<F>(
+				client: &::mqtt_typed_client_core::MqttClient<F>,
+				#(#method_params,)*
+				data: &#payload_type,
+				options: ::mqtt_typed_client_core::PublishOptions,
+			) -> ::std::result::Result<
+				::mqtt_typed_client_core::PublishReceipt,
+				::mqtt_typed_client_core::MqttClientError,
+			>
+			#where_clause
+			{
+				Self::get_publisher(client #(, #format_args)*)?
+					.publish_with(data, options)
+					.await
 			}
 
 			/// Get publisher for default topic

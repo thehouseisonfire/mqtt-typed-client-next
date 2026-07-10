@@ -141,7 +141,7 @@ async fn run_publisher() -> Result<(), Box<dyn std::error::Error>> {
 	println!(
 		"           → Broker will store this message for future subscribers"
 	);
-	publisher.publish_retain(&msg1).await?;
+	let _ = publisher.publish_retain(&msg1).await?;
 
 	// Wait 5 seconds for demonstration timing
 	tokio::time::sleep(Duration::from_secs(5)).await;
@@ -155,7 +155,7 @@ async fn run_publisher() -> Result<(), Box<dyn std::error::Error>> {
 	println!(
 		"           → Broker replaces previous retained message with this one"
 	);
-	publisher.publish_retain(&msg2).await?;
+	let _ = publisher.publish_retain(&msg2).await?;
 
 	tokio::time::sleep(Duration::from_secs(5)).await;
 
@@ -168,7 +168,7 @@ async fn run_publisher() -> Result<(), Box<dyn std::error::Error>> {
 	println!(
 		"            → Only currently connected subscribers will receive this"
 	);
-	publisher.publish_normal(&msg3).await?;
+	let _ = publisher.publish_normal(&msg3).await?;
 
 	tokio::time::sleep(Duration::from_secs(5)).await;
 

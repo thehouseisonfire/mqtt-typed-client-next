@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
-	topic_client
+	let _ = topic_client
 		.publish("sensor_42", &Reading { celsius: 21.7 })
 		.await?;
 

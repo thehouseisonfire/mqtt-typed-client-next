@@ -181,7 +181,7 @@ async fn run_publisher() -> Result<(), Box<dyn std::error::Error>> {
 	};
 
 	println!("Publishing greeting message...");
-	topic_client
+	let _ = topic_client
 		.publish("rust", "publisher", &hello_message)
 		.await?;
 

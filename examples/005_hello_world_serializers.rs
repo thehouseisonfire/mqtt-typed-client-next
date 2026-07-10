@@ -104,7 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	};
 
 	println!("Publishing message to: greetings/msgpack/demo");
-	topic_client.publish("msgpack", "demo", &message).await?;
+	let _ = topic_client.publish("msgpack", "demo", &message).await?;
 
 	println!("Waiting for message...");
 	if let Some(ReceiveEvent::Message(greeting)) = subscriber.receive().await {

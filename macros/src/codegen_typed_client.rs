@@ -140,8 +140,24 @@ impl<'a> TypedClientGenerator<'a> {
 				&self,
 				#(#method_params,)*
 				data: &#payload_type,
-			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError> {
+			) -> ::std::result::Result<
+				::mqtt_typed_client_core::PublishReceipt,
+				::mqtt_typed_client_core::MqttClientError,
+			> {
 				#struct_name::publish(&self.client #(, #param_args)*, data).await
+			}
+
+			#[allow(clippy::ptr_arg)]
+			pub async fn publish_with(
+				&self,
+				#(#method_params,)*
+				data: &#payload_type,
+				options: ::mqtt_typed_client_core::PublishOptions,
+			) -> ::std::result::Result<
+				::mqtt_typed_client_core::PublishReceipt,
+				::mqtt_typed_client_core::MqttClientError,
+			> {
+				#struct_name::publish_with(&self.client #(, #param_args)*, data, options).await
 			}
 
 			pub fn get_publisher(

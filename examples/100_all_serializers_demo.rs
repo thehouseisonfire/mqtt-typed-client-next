@@ -84,7 +84,7 @@ where
 		id: 42,
 	};
 
-	publisher.publish(&message).await?;
+	let _ = publisher.publish(&message).await?;
 
 	// Wait for message and verify deserialization
 	println!("   Waiting for message...");

@@ -115,7 +115,7 @@ async fn main() -> Result<()> {
     
     // Publish with automatic type conversion to specific topic: "sensors/kitchen/42/data"
     // Parameters are automatically converted to strings and inserted into topic pattern
-    topic_client.publish("kitchen", 42u32, &reading).await?;
+    let _ = topic_client.publish("kitchen", 42u32, &reading).await?;
     //                    ^^^^^^^^  ^^^^^ 
     //                    String    u32 -> automatically converts to "42" in topic
     
@@ -288,7 +288,7 @@ async fn main() -> Result<()> {
     let mut subscriber = client.subscribe::<SensorData>("sensors/+").await?;
 
     let data = SensorData { temperature: 23.5, humidity: 45.0 };
-    publisher.publish(&data).await?;
+    let _ = publisher.publish(&data).await?;
 
     match subscriber.receive().await {
         Some(ReceiveEvent::Message(msg)) => {

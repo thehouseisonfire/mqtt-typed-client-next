@@ -94,7 +94,7 @@ async fn run_player(
 	if is_starter {
 		let ping_message = PingPongMessage::Ping(0);
 		println!("{player:>10}: starts the game with {ping_message:?}\n");
-		topic_client.publish(other_player, &ping_message).await?;
+		let _ = topic_client.publish(other_player, &ping_message).await?;
 	}
 
 	// Main game loop: receive messages and respond.
@@ -113,7 +113,7 @@ async fn run_player(
 				let reply = response.payload.next_move();
 
 				// Publish response to opponent's topic: "game/{other_player}"
-				topic_client.publish(other_player, &reply).await?;
+				let _ = topic_client.publish(other_player, &reply).await?;
 
 				if reply.is_game_over() {
 					println!("{player:>10}: Ups... I'm lost...");
