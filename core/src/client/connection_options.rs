@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use mqtt_topic_engine::QoS;
 
-use super::error::{MqttClientError, UrlParseError};
+use super::error::{CapabilityError, MqttClientError, UrlParseError};
 
 /// Username/password pair sent in the MQTT CONNECT packet.
 #[derive(Clone)]
@@ -68,7 +68,7 @@ pub enum ProtocolVersion {
 	/// MQTT 3.1.1 (protocol level 4)
 	#[default]
 	V4,
-	/// MQTT 5.0 — accepted in configuration now; wire support arrives in 0.4.
+	/// MQTT 5.0 (protocol level 5), on the upstream `rumqttc::v5` backend.
 	V5,
 }
 
@@ -194,7 +194,7 @@ pub struct ConnectionOptions {
 	pub credentials: Option<Credentials>,
 	/// Session persistence policy
 	pub session: SessionPolicy,
-	/// Protocol version (MQTT 5 wire support arrives in 0.4)
+	/// Protocol version to speak on the wire (MQTT 3.1.1 or MQTT 5)
 	pub protocol: ProtocolVersion,
 	/// Network transport
 	pub transport: Transport,
@@ -418,12 +418,10 @@ impl ConnectionOptions {
 			| SessionPolicy::CleanPerConnection => true,
 			| SessionPolicy::Resume => false,
 			| SessionPolicy::ResumeFor(_) => {
-				return Err(MqttClientError::ConfigurationValue(
-					"SessionPolicy::ResumeFor is MQTT 5 only (session expiry \
-					 interval); MQTT 3.1.1 supports CleanPerConnection or \
-					 Resume"
-						.into(),
-				));
+				return Err(CapabilityError::RequiresV5 {
+					feature: "session expiry (SessionPolicy::ResumeFor)",
+				}
+				.into());
 			}
 		};
 		// rumqttc's set_clean_session asserts a non-empty client_id.
@@ -458,6 +456,76 @@ impl ConnectionOptions {
 		#[cfg(feature = "unstable-backend-api")]
 		for tweak in &self.backend_tweaks {
 			let mut backend_options = backend::BackendOptions::V4(&mut opts);
+			tweak(&mut backend_options);
+		}
+
+		Ok(opts)
+	}
+
+	/// Validate and convert to rumqttc v5 options. The MQTT 5 counterpart of
+	/// [`to_backend_v4`](Self::to_backend_v4); the backend enum branches on
+	/// `protocol` and calls one or the other.
+	pub(crate) fn to_backend_v5(
+		&self,
+	) -> Result<rumqttc::v5::MqttOptions, MqttClientError> {
+		// Same keep_alive guard as v4 — rumqttc asserts (zero | >= 1s).
+		if !self.keep_alive.is_zero()
+			&& self.keep_alive < Duration::from_secs(1)
+		{
+			return Err(MqttClientError::ConfigurationValue(format!(
+				"keep_alive must be zero (disabled) or at least 1 second, got \
+				 {:?}",
+				self.keep_alive
+			)));
+		}
+		// v5 expresses session persistence as clean_start + session-expiry.
+		let (clean_start, session_expiry) = match self.session {
+			| SessionPolicy::CleanPerConnection => (true, Some(0)),
+			| SessionPolicy::Resume => (false, Some(u32::MAX)),
+			| SessionPolicy::ResumeFor(d) => {
+				(false, Some(d.as_secs().min(u32::MAX as u64) as u32))
+			}
+		};
+		// A persistent session is keyed by client_id; empty is meaningless.
+		if !clean_start && self.client_id.is_empty() {
+			return Err(MqttClientError::ConfigurationValue(
+				"a persistent session (SessionPolicy::Resume / ResumeFor) \
+				 requires a non-empty client_id"
+					.into(),
+			));
+		}
+
+		let mut opts = rumqttc::v5::MqttOptions::new(
+			self.client_id.clone(),
+			self.host.clone(),
+			self.port,
+		);
+		opts.set_keep_alive(self.keep_alive);
+		opts.set_clean_start(clean_start);
+		opts.set_session_expiry_interval(session_expiry);
+		opts.set_transport(self.backend_transport()?);
+		if let Some(creds) = &self.credentials {
+			opts.set_credentials(
+				creds.username.clone(),
+				creds.password.clone(),
+			);
+		}
+		if let Some(will) = &self.last_will {
+			// v5 `LastWill` is a distinct type from v4 — its QoS goes through
+			// the v5 QoS converter and it carries an extra (unused) properties
+			// slot.
+			opts.set_last_will(rumqttc::v5::mqttbytes::v5::LastWill::new(
+				will.topic.clone(),
+				will.payload.clone(),
+				will.qos.to_rumqttc_v5(),
+				will.retain,
+				None,
+			));
+		}
+
+		#[cfg(feature = "unstable-backend-api")]
+		for tweak in &self.backend_tweaks {
+			let mut backend_options = backend::BackendOptions::V5(&mut opts);
 			tweak(&mut backend_options);
 		}
 
@@ -586,6 +654,8 @@ pub mod backend {
 	pub enum BackendOptions<'a> {
 		/// MQTT 3.1.1 backend options
 		V4(&'a mut rumqttc::MqttOptions),
+		/// MQTT 5 backend options
+		V5(&'a mut rumqttc::v5::MqttOptions),
 	}
 }
 
@@ -639,11 +709,8 @@ mod tests {
 			ConnectionOptions::from_url("mqtt://h?client_id=c&protocol=5")
 				.unwrap();
 		assert_eq!(opts.protocol, ProtocolVersion::V5);
-		// ...but connecting with it is a clean 0.3 error:
-		assert!(matches!(
-			opts.to_backend_v4(),
-			Err(MqttClientError::ConfigurationValue(msg)) if msg.contains("0.4")
-		));
+		// ...and in 0.4 it converts cleanly to v5 backend options.
+		assert!(opts.to_backend_v5().is_ok());
 		assert!(matches!(
 			ConnectionOptions::from_url("mqtt://h?client_id=c&protocol=3"),
 			Err(UrlParseError::UnsupportedProtocol(_))
@@ -695,11 +762,71 @@ mod tests {
 			Err(MqttClientError::ConfigurationValue(_))
 		));
 
-		// ResumeFor is v5-only
+		// ResumeFor is v5-only: on v4 it is a capability error now.
 		let mut opts = ConnectionOptions::new("c", "h", 1883);
 		opts.session = SessionPolicy::ResumeFor(Duration::from_secs(60));
 		assert!(matches!(
 			opts.to_backend_v4(),
+			Err(MqttClientError::Capability(
+				CapabilityError::RequiresV5 { .. }
+			))
+		));
+	}
+
+	#[test]
+	fn to_backend_v5_maps_session_policy() {
+		let mut opts = ConnectionOptions::new("c", "h", 1883);
+		opts.protocol = ProtocolVersion::V5;
+
+		opts.session = SessionPolicy::CleanPerConnection;
+		let v5 = opts.to_backend_v5().unwrap();
+		assert!(v5.clean_start());
+		assert_eq!(v5.session_expiry_interval(), Some(0));
+
+		opts.session = SessionPolicy::Resume;
+		let v5 = opts.to_backend_v5().unwrap();
+		assert!(!v5.clean_start());
+		assert_eq!(v5.session_expiry_interval(), Some(u32::MAX));
+
+		// ResumeFor is now supported on v5.
+		opts.session = SessionPolicy::ResumeFor(Duration::from_secs(90));
+		let v5 = opts.to_backend_v5().unwrap();
+		assert!(!v5.clean_start());
+		assert_eq!(v5.session_expiry_interval(), Some(90));
+	}
+
+	#[test]
+	fn to_backend_v5_carries_keepalive_credentials_and_will() {
+		let mut opts = ConnectionOptions::new("c", "h", 1883);
+		opts.protocol = ProtocolVersion::V5;
+		opts.keep_alive = Duration::from_secs(42);
+		opts.credentials = Some(Credentials {
+			username: "user".into(),
+			password: "pass".into(),
+		});
+		opts.last_will = Some(LastWillMessage {
+			topic: "status".into(),
+			payload: b"offline".to_vec(),
+			qos: QoS::AtLeastOnce,
+			retain: true,
+		});
+
+		let v5 = opts.to_backend_v5().unwrap();
+		assert_eq!(v5.keep_alive(), Duration::from_secs(42));
+		let creds = v5.credentials().unwrap();
+		assert_eq!(creds.username, "user");
+		let will = v5.last_will().unwrap();
+		assert_eq!(will.qos, QoS::AtLeastOnce.to_rumqttc_v5());
+		assert!(will.retain);
+	}
+
+	#[test]
+	fn to_backend_v5_rejects_empty_client_id_on_resume() {
+		let mut opts = ConnectionOptions::new("", "h", 1883);
+		opts.protocol = ProtocolVersion::V5;
+		opts.session = SessionPolicy::Resume;
+		assert!(matches!(
+			opts.to_backend_v5(),
 			Err(MqttClientError::ConfigurationValue(_))
 		));
 	}

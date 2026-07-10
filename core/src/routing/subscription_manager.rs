@@ -16,7 +16,6 @@ use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use lru::LruCache;
 use mqtt_topic_engine::QoS;
-use rumqttc::AsyncClient;
 use tokio::{
 	sync::{
 		mpsc::{
@@ -31,6 +30,7 @@ use tracing::{debug, error, info, warn};
 
 use super::error::{SendError, SubscriptionError};
 use super::subscriber::Subscriber;
+use crate::client::protocol::BackendClient;
 use crate::message_meta::{MessageMeta, RawMeta};
 use crate::topic::{
 	SubscriptionId, TopicPatternPath, TopicRouter,
@@ -170,7 +170,7 @@ pub struct SubscriptionManagerActor<T> {
 	/// LRU cache for TopicPath instances to avoid repeated parsing of topic strings.
 	/// Used in single-threaded actor context - no synchronization needed here.
 	topic_path_cache: LruCache<ArcStr, Arc<TopicPath>>,
-	client: AsyncClient,
+	client: BackendClient,
 	command_rx: Receiver<Command<T>>,
 	unsubscribe_tx: Sender<SubscriptionId>,
 	unsubscribe_rx: Receiver<SubscriptionId>,
@@ -186,7 +186,7 @@ impl<T> SubscriptionManagerActor<T>
 where T: Send + Sync + 'static
 {
 	pub fn spawn(
-		client: AsyncClient,
+		client: BackendClient,
 		topic_path_cache_capacity: NonZeroUsize,
 		command_channel_capacity: usize,
 		unsubscribe_channel_capacity: usize,
@@ -444,7 +444,7 @@ where T: Send + Sync + 'static
 		if needs_subscribe {
 			let res = self
 				.client
-				.subscribe(topic_patern_str.as_str(), config.qos.to_rumqttc())
+				.subscribe_raw(topic_patern_str.as_str(), config.qos)
 				.await;
 			if let Err(err) = res {
 				if let Err(unsub_err) = self.topic_router.unsubscribe(&id) {
@@ -494,11 +494,7 @@ where T: Send + Sync + 'static
 		let mut failed_topics = Vec::new();
 
 		for (mqtt_topic, qos) in subscriptions {
-			match self
-				.client
-				.subscribe(mqtt_topic.as_str(), qos.to_rumqttc())
-				.await
-			{
+			match self.client.subscribe_raw(mqtt_topic.as_str(), qos).await {
 				| Ok(_) => {
 					debug!(topic = %mqtt_topic, qos = ?qos, "Successfully resubscribed");
 				}
@@ -731,7 +727,7 @@ where T: Send + Sync + 'static
 
 #[cfg(test)]
 mod tests {
-	use rumqttc::MqttOptions;
+	use rumqttc::{AsyncClient, MqttOptions};
 
 	use super::*;
 
@@ -744,6 +740,7 @@ mod tests {
 	fn make_actor<T: Send + Sync + 'static>() -> SubscriptionManagerActor<T> {
 		let (client, _eventloop) =
 			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
+		let client = BackendClient::V4(client);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -775,6 +772,7 @@ mod tests {
 	) {
 		let (client, _eventloop) =
 			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
+		let client = BackendClient::V4(client);
 		let (command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();

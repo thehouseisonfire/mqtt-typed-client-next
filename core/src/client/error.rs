@@ -74,6 +74,69 @@ impl ConnectReasonCode {
 			| V4::NotAuthorized => Self::NotAuthorized,
 		}
 	}
+
+	pub(crate) fn from_v5(
+		code: rumqttc::v5::mqttbytes::v5::ConnectReturnCode,
+	) -> Self {
+		use rumqttc::v5::mqttbytes::v5::ConnectReturnCode as V5;
+		match code {
+			| V5::Success => Self::Success,
+			| V5::RefusedProtocolVersion => Self::UnsupportedProtocolVersion,
+			| V5::BadClientId => Self::ClientIdentifierNotValid,
+			// v5 carries both the v3.1.1-style `ServiceUnavailable` and the
+			// v5-style `ServerUnavailable`; the facade coalesces them.
+			| V5::ServiceUnavailable | V5::ServerUnavailable => {
+				Self::ServerUnavailable
+			}
+			| V5::UnspecifiedError => Self::UnspecifiedError,
+			| V5::MalformedPacket => Self::MalformedPacket,
+			| V5::ProtocolError => Self::ProtocolError,
+			| V5::ImplementationSpecificError => {
+				Self::ImplementationSpecificError
+			}
+			| V5::UnsupportedProtocolVersion => {
+				Self::UnsupportedProtocolVersion
+			}
+			| V5::ClientIdentifierNotValid => Self::ClientIdentifierNotValid,
+			| V5::BadUserNamePassword => Self::BadUserNamePassword,
+			| V5::NotAuthorized => Self::NotAuthorized,
+			| V5::ServerBusy => Self::ServerBusy,
+			| V5::Banned => Self::Banned,
+			| V5::BadAuthenticationMethod => Self::BadAuthenticationMethod,
+			| V5::TopicNameInvalid => Self::TopicNameInvalid,
+			| V5::PacketTooLarge => Self::PacketTooLarge,
+			| V5::QuotaExceeded => Self::QuotaExceeded,
+			| V5::PayloadFormatInvalid => Self::PayloadFormatInvalid,
+			| V5::RetainNotSupported => Self::RetainNotSupported,
+			| V5::QoSNotSupported => Self::QoSNotSupported,
+			| V5::UseAnotherServer => Self::UseAnotherServer,
+			| V5::ServerMoved => Self::ServerMoved,
+			| V5::ConnectionRateExceeded => Self::ConnectionRateExceeded,
+		}
+	}
+}
+
+/// A requested feature is not available on the negotiated backend/protocol.
+///
+/// Validated early (at config or publish time) so a capability gap surfaces as
+/// one typed error rather than a silent no-op or a backend panic.
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum CapabilityError {
+	/// The feature requires MQTT 5; connect with `?protocol=5` (or the
+	/// equivalent config) to use it.
+	#[error("`{feature}` requires MQTT 5 (connect with protocol version 5)")]
+	RequiresV5 {
+		/// The feature that was requested
+		feature: &'static str,
+	},
+	/// The feature is not supported by the active backend (reserved for the
+	/// post-0.4 ack-track backends).
+	#[error("`{feature}` is not supported by the active backend")]
+	UnsupportedByBackend {
+		/// The feature that was requested
+		feature: &'static str,
+	},
 }
 
 /// Opaque error from the underlying MQTT backend.
@@ -113,6 +176,14 @@ impl ClientOperationError {
 		match err {
 			| rumqttc::ClientError::Request(_) => Self::RequestChannelClosed,
 			| rumqttc::ClientError::TryRequest(_) => Self::RequestChannelFull,
+		}
+	}
+
+	pub(crate) fn from_backend_v5(err: rumqttc::v5::ClientError) -> Self {
+		use rumqttc::v5::ClientError as V5;
+		match err {
+			| V5::Request(_) => Self::RequestChannelClosed,
+			| V5::TryRequest(_) => Self::RequestChannelFull,
 		}
 	}
 }
@@ -202,6 +273,21 @@ impl ConnectionEstablishmentError {
 			| other => Self::Network(BackendError::new(other)),
 		}
 	}
+
+	// v5 mirror of `from_backend`: a rejected v5 CONNACK arrives as a poll
+	// `Err(ConnectionRefused(code))` (never as an `Ok(Incoming(ConnAck))`), so
+	// this recovers the reason code instead of losing it in an opaque
+	// `BackendError`.
+	pub(crate) fn from_backend_v5(err: rumqttc::v5::ConnectionError) -> Self {
+		match err {
+			| rumqttc::v5::ConnectionError::ConnectionRefused(code) => {
+				Self::BrokerRejected {
+					code: ConnectReasonCode::from_v5(code),
+				}
+			}
+			| other => Self::Network(BackendError::new(other)),
+		}
+	}
 }
 
 /// Errors that can occur in MQTT client operations
@@ -219,6 +305,10 @@ pub enum MqttClientError {
 	/// Invalid configuration parameter values
 	#[error("Invalid configuration value: {0}")]
 	ConfigurationValue(String),
+
+	/// A requested feature is unavailable on the negotiated backend/protocol
+	#[error("Capability error: {0}")]
+	Capability(#[from] CapabilityError),
 
 	/// Serialization errors when converting data to bytes
 	#[error("Serialization error: {0}")]
@@ -257,6 +347,12 @@ impl MqttClientError {
 	pub(crate) fn from_backend_client_error(err: rumqttc::ClientError) -> Self {
 		Self::ClientOperation(ClientOperationError::from_backend(err))
 	}
+
+	pub(crate) fn from_backend_v5_client_error(
+		err: rumqttc::v5::ClientError,
+	) -> Self {
+		Self::ClientOperation(ClientOperationError::from_backend_v5(err))
+	}
 }
 
 impl From<SendError<SubscriptionId>> for MqttClientError {
@@ -268,5 +364,36 @@ impl From<SendError<SubscriptionId>> for MqttClientError {
 impl From<std::convert::Infallible> for MqttClientError {
 	fn from(never: std::convert::Infallible) -> Self {
 		match never {}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn connect_reason_from_v5_maps_key_codes() {
+		use rumqttc::v5::mqttbytes::v5::ConnectReturnCode as V5;
+		assert_eq!(
+			ConnectReasonCode::from_v5(V5::Success),
+			ConnectReasonCode::Success
+		);
+		assert_eq!(
+			ConnectReasonCode::from_v5(V5::NotAuthorized),
+			ConnectReasonCode::NotAuthorized
+		);
+		assert_eq!(
+			ConnectReasonCode::from_v5(V5::Banned),
+			ConnectReasonCode::Banned
+		);
+		// both v3.1.1-style and v5-style unavailable coalesce to one facade code
+		assert_eq!(
+			ConnectReasonCode::from_v5(V5::ServiceUnavailable),
+			ConnectReasonCode::ServerUnavailable
+		);
+		assert_eq!(
+			ConnectReasonCode::from_v5(V5::ServerUnavailable),
+			ConnectReasonCode::ServerUnavailable
+		);
 	}
 }

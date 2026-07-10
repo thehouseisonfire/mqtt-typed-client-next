@@ -2,21 +2,21 @@ use std::time::Duration;
 
 use arcstr::ArcStr;
 use bytes::Bytes;
-use rumqttc::Packet::{self, Disconnect, Publish};
-use rumqttc::{AsyncClient, ConnAck, ConnectReturnCode, EventLoop};
-use rumqttc::{Event::Incoming, Event::Outgoing};
 use tokio::sync::watch;
 use tokio::time;
 use tracing::{debug, error, info, warn};
 
 use super::config::MqttClientConfig;
+use super::connection_options::ProtocolVersion;
 use super::error::MqttClientError;
+use super::protocol::{
+	BackendClient, BackendEvent, BackendEventLoop, DisconnectInitiator,
+};
 use super::publisher::MqttPublisher;
 use super::subscriber::MqttSubscriber;
-use crate::client::error::{ConnectReasonCode, ConnectionEstablishmentError};
+use crate::client::error::ConnectionEstablishmentError;
 use crate::connection::MqttConnection;
 use crate::connection_state::{ConnectionState, DisconnectReason};
-use crate::message_meta::RawMeta;
 use crate::message_serializer::MessageSerializer;
 use crate::routing::subscription_manager::SubscriptionConfig;
 use crate::routing::{SubscriptionManagerActor, SubscriptionManagerHandler};
@@ -28,7 +28,7 @@ use crate::topic::{TopicError, TopicPatternPath};
 /// Connection lifecycle is managed separately via `MqttConnection`.
 #[derive(Clone, Debug)]
 pub struct MqttClient<F> {
-	client: AsyncClient,
+	client: BackendClient,
 	subscription_manager_handler: SubscriptionManagerHandler<Bytes>,
 	serializer: F,
 	/// Seed handle for the connection-state watch channel. This handle is NEVER
@@ -44,7 +44,7 @@ pub struct MqttClient<F> {
 /// `session_present` flag from its CONNACK (used to seed the initial
 /// `ConnectionState::Connected`).
 struct Established {
-	event_loop: EventLoop,
+	event_loop: BackendEventLoop,
 	session_present: bool,
 }
 
@@ -74,12 +74,23 @@ where F: Default + Clone + Send + Sync + 'static
 					)
 				})?;
 		// Single facade -> backend conversion point (validates instead of
-		// inheriting rumqttc's assert-panics).
-		let backend_options = config.connection.to_backend_v4()?;
-		let (client, new_event_loop) = AsyncClient::new(
-			backend_options,
-			config.settings.event_loop_capacity,
-		);
+		// inheriting rumqttc's assert-panics). The protocol chosen at connect
+		// selects the v4 or v5 backend stack; both ship in the one crate.
+		let capacity = config.settings.event_loop_capacity;
+		let (client, new_event_loop) = match config.connection.protocol {
+			| ProtocolVersion::V4 => {
+				let options = config.connection.to_backend_v4()?;
+				let (client, event_loop) =
+					rumqttc::AsyncClient::new(options, capacity);
+				(BackendClient::V4(client), BackendEventLoop::V4(event_loop))
+			}
+			| ProtocolVersion::V5 => {
+				let options = config.connection.to_backend_v5()?;
+				let (client, event_loop) =
+					rumqttc::v5::AsyncClient::new(options, capacity);
+				(BackendClient::V5(client), BackendEventLoop::V5(event_loop))
+			}
+		};
 
 		let timeout_millis = config.settings.connection_timeout_millis;
 		let connection_timeout = Duration::from_millis(timeout_millis);
@@ -125,37 +136,26 @@ where F: Default + Clone + Send + Sync + 'static
 	}
 
 	async fn establish_connection(
-		mut event_loop: EventLoop,
+		mut event_loop: BackendEventLoop,
 	) -> Result<Established, ConnectionEstablishmentError> {
 		loop {
 			match event_loop.poll().await {
-				| Ok(Incoming(Packet::ConnAck(ConnAck {
-					code,
-					session_present,
-				}))) => {
-					if code == ConnectReturnCode::Success {
-						debug!("MQTT connection established successfully");
-						return Ok(Established {
-							event_loop,
-							session_present,
-						});
-					} else {
-						debug!(code = ?code, "MQTT connection rejected by broker");
-						return Err(
-							ConnectionEstablishmentError::BrokerRejected {
-								code: ConnectReasonCode::from_v4(code),
-							},
-						);
-					}
+				| Ok(BackendEvent::Connected { session_present }) => {
+					debug!("MQTT connection established successfully");
+					return Ok(Established {
+						event_loop,
+						session_present,
+					});
 				}
-				| Ok(notification) => {
-					debug!(notification = ?notification, "Bootstrap phase notification");
+				| Ok(_) => {
+					debug!("Bootstrap phase event");
 				}
-				| Err(connection_err) => {
-					debug!(error = %connection_err, "MQTT connection error during bootstrap phase");
-					return Err(ConnectionEstablishmentError::from_backend(
-						connection_err,
-					));
+				// A broker rejection arrives as a poll error carrying the
+				// protocol-typed connection error; `into_establishment_error`
+				// recovers the CONNACK reason code (v4/v5) instead of losing it.
+				| Err(poll_err) => {
+					debug!(error = %poll_err, "MQTT connection error during bootstrap phase");
+					return Err(poll_err.into_establishment_error());
 				}
 			}
 		}
@@ -164,7 +164,7 @@ where F: Default + Clone + Send + Sync + 'static
 	/// Main event loop that processes MQTT messages and handles graceful shutdown
 	/// The loop terminates naturally when receiving a Disconnect packet (Incoming or Outgoing)
 	async fn run(
-		mut event_loop: EventLoop,
+		mut event_loop: BackendEventLoop,
 		subscription_manager: SubscriptionManagerHandler<Bytes>,
 		state_tx: watch::Sender<ConnectionState>,
 	) {
@@ -191,10 +191,9 @@ where F: Default + Clone + Send + Sync + 'static
 		// `MqttClient` (holding a receiver) is dropped.
 		let reason = loop {
 			match event_loop.poll().await {
-				| Ok(Incoming(Packet::ConnAck(ConnAck {
+				| Ok(BackendEvent::Connected {
 					session_present: false,
-					code: ConnectReturnCode::Success,
-				}))) => {
+				}) => {
 					info!(
 						"MQTT reconnected without session, resubscribing to \
 						 all topics"
@@ -210,10 +209,9 @@ where F: Default + Clone + Send + Sync + 'static
 						session_present: false,
 					});
 				}
-				| Ok(Incoming(Packet::ConnAck(ConnAck {
+				| Ok(BackendEvent::Connected {
 					session_present: true,
-					code: ConnectReturnCode::Success,
-				}))) => {
+				}) => {
 					info!(
 						"MQTT reconnected with session preserved, \
 						 subscriptions maintained by broker"
@@ -223,40 +221,42 @@ where F: Default + Clone + Send + Sync + 'static
 						session_present: true,
 					});
 				}
-				| Ok(Incoming(Publish(p))) => {
+				| Ok(BackendEvent::Message {
+					topic,
+					payload,
+					meta,
+				}) => {
 					// A delivered message is real progress: reset both counters.
 					error_count = 0;
 					reconnect_attempt = 0;
 
-					debug!(topic = %p.topic, payload_size = p.payload.len(), "Received MQTT message");
+					debug!(topic = %topic, payload_size = payload.len(), "Received MQTT message");
 
-					let meta = RawMeta {
-						qos: p.qos.into(),
-						retain: p.retain,
-						dup: p.dup,
-					};
 					if let Err(err) = subscription_manager
-						.dispatch_incoming_message(p.topic, meta, p.payload)
+						.dispatch_incoming_message(topic, meta, payload)
 						.await
 					{
 						error!(error = ?err, "Failed to send data to subscription manager");
 					}
 				}
-				| Ok(Incoming(Disconnect)) => {
+				| Ok(BackendEvent::Disconnected {
+					initiator: DisconnectInitiator::Broker,
+				}) => {
 					info!("Received MQTT Disconnect packet from server");
 					// Server initiated disconnect - terminate gracefully
 					break DisconnectReason::BrokerDisconnected {};
 				}
-				| Ok(Outgoing(rumqttc::Outgoing::Disconnect)) => {
+				| Ok(BackendEvent::Disconnected {
+					initiator: DisconnectInitiator::Client,
+				}) => {
 					info!("Sent MQTT Disconnect packet to server");
 					// Client initiated disconnect (via shutdown()) - terminate gracefully
 					break DisconnectReason::CleanShutdown;
 				}
-				| Ok(notification) => {
+				| Ok(BackendEvent::Progress) => {
 					// A successful poll: reset both counters.
 					error_count = 0;
 					reconnect_attempt = 0;
-					debug!(notification = ?notification, "Received OTHER MQTT notification");
 				}
 				| Err(err) => {
 					error_count += 1;

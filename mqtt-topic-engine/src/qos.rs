@@ -55,6 +55,20 @@ impl QoS {
 		}
 	}
 
+	/// Convert to rumqttc MQTT v5 QoS type
+	///
+	/// Upstream `rumqttc` ships a distinct `QoS` enum under `v5::mqttbytes`, so
+	/// this cannot reuse [`to_rumqttc`](Self::to_rumqttc).
+	#[cfg(feature = "rumqttc")]
+	pub fn to_rumqttc_v5(self) -> rumqttc::v5::mqttbytes::QoS {
+		use rumqttc::v5::mqttbytes::QoS as V5;
+		match self {
+			| QoS::AtMostOnce => V5::AtMostOnce,
+			| QoS::AtLeastOnce => V5::AtLeastOnce,
+			| QoS::ExactlyOnce => V5::ExactlyOnce,
+		}
+	}
+
 	/// Convert to paho-mqtt QoS type
 	///
 	/// # Example
@@ -99,6 +113,18 @@ impl From<rumqttc::QoS> for QoS {
 	}
 }
 
+#[cfg(feature = "rumqttc")]
+impl From<rumqttc::v5::mqttbytes::QoS> for QoS {
+	fn from(qos: rumqttc::v5::mqttbytes::QoS) -> Self {
+		use rumqttc::v5::mqttbytes::QoS as V5;
+		match qos {
+			| V5::AtMostOnce => QoS::AtMostOnce,
+			| V5::AtLeastOnce => QoS::AtLeastOnce,
+			| V5::ExactlyOnce => QoS::ExactlyOnce,
+		}
+	}
+}
+
 #[cfg(feature = "paho-mqtt")]
 impl From<paho_mqtt::QoS> for QoS {
 	fn from(qos: paho_mqtt::QoS) -> Self {
@@ -128,5 +154,24 @@ impl fmt::Display for QoS {
 			| QoS::AtLeastOnce => write!(f, "QoS1"),
 			| QoS::ExactlyOnce => write!(f, "QoS2"),
 		}
+	}
+}
+
+#[cfg(all(test, feature = "rumqttc"))]
+mod rumqttc_v5_tests {
+	use super::QoS;
+
+	#[test]
+	fn v5_round_trip_all_levels() {
+		for qos in [QoS::AtMostOnce, QoS::AtLeastOnce, QoS::ExactlyOnce] {
+			assert_eq!(QoS::from(qos.to_rumqttc_v5()), qos);
+		}
+	}
+
+	#[test]
+	fn v5_is_a_distinct_enum_from_v4() {
+		use rumqttc::v5::mqttbytes::QoS as V5;
+		assert_eq!(QoS::AtLeastOnce.to_rumqttc_v5(), V5::AtLeastOnce);
+		assert_eq!(QoS::from(V5::ExactlyOnce), QoS::ExactlyOnce);
 	}
 }

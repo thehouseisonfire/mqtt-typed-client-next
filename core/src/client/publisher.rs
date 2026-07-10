@@ -1,17 +1,18 @@
 use std::marker::PhantomData;
 
 use arcstr::ArcStr;
+use bytes::Bytes;
 use mqtt_topic_engine::QoS;
-use rumqttc::AsyncClient;
 
 use super::error::MqttClientError;
+use super::protocol::BackendClient;
 use crate::message_serializer::MessageSerializer;
 
 /// Typed MQTT publisher for a specific topic.
 ///
 /// Created via `MqttClient::get_publisher()`. Supports QoS and retain configuration.
 pub struct MqttPublisher<T, F> {
-	client: AsyncClient,
+	client: BackendClient,
 	topic: ArcStr,
 	qos: QoS,
 	retain: bool,
@@ -24,7 +25,7 @@ where F: MessageSerializer<T>
 {
 	/// Internal constructor. Use MqttClient::get_publisher() instead.
 	pub(crate) fn new(
-		client: AsyncClient,
+		client: BackendClient,
 		serializer: F,
 		topic: impl Into<ArcStr>,
 	) -> Self {
@@ -96,14 +97,13 @@ where F: MessageSerializer<T>
 			.serialize(data)
 			.map_err(|e| MqttClientError::Serialization(format!("{e:?}")))?;
 		self.client
-			.publish(
+			.publish_raw(
 				self.topic.as_str(),
-				self.qos.to_rumqttc(),
+				self.qos,
 				retain,
-				payload,
+				Bytes::from(payload),
 			)
 			.await
-			.map_err(MqttClientError::from_backend_client_error)
 	}
 
 	/// Clear retained message for this topic
@@ -112,13 +112,7 @@ where F: MessageSerializer<T>
 	/// Uses the same QoS level as configured for this publisher.
 	pub async fn clear_retained(&self) -> Result<(), MqttClientError> {
 		self.client
-			.publish(
-				self.topic.as_str(),
-				self.qos.to_rumqttc(),
-				true,
-				Vec::new(),
-			)
+			.publish_raw(self.topic.as_str(), self.qos, true, Bytes::new())
 			.await
-			.map_err(MqttClientError::from_backend_client_error)
 	}
 }

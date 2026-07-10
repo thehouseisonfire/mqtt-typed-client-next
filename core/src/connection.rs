@@ -3,9 +3,9 @@
 //! This module provides the connection lifecycle management separated from
 //! the main client interface for cleaner API separation.
 
-use rumqttc::AsyncClient;
 use tracing::{error, warn};
 
+use crate::client::protocol::BackendClient;
 use crate::routing::SubscriptionManagerController;
 
 /// MQTT connection handle for lifecycle management
@@ -13,7 +13,7 @@ use crate::routing::SubscriptionManagerController;
 /// This type manages the connection lifecycle and provides graceful shutdown.
 /// It should be kept alive for the duration of the MQTT session.
 pub struct MqttConnection {
-	client: AsyncClient,
+	client: BackendClient,
 	subscription_manager_controller: Option<SubscriptionManagerController>,
 	event_loop_handle: Option<tokio::task::JoinHandle<()>>,
 }
@@ -21,7 +21,7 @@ pub struct MqttConnection {
 impl MqttConnection {
 	/// Create a new connection handle
 	pub(crate) fn new(
-		client: AsyncClient,
+		client: BackendClient,
 		subscription_manager_controller: SubscriptionManagerController,
 		event_loop_handle: tokio::task::JoinHandle<()>,
 	) -> Self {
