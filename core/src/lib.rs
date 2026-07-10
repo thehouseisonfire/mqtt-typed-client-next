@@ -144,7 +144,7 @@ pub use client::{
 // High-level typed publishers and subscribers
 pub use client::{
 	DecodeFailure, IncomingMessage, MqttPublisher, MqttSubscriber,
-	SubscriptionBuilder,
+	RetainHandling, SubscribeOptions, SubscriptionBuilder,
 };
 // Publish options and receipts
 pub use client::{
@@ -181,7 +181,10 @@ pub use message_serializer::RonSerializer;
 pub use mqtt_topic_engine::QoS;
 // === Advanced API ===
 // Advanced subscription configuration
-pub use routing::{ReceiveEvent, SubscriptionConfig};
+pub use routing::{
+	ReceiveEvent, SubReasonCode, SubscriptionConfig, SubscriptionGrant,
+	SubscriptionLoss,
+};
 // The backend's rustls stack, so a `rustls::ClientConfig` for
 // `Transport::Tls(..)` can be built without a version-matched rustls
 // dependency of your own. The rustls major version tracks the backend's TLS

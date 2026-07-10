@@ -70,6 +70,12 @@ pub enum ReceiveEvent<M, E> {
 		/// Number of messages dropped since the last `Lagged` event.
 		missed: u64,
 	},
+	/// The broker accepted a subscription (RESERVED, Track B — never produced in
+	/// 0.4). Carries the granted vs requested QoS.
+	SubscriptionGranted(crate::routing::grant::SubscriptionGrant),
+	/// The broker rejected or dropped a subscription (RESERVED, Track B — never
+	/// produced in 0.4). Carries the reason.
+	SubscriptionLost(crate::routing::grant::SubscriptionLoss),
 }
 
 impl<M, E> ReceiveEvent<M, E> {

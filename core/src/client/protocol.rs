@@ -13,6 +13,7 @@ use super::error::{
 	CapabilityError, ConnectionEstablishmentError, MqttClientError,
 };
 use super::publish_options::PublishPropsWire;
+use super::subscribe_options::SubscribeOptions;
 use crate::connection_state::DisconnectReasonCode;
 use crate::message_meta::{Mqtt5Meta, RawMeta};
 
@@ -174,14 +175,18 @@ impl BackendClient {
 
 	/// Subscribe to a single topic filter.
 	///
-	/// Interim signature (Step 1): only `qos`. Step 4 widens this to a
-	/// `SubscribeOptions` so the v5 arm can set per-filter knobs. The v5 arm
-	/// already routes through `subscribe_many` with a hand-built `Filter` (not
-	/// `subscribe`), so turning a knob on later is a pure additive branch.
+	/// The v5 arm builds its [`Filter`](rumqttc::v5::mqttbytes::v5::Filter) from
+	/// `options` (FOUNDATION §6c); in 0.4 every option is default (no setter
+	/// ships yet), so this is equivalent to a plain `Filter::new(topic, qos)`.
+	/// `qos` stays a separate argument because it is the one subscribe knob the
+	/// routing engine persists for reconnect — see [`SubscribeOptions`]. The v4
+	/// arm ignores `options`: none of its knobs are settable in 0.4, so there is
+	/// nothing to reject yet (a capability check lands with the first setter).
 	pub(crate) async fn subscribe_raw(
 		&self,
 		topic: &str,
 		qos: QoS,
+		options: &SubscribeOptions,
 	) -> Result<(), MqttClientError> {
 		match self {
 			| BackendClient::V4(client) => client
@@ -189,10 +194,7 @@ impl BackendClient {
 				.await
 				.map_err(MqttClientError::from_backend_client_error),
 			| BackendClient::V5(client) => {
-				let filter = rumqttc::v5::mqttbytes::v5::Filter::new(
-					topic.to_string(),
-					qos.to_rumqttc_v5(),
-				);
+				let filter = options.build_v5_filter(topic, qos);
 				client
 					.subscribe_many(std::iter::once(filter))
 					.await

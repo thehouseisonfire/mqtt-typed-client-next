@@ -164,6 +164,14 @@ where
 				| ReceiveEvent::Lagged { missed } => {
 					return Some(ReceiveEvent::Lagged { missed });
 				}
+				// Reserved (Track B): never produced by the low-level subscriber
+				// in 0.4. Forwarded unchanged so the delivery path is ready.
+				| ReceiveEvent::SubscriptionGranted(grant) => {
+					return Some(ReceiveEvent::SubscriptionGranted(grant));
+				}
+				| ReceiveEvent::SubscriptionLost(loss) => {
+					return Some(ReceiveEvent::SubscriptionLost(loss));
+				}
 			}
 		}
 	}

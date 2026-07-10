@@ -111,6 +111,13 @@ where
 			| ReceiveEvent::Lagged { missed } => {
 				Some(ReceiveEvent::Lagged { missed })
 			}
+			// Reserved (Track B): never produced in 0.4; forwarded unchanged.
+			| ReceiveEvent::SubscriptionGranted(grant) => {
+				Some(ReceiveEvent::SubscriptionGranted(grant))
+			}
+			| ReceiveEvent::SubscriptionLost(loss) => {
+				Some(ReceiveEvent::SubscriptionLost(loss))
+			}
 		}
 	}
 

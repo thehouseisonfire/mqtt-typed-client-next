@@ -31,6 +31,7 @@ use tracing::{debug, error, info, warn};
 use super::error::{SendError, SubscriptionError};
 use super::subscriber::Subscriber;
 use crate::client::protocol::BackendClient;
+use crate::client::subscribe_options::SubscribeOptions;
 use crate::message_meta::{MessageMeta, RawMeta};
 use crate::topic::{
 	SubscriptionId, TopicPatternPath, TopicRouter,
@@ -89,6 +90,11 @@ pub struct SubscriptionConfig {
 	/// How many messages may queue behind an in-flight slow send before the
 	/// newest incoming message is dropped.
 	pub max_parked_messages: usize,
+	/// Reserved MQTT 5 per-subscription options (`no_local`, `retain_handling`,
+	/// …). No setter ships in 0.4; the field threads through to the v5 `Filter`
+	/// so a future knob is a pure additive change. `qos` is deliberately *not*
+	/// here — it is the one subscribe knob the engine persists for reconnect.
+	pub(crate) subscribe_options: SubscribeOptions,
 }
 
 impl Default for SubscriptionConfig {
@@ -98,6 +104,7 @@ impl Default for SubscriptionConfig {
 			channel_capacity: DEFAULT_CHANNEL_CAPACITY,
 			slow_send_timeout: DEFAULT_SLOW_SEND_TIMEOUT,
 			max_parked_messages: DEFAULT_MAX_PARKED_MESSAGES,
+			subscribe_options: SubscribeOptions::default(),
 		}
 	}
 }
@@ -444,7 +451,11 @@ where T: Send + Sync + 'static
 		if needs_subscribe {
 			let res = self
 				.client
-				.subscribe_raw(topic_patern_str.as_str(), config.qos)
+				.subscribe_raw(
+					topic_patern_str.as_str(),
+					config.qos,
+					&config.subscribe_options,
+				)
 				.await;
 			if let Err(err) = res {
 				if let Err(unsub_err) = self.topic_router.unsubscribe(&id) {
@@ -493,8 +504,19 @@ where T: Send + Sync + 'static
 		let subscriptions = self.topic_router.get_topics_for_resubscribe();
 		let mut failed_topics = Vec::new();
 
+		// The engine persists only `qos` per subscription, so a reconnect
+		// resubscribes with default options. That is lossless in 0.4 (no option
+		// is settable); Track B will persist full options for reconnect.
 		for (mqtt_topic, qos) in subscriptions {
-			match self.client.subscribe_raw(mqtt_topic.as_str(), qos).await {
+			match self
+				.client
+				.subscribe_raw(
+					mqtt_topic.as_str(),
+					qos,
+					&SubscribeOptions::default(),
+				)
+				.await
+			{
 				| Ok(_) => {
 					debug!(topic = %mqtt_topic, qos = ?qos, "Successfully resubscribed");
 				}
