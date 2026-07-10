@@ -1,5 +1,8 @@
 //! Per-message MQTT metadata surfaced to subscribers.
 
+use std::time::Duration;
+
+use bytes::Bytes;
 use mqtt_topic_engine::QoS;
 
 /// Protocol metadata attached to an incoming MQTT message.
@@ -39,22 +42,158 @@ impl MessageMeta {
 			v5: None,
 		}
 	}
+
+	/// Build metadata carrying optional MQTT 5 properties.
+	///
+	/// Additive companion to [`new`](Self::new) (which is the `v5 == None`
+	/// shorthand); used on the receive path when the packet carried v5
+	/// properties, and available to downstream tests.
+	pub fn with_v5(
+		qos: QoS,
+		retain: bool,
+		dup: bool,
+		v5: Option<Mqtt5Meta>,
+	) -> Self {
+		Self {
+			qos,
+			retain,
+			dup,
+			v5,
+		}
+	}
 }
 
-/// MQTT 5 message properties.
-///
-/// Empty in 0.3 (a `MessageMeta.v5` is always `None`); fields (user properties,
-/// content type, correlation data, response topic, message expiry) land with the
-/// MQTT 5 backend. Reserved now so the visible shape is stable.
+/// How an MQTT 5 PUBLISH payload is meant to be interpreted (the Payload Format
+/// Indicator). Shared by the receive-side [`Mqtt5Meta`] and the publish options.
 #[non_exhaustive]
-#[derive(Debug, Clone)]
-pub struct Mqtt5Meta {}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PayloadFormat {
+	/// Unspecified bytes (indicator `0` or absent).
+	#[default]
+	Unspecified,
+	/// UTF-8 encoded character data (indicator `1`).
+	Utf8,
+}
+
+impl PayloadFormat {
+	fn from_indicator(indicator: Option<u8>) -> Self {
+		match indicator {
+			// Only 0 and 1 are defined; anything else is treated as unspecified.
+			| Some(1) => PayloadFormat::Utf8,
+			| _ => PayloadFormat::Unspecified,
+		}
+	}
+}
+
+/// MQTT 5 message properties, attached to an incoming message via
+/// [`MessageMeta::v5`]. Always `None` on MQTT 3.1.1.
+///
+/// `#[non_exhaustive]`: further v5 properties can be surfaced additively.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default)]
+pub struct Mqtt5Meta {
+	/// User properties (ordered, duplicate keys allowed), as sent by the peer.
+	pub user_properties: Vec<(String, String)>,
+	/// Correlation data, echoed back on RPC-style responses.
+	pub correlation_data: Option<Bytes>,
+	/// Topic a response should be published to (RPC request/response).
+	pub response_topic: Option<String>,
+	/// MIME-style content type describing the payload.
+	pub content_type: Option<String>,
+	/// Subscription identifiers of the matching subscriptions.
+	pub subscription_identifiers: Vec<u32>,
+	/// Declared payload format (bytes vs UTF-8).
+	pub payload_format: PayloadFormat,
+	/// Message expiry, if the broker forwarded a remaining interval.
+	pub message_expiry: Option<Duration>,
+}
+
+impl Mqtt5Meta {
+	/// Map an inbound v5 PUBLISH's properties into the facade. `topic_alias` is
+	/// intentionally not surfaced (an internal transport optimization, not
+	/// application data).
+	pub(crate) fn from_v5_properties(
+		props: rumqttc::v5::mqttbytes::v5::PublishProperties,
+	) -> Self {
+		Self {
+			user_properties: props.user_properties,
+			correlation_data: props.correlation_data,
+			response_topic: props.response_topic,
+			content_type: props.content_type,
+			subscription_identifiers: props
+				.subscription_identifiers
+				.into_iter()
+				.map(|id| id as u32)
+				.collect(),
+			payload_format: PayloadFormat::from_indicator(
+				props.payload_format_indicator,
+			),
+			message_expiry: props
+				.message_expiry_interval
+				.map(|secs| Duration::from_secs(secs as u64)),
+		}
+	}
+}
 
 /// Raw per-message metadata carried from the event loop to the routing actor,
 /// before it is promoted to a shared `Arc<MessageMeta>` in `handle_send`.
-#[derive(Debug, Clone, Copy)]
+///
+/// No longer `Copy`: the optional v5 properties carry owned `Vec`/`String` data.
+#[derive(Debug, Clone)]
 pub(crate) struct RawMeta {
 	pub qos: QoS,
 	pub retain: bool,
 	pub dup: bool,
+	pub v5: Option<Mqtt5Meta>,
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn from_v5_properties_maps_all_fields() {
+		use rumqttc::v5::mqttbytes::v5::PublishProperties;
+		let props = PublishProperties {
+			payload_format_indicator: Some(1),
+			message_expiry_interval: Some(60),
+			topic_alias: Some(7),
+			response_topic: Some("resp/topic".into()),
+			correlation_data: Some(Bytes::from_static(b"corr")),
+			user_properties: vec![("k".into(), "v".into())],
+			subscription_identifiers: vec![3, 9],
+			content_type: Some("application/json".into()),
+		};
+		let meta = Mqtt5Meta::from_v5_properties(props);
+
+		assert_eq!(meta.payload_format, PayloadFormat::Utf8);
+		assert_eq!(meta.message_expiry, Some(Duration::from_secs(60)));
+		assert_eq!(meta.response_topic.as_deref(), Some("resp/topic"));
+		assert_eq!(meta.correlation_data, Some(Bytes::from_static(b"corr")));
+		assert_eq!(
+			meta.user_properties,
+			vec![("k".to_string(), "v".to_string())]
+		);
+		assert_eq!(meta.subscription_identifiers, vec![3u32, 9]);
+		assert_eq!(meta.content_type.as_deref(), Some("application/json"));
+		// topic_alias is intentionally not surfaced.
+	}
+
+	#[test]
+	fn payload_format_indicator_mapping() {
+		assert_eq!(
+			PayloadFormat::from_indicator(None),
+			PayloadFormat::Unspecified
+		);
+		assert_eq!(
+			PayloadFormat::from_indicator(Some(0)),
+			PayloadFormat::Unspecified
+		);
+		assert_eq!(PayloadFormat::from_indicator(Some(1)), PayloadFormat::Utf8);
+		// Undefined indicator values fall back to unspecified.
+		assert_eq!(
+			PayloadFormat::from_indicator(Some(9)),
+			PayloadFormat::Unspecified
+		);
+	}
 }

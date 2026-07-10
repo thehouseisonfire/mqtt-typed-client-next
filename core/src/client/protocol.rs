@@ -11,7 +11,7 @@ use tracing::warn;
 
 use super::error::{ConnectionEstablishmentError, MqttClientError};
 use crate::connection_state::DisconnectReasonCode;
-use crate::message_meta::RawMeta;
+use crate::message_meta::{Mqtt5Meta, RawMeta};
 
 /// The connected client, dispatching each operation to whichever protocol was
 /// negotiated at connect.
@@ -54,6 +54,13 @@ pub(crate) enum DisconnectInitiator {
 ///
 /// `from_v4`/`from_v5` are pure normalizers — they construct this and never log
 /// or touch shared state, which keeps them unit-testable.
+///
+/// The `Message` variant is larger than the rest (it carries the v5 metadata
+/// inline), but exactly one `BackendEvent` exists at a time — it is returned by
+/// value from `poll` and immediately consumed in `run`, never collected — so the
+/// size disparity the lint guards against does not apply, and boxing would add a
+/// per-message allocation on the hot path.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum BackendEvent {
 	/// A CONNACK carrying a success code (bootstrap or reconnect).
 	Connected {
@@ -252,6 +259,7 @@ impl BackendEvent {
 					qos: p.qos.into(),
 					retain: p.retain,
 					dup: p.dup,
+					v5: None,
 				},
 			},
 			| Event::Incoming(Packet::Disconnect) => {
@@ -299,8 +307,8 @@ impl BackendEvent {
 							qos: p.qos.into(),
 							retain: p.retain,
 							dup: p.dup,
+							v5: p.properties.map(Mqtt5Meta::from_v5_properties),
 						},
-						// TODO(Step 2.3): carry `p.properties` into `RawMeta.v5`.
 					},
 					| Err(_) => {
 						warn!(

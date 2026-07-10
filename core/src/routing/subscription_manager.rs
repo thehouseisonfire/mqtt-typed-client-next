@@ -580,10 +580,11 @@ where T: Send + Sync + 'static
 		let data = Arc::new(data);
 		// Built once per publish and shared (like the payload Arc) across every
 		// subscriber of this topic.
-		let meta = Arc::new(MessageMeta::new(
+		let meta = Arc::new(MessageMeta::with_v5(
 			raw_meta.qos,
 			raw_meta.retain,
 			raw_meta.dup,
+			raw_meta.v5,
 		));
 		for (id, (topic_patern, _qos), entry) in subscribers {
 			let topic_match =
@@ -852,6 +853,7 @@ mod tests {
 			qos: QoS::AtLeastOnce,
 			retain: false,
 			dup: false,
+			v5: None,
 		};
 		actor
 			.handle_send((PATTERN.to_string(), meta, payload.to_string()))
