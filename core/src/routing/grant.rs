@@ -59,10 +59,6 @@ pub enum SubReasonCode {
 	WildcardSubscriptionsNotSupported,
 }
 
-// The wire mappings exist now but have no caller until Step 5 wires the SUBACK
-// normalizer (`from_v4`/`from_v5` in `backend.rs`) to them; keeping them here
-// with the reserved types lets Step 5 be a pure addition.
-#[allow(dead_code)]
 impl SubReasonCode {
 	/// Map a v5 SUBACK reason code to a failure reason. `Success` is a grant,
 	/// not a loss, so it maps to `None`.
@@ -94,11 +90,17 @@ impl SubReasonCode {
 		}
 	}
 
-	/// Map a v4 SUBACK return byte to a failure reason. v4 encodes success as the
-	/// granted QoS (`0x00`/`0x01`/`0x02`) and every failure as the single `0x80`
-	/// sentinel, so anything but `0x80` is a grant (`None`).
-	pub(crate) fn from_v4(code: u8) -> Option<Self> {
-		(code == 0x80).then_some(Self::UnspecifiedError)
+	/// Map a v4 SUBACK reason code to a failure reason. v4 has only two outcomes:
+	/// `Success(granted_qos)` (a grant, `None`) and `Failure` (the single `0x80`
+	/// sentinel → unspecified error).
+	pub(crate) fn from_v4(
+		code: rumqttc::mqttbytes::v4::SubscribeReasonCode,
+	) -> Option<Self> {
+		use rumqttc::mqttbytes::v4::SubscribeReasonCode as V4;
+		match code {
+			| V4::Success(_) => None,
+			| V4::Failure => Some(Self::UnspecifiedError),
+		}
 	}
 }
 
@@ -135,12 +137,13 @@ mod tests {
 	}
 
 	#[test]
-	fn v4_sentinel_maps_only_0x80() {
-		assert_eq!(SubReasonCode::from_v4(0x00), None);
-		assert_eq!(SubReasonCode::from_v4(0x01), None);
-		assert_eq!(SubReasonCode::from_v4(0x02), None);
+	fn v4_success_is_a_grant_failure_is_unspecified() {
+		use rumqttc::mqttbytes::QoS;
+		use rumqttc::mqttbytes::v4::SubscribeReasonCode as V4;
+		assert_eq!(SubReasonCode::from_v4(V4::Success(QoS::AtMostOnce)), None);
+		assert_eq!(SubReasonCode::from_v4(V4::Success(QoS::ExactlyOnce)), None);
 		assert_eq!(
-			SubReasonCode::from_v4(0x80),
+			SubReasonCode::from_v4(V4::Failure),
 			Some(SubReasonCode::UnspecifiedError)
 		);
 	}

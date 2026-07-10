@@ -16,6 +16,7 @@ use super::publish_options::PublishPropsWire;
 use super::subscribe_options::SubscribeOptions;
 use crate::connection_state::DisconnectReasonCode;
 use crate::message_meta::{Mqtt5Meta, RawMeta};
+use crate::routing::grant::SubReasonCode;
 
 /// The connected client, dispatching each operation to whichever protocol was
 /// negotiated at connect.
@@ -87,6 +88,15 @@ pub(crate) enum BackendEvent {
 	/// non-success CONNACK on the Ok path — impossible today, see below — or a
 	/// dropped non-UTF-8 v5 message).
 	Progress,
+	/// A SUBACK was observed. `failures` holds the reason code for each filter
+	/// the broker REJECTED (granted filters are dropped by the normalizer — a
+	/// grant is not a notice), so an empty list means every filter was granted.
+	///
+	/// Internal-only (§3a): the SUBACK is not correlatable to the `subscribe()`
+	/// that triggered it in 0.4, so this drives a `run`-loop `warn!` rather than
+	/// any public per-subscriber event. QoS downgrades are NOT surfaced — that
+	/// needs the requested QoS, which only correlation (Track B) can supply.
+	SubAckObserved { failures: Vec<SubReasonCode> },
 	// RESERVED (Track B): `AckNotice(..)` lands here additively with the
 	// tracked-notice backend.
 }
@@ -310,6 +320,15 @@ impl BackendEvent {
 					reason_code: None,
 				}
 			}
+			| Event::Incoming(Packet::SubAck(ack)) => {
+				BackendEvent::SubAckObserved {
+					failures: ack
+						.return_codes
+						.into_iter()
+						.filter_map(SubReasonCode::from_v4)
+						.collect(),
+				}
+			}
 			// Everything else (ping, acks, and — impossibly — a non-success
 			// CONNACK on the Ok path) is progress. A real rejection arrives as a
 			// poll `Err(ConnectionRefused)`, handled by `into_establishment_error`.
@@ -366,6 +385,15 @@ impl BackendEvent {
 					reason_code: None,
 				}
 			}
+			| Event::Incoming(Packet::SubAck(ack)) => {
+				BackendEvent::SubAckObserved {
+					failures: ack
+						.return_codes
+						.into_iter()
+						.filter_map(SubReasonCode::from_v5)
+						.collect(),
+				}
+			}
 			| _ => BackendEvent::Progress,
 		}
 	}
@@ -377,9 +405,10 @@ mod tests {
 	use mqtt_topic_engine::QoS;
 	use rumqttc::{AsyncClient, MqttOptions};
 
-	use super::BackendClient;
+	use super::{BackendClient, BackendEvent};
 	use crate::client::error::{CapabilityError, MqttClientError};
 	use crate::client::publish_options::{PublishOptions, PublishPropsWire};
+	use crate::routing::grant::SubReasonCode;
 
 	/// A v4 client paired with its event loop. The loop is never polled but MUST
 	/// be kept alive by the caller: it owns the request-channel receiver, so
@@ -416,5 +445,63 @@ mod tests {
 			.publish_raw("t", Bytes::from_static(b"x"), wire)
 			.await
 			.expect("a qos/retain-only publish is v4-legal and enqueues");
+	}
+
+	fn failures(ev: BackendEvent) -> Vec<SubReasonCode> {
+		match ev {
+			| BackendEvent::SubAckObserved { failures } => failures,
+			| _ => panic!("expected a SubAckObserved event"),
+		}
+	}
+
+	#[test]
+	fn v4_suback_surfaces_only_failures() {
+		use rumqttc::{Event, Packet, SubAck, SubscribeReasonCode};
+		let mixed = Event::Incoming(Packet::SubAck(SubAck::new(
+			1,
+			vec![
+				SubscribeReasonCode::Success(rumqttc::QoS::AtLeastOnce),
+				SubscribeReasonCode::Failure,
+			],
+		)));
+		assert_eq!(
+			failures(BackendEvent::from_v4(mixed)),
+			vec![SubReasonCode::UnspecifiedError]
+		);
+
+		let all_ok = Event::Incoming(Packet::SubAck(SubAck::new(
+			2,
+			vec![SubscribeReasonCode::Success(rumqttc::QoS::AtMostOnce)],
+		)));
+		assert!(failures(BackendEvent::from_v4(all_ok)).is_empty());
+	}
+
+	#[test]
+	fn v5_suback_surfaces_only_failures() {
+		use rumqttc::v5::Event;
+		use rumqttc::v5::mqttbytes::v5::{Packet, SubAck, SubscribeReasonCode};
+		let mixed = Event::Incoming(Packet::SubAck(SubAck {
+			pkid: 1,
+			return_codes: vec![
+				SubscribeReasonCode::Success(
+					rumqttc::v5::mqttbytes::QoS::AtMostOnce,
+				),
+				SubscribeReasonCode::NotAuthorized,
+			],
+			properties: None,
+		}));
+		assert_eq!(
+			failures(BackendEvent::from_v5(mixed)),
+			vec![SubReasonCode::NotAuthorized]
+		);
+
+		let all_ok = Event::Incoming(Packet::SubAck(SubAck {
+			pkid: 2,
+			return_codes: vec![SubscribeReasonCode::Success(
+				rumqttc::v5::mqttbytes::QoS::ExactlyOnce,
+			)],
+			properties: None,
+		}));
+		assert!(failures(BackendEvent::from_v5(all_ok)).is_empty());
 	}
 }

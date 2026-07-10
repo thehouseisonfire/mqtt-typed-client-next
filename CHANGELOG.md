@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscription-outcome delivery. `ReceiveEvent` is `#[non_exhaustive]`, so a
   `match` with a wildcard arm keeps compiling.
 
+### Changed
+
+- Subscriptions the broker rejects in a SUBACK are no longer silently ignored:
+  the client now logs a `warn!` listing the failed reason codes, on both the
+  initial subscribe and the automatic resubscribe after a session-less
+  reconnect. The notice is connection-level, not per-subscriber: in 0.4 a SUBACK
+  cannot be correlated back to the specific `subscribe()` call that triggered it,
+  and QoS downgrades are not surfaced (both require request correlation, planned
+  for a later release). No API change.
+
 ### Changed (BREAKING)
 
 - Every publish now returns `Result<PublishReceipt, _>` instead of

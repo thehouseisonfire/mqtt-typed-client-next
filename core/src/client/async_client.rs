@@ -274,6 +274,24 @@ where F: Default + Clone + Send + Sync + 'static
 					error_count = 0;
 					reconnect_attempt = 0;
 				}
+				| Ok(BackendEvent::SubAckObserved { failures }) => {
+					// A SUBACK is a successful poll: reset both counters.
+					error_count = 0;
+					reconnect_attempt = 0;
+					// The broker rejected one or more filters. We cannot say WHICH
+					// `subscribe()` they belong to (§3a: a SUBACK is not
+					// correlatable to a request in 0.4), so surface an honest
+					// connection-level warning rather than a per-subscriber error.
+					// Fires on both the initial subscribe and the resubscribe path.
+					if !failures.is_empty() {
+						warn!(
+							?failures,
+							"broker rejected one or more subscription filters \
+							 (SUBACK); not correlatable to a specific \
+							 subscribe() in 0.4"
+						);
+					}
+				}
 				| Err(err) => {
 					error_count += 1;
 					reconnect_attempt += 1;
