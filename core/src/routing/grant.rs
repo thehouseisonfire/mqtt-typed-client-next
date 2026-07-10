@@ -91,8 +91,8 @@ impl SubReasonCode {
 	}
 
 	/// Map a v4 SUBACK reason code to a failure reason. v4 has only two outcomes:
-	/// `Success(granted_qos)` (a grant, `None`) and `Failure` (the single `0x80`
-	/// sentinel → unspecified error).
+	/// a granted QoS (`Success`, not a loss → `None`) or `Failure`, which carries
+	/// no detail, so it maps to the unspecified error.
 	pub(crate) fn from_v4(
 		code: rumqttc::mqttbytes::v4::SubscribeReasonCode,
 	) -> Option<Self> {
