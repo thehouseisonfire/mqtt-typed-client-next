@@ -546,17 +546,26 @@ where T: Send + Sync + 'static
 		let subscriptions = self.topic_router.get_topics_for_resubscribe();
 		let mut failed_topics = Vec::new();
 
-		// The engine persists only `qos` per subscription, so a reconnect
-		// resubscribes with default options. That is lossless in 0.4 (no option
-		// is settable); Track B will persist full options for reconnect.
+		// The engine persists only `qos` per pattern; the per-pattern MQTT 5
+		// options live in the core-side `pattern_options` store, joined here by
+		// the same `mqtt_pattern()` key. A missing entry is an invariant breach
+		// (the store tracks exactly the active patterns) — never fail the whole
+		// reconnect over bookkeeping: warn loudly and resubscribe with defaults.
 		for (mqtt_topic, qos) in subscriptions {
+			let options = match self.pattern_options.get(&mqtt_topic) {
+				| Some(options) => options.clone(),
+				| None => {
+					warn!(
+						topic = %mqtt_topic,
+						"BUG: no stored SubscribeOptions for an active pattern; \
+						 resubscribing with defaults"
+					);
+					SubscribeOptions::default()
+				}
+			};
 			match self
 				.client
-				.subscribe_raw(
-					mqtt_topic.as_str(),
-					qos,
-					&SubscribeOptions::default(),
-				)
+				.subscribe_raw(mqtt_topic.as_str(), qos, &options)
 				.await
 			{
 				| Ok(_) => {
@@ -1233,6 +1242,28 @@ mod tests {
 
 		actor.cleanup_active_subscriptions().await;
 		assert!(actor.pattern_options.is_empty());
+	}
+
+	// Reconnect joins the engine's pattern->qos view with the options store and
+	// survives a missing entry (warn + default) without failing the reconnect.
+	// The authoritative "resubscribe carries the STORED options" check is the
+	// broker integration test; this locks in the join path at the state level.
+	#[tokio::test]
+	async fn resubscribe_all_joins_store_and_survives_missing_entry() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let (_id, _rx, _d) =
+			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
+		actor.pattern_options.insert(pattern_key(), no_local_opts());
+
+		let (tx, rx) = oneshot::channel();
+		actor.handle_resubscribe_all(tx).await;
+		assert!(rx.await.expect("response delivered").is_ok());
+
+		// Invariant breach (entry gone) must warn-and-default, not fail.
+		actor.pattern_options.remove(&pattern_key());
+		let (tx, rx) = oneshot::channel();
+		actor.handle_resubscribe_all(tx).await;
+		assert!(rx.await.expect("response delivered").is_ok());
 	}
 
 	// Write-before-send ordering: when the response send fails (requester dropped
