@@ -26,6 +26,7 @@ Jump directly to any example:
 - **[008_modular_example.rs]** - Modular Architecture
 - **[009_message_metadata.rs]** - Message Metadata
 - **[010_connection_state.rs]** - Connection State Observability
+- **[011_rpc_request_response.rs]** - Typed Request/Response (RPC) over MQTT 5
 - **[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 - **[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers
 
@@ -452,5 +453,6 @@ here. Must be a full absolute GitHub URL (no link transform on docs.rs).
 [008_modular_example.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/008_modular_example.rs
 [009_message_metadata.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/009_message_metadata.rs
 [010_connection_state.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/010_connection_state.rs
+[011_rpc_request_response.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/011_rpc_request_response.rs
 [100_all_serializers_demo.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/100_all_serializers_demo.rs
 [102_multi_serializer_macro.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/102_multi_serializer_macro.rs

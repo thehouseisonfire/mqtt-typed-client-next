@@ -161,8 +161,32 @@ client.sensor_topic().publish_with("kitchen", 42u32, &reading, opts).await?;
 
 On a v4 connection a publish carrying any v5 property is rejected with a typed
 `CapabilityError::RequiresV5`, never silently dropped. Inbound v5 properties are
-exposed via `Mqtt5Meta` on the received message. More v5 (subscribe options,
-typed request/response) is in progress — see
+exposed via `Mqtt5Meta` on the received message.
+
+### Typed request/response (RPC)
+
+Declare a reply type once and get a typed `call` / `responder` pair — the v5
+`response_topic` + `correlation_data` plumbing is handled for you:
+
+```rust,ignore
+#[mqtt_topic("devices/{device_id}/rpc/get_temp", response = TempReply)]
+struct GetTemp { device_id: String, payload: TempQuery }
+
+// caller (v5 connection required)
+let rpc = client.rpc().await?;
+let reply: TempReply = rpc.get_temp().call("sensor-42", &query).await?;
+
+// responder
+let mut responder = client.get_temp().responder().await?;
+while let Some(ReceiveEvent::Message(req)) = responder.receive().await {
+    req.respond(&TempReply { value: 21.5 }).await?;
+}
+```
+
+Remote application errors are the reply type's own concern —
+`response = Result<Reply, MyError>` — distinct from `RequestError` (timeout /
+transport / decode). See `examples/011_rpc_request_response.rs`. More v5
+(subscribe options, shared subscriptions) is tracked in
 [docs/ROADMAP_v5.md](docs/ROADMAP_v5.md).
 
 ## Examples
@@ -178,6 +202,7 @@ See [examples/](https://github.com/holovskyi/mqtt-typed-client/tree/main/example
 - `006_retain_and_clear.rs` - Retained messages
 - `007_custom_patterns.rs` - Custom topic patterns
 - `008_modular_example.rs` - Modular application structure
+- `011_rpc_request_response.rs` - Typed request/response (RPC) over MQTT 5
 - `102_multi_serializer_macro.rs` - Per-topic custom serializers
 
 Run examples:

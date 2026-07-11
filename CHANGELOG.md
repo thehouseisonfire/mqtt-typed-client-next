@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Typed request/response (RPC) over MQTT 5.** Declare a reply type once with
+  `#[mqtt_topic("devices/{id}/rpc/get_temp", response = TempReply)]` and get a
+  typed `call` / `responder` pair built on the v5 `response_topic` +
+  `correlation_data` primitives (handled for you). Caller: `let rpc =
+  client.rpc().await?; let reply = rpc.get_temp().call("id", &query).await?;`.
+  Responder: `client.get_temp().responder().await?` yields reply-capable
+  requests (`request.respond(&reply).await?`). Per-call `CallOptions` (timeout,
+  QoS) and caller-level `RpcOptions`. Remote application errors are modelled by
+  the reply type itself — `response = Result<Reply, MyError>` — as distinct from
+  `RequestError` (timeout / transport / decode). RPC is **v5-only**: `rpc()` /
+  `responder()` fail fast with `CapabilityError::RequiresV5` on a v4 connection.
+  `response =` suppresses the plain `publish`/`subscribe` surface by default (a
+  plain publish would omit correlation); the `publisher`/`subscriber` flags
+  re-add each side. New public types: `MqttRpcCaller`, `MqttRpcResponder`,
+  `RpcRequest`, `RpcEvent`, `PendingReply`, `RequestError`, `RpcOptions`,
+  `CallOptions`. See `examples/011_rpc_request_response.rs`.
+- The `#[mqtt_topic(...)]` argument parser now accepts full types for
+  `serializer =` (e.g. `serializer = Foo<Bar>`, previously "must be a simple
+  path") in addition to the new `response =`. Purely additive.
 - **MQTT 5 support on upstream `rumqttc::v5`.** Connect with protocol version 5
   (`?protocol=5` in the URL, or `ProtocolVersion::V5` in config) to get v5
   PUBLISH properties on both send and receive. No MSRV or edition bump; MQTT

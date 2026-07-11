@@ -634,9 +634,9 @@ a serialization the other can decode:
   `messagepack`/`cbor` (compact, still language-neutral), with a matching
   schema. Topic parameters (`{device_id}`) are plain string segments, already
   neutral.
-- **Rust-to-Rust hot paths:** a binary serializer (`wincode` — the new default,
-  `postcard` for `no_std`/compactness) via the per-topic `serializer = ...`
-  override. Ergonomics are unchanged: the serializer is one type parameter, the
+- **Rust-to-Rust hot paths:** a binary serializer (`bincode` — the current
+  default; `postcard` for `no_std`/compactness) via the per-topic `serializer =
+  ...` override. Ergonomics are unchanged: the serializer is one type parameter, the
   `#[mqtt_topic]` surface is identical, and the typed facade works for
   `serializer = ...` topics too, since the facade-lift prerequisite (§2, §9)
   lands before RPC.
@@ -650,6 +650,8 @@ language-neutral error envelope declared as an ordinary struct. `Result<T, E>`
 stays the ergonomic choice for Rust-to-Rust. This is the interop cost referenced
 in §6.
 
-**Serializer strategy** (bincode deprecation, `wincode` as the new default) is a
-library-wide decision tracked in `ROADMAP_v5.md`, not an RPC concern; RPC just
-inherits whatever serializer the topic uses.
+**Serializer strategy** (a possible bincode deprecation note and a "choosing a
+serializer" guide) is a library-wide decision deferred to the very end and
+tracked in `ROADMAP_v5.md` §4b, not an RPC concern; RPC just inherits whatever
+serializer the topic uses. (An earlier draft named `wincode` as a successor
+default; that was rejected — stay on bincode.)
