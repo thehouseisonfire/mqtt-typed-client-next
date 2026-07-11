@@ -41,7 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped.
 - `Mqtt5Meta` on a received message exposes the inbound v5 PUBLISH properties
   (user properties, correlation data, response topic, content type, subscription
-  identifiers, payload format, message expiry).
+  identifiers, payload format, message expiry). See
+  `examples/012_mqtt5_properties.rs` for a publish-and-read-back round trip.
 - `SubscribeOptions` and `RetainHandling` types for MQTT 5 per-subscription
   options. The subscribe path threads them through to the v5 `Filter`, but no
   builder setter ships in 0.4 (the broker still receives only QoS); the types

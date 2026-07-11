@@ -27,6 +27,7 @@ Jump directly to any example:
 - **[009_message_metadata.rs]** - Message Metadata
 - **[010_connection_state.rs]** - Connection State Observability
 - **[011_rpc_request_response.rs]** - Typed Request/Response (RPC) over MQTT 5
+- **[012_mqtt5_properties.rs]** - MQTT 5 PUBLISH Properties
 - **[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 - **[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers
 
@@ -245,6 +246,22 @@ modular_example/
 cargo run --example 010_connection_state
 ```
 
+### <a id="012_mqtt5_propertiesrs---mqtt-5-publish-properties"></a>**[012_mqtt5_properties.rs]** - MQTT 5 PUBLISH Properties
+**What it demonstrates:**
+- Connecting with `protocol=5` (MQTT 5)
+- Attaching v5 PUBLISH properties via `PublishOptions` +
+  `publish_with(data, options)`: user properties, content type, message-expiry
+  interval, payload format
+- Reading them back on receive through `meta.v5: Option<Mqtt5Meta>`
+
+**Key concepts:**
+- `PublishOptions::builder()` — one additive setter per v5 property
+- v5 properties are MQTT 5 only: on a v4 connection `publish_with` returns
+  `CapabilityError::RequiresV5`, never a silent drop
+- The v5 counterpart to `009_message_metadata` (v4 header metadata)
+
+**Topic pattern:** `sensors/{device}/reading`
+
 ### <a id="100_all_serializers_demors---complete-serializer-test-suite"></a>**[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 **What it demonstrates:**
 - Full publish/subscribe cycle testing for all 8 available serializers
@@ -454,5 +471,6 @@ here. Must be a full absolute GitHub URL (no link transform on docs.rs).
 [009_message_metadata.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/009_message_metadata.rs
 [010_connection_state.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/010_connection_state.rs
 [011_rpc_request_response.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/011_rpc_request_response.rs
+[012_mqtt5_properties.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/012_mqtt5_properties.rs
 [100_all_serializers_demo.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/100_all_serializers_demo.rs
 [102_multi_serializer_macro.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/102_multi_serializer_macro.rs

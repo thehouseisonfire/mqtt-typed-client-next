@@ -56,14 +56,16 @@ Rationale:
 
 ## 3. Next, in priority order
 
-### 3a. v5 examples
+### 3a. v5 examples — DONE (unreleased)
 
-- **Value:** high — NONE of the 13 shipped examples exercise v5 today (all are
-  v4-era); "v5 support" is not credible without at least one runnable example.
+- **Status:** DONE. `examples/011_rpc_request_response.rs` (RPC) and
+  `examples/012_mqtt5_properties.rs` (plain v5: connect `?protocol=5`,
+  `publish_with`/`PublishOptions` user properties + content type +
+  message-expiry, reading `Mqtt5Meta` on receive) both run end-to-end vs the
+  broker. Subscription identifiers show empty until §3b activates the
+  subscribe-side knobs.
+- **Value:** high — "v5 support" is not credible without a runnable example.
 - **Cost:** low. **Blocked:** no. **Additive:** yes (examples only).
-- **Scope:** example(s) covering connect with `?protocol=5`,
-  `publish_with`/`PublishOptions` v5 properties (user properties, content
-  type, correlation data), and reading `Mqtt5Meta` on receive.
 
 ### 3b. Subscribe-side v5 knobs
 
