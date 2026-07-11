@@ -136,6 +136,15 @@ impl std::fmt::Display for BackendPollError {
 }
 
 impl BackendClient {
+	/// Whether the negotiated protocol is MQTT 5.
+	///
+	/// Gates v5-only features (typed RPC) at their setup point with a typed
+	/// [`CapabilityError::RequiresV5`], rather than letting them fail obscurely
+	/// on the first v5 property hitting the v4 arm of `publish_raw`.
+	pub(crate) fn is_v5(&self) -> bool {
+		matches!(self, BackendClient::V5(_))
+	}
+
 	/// Publish raw bytes to a concrete topic.
 	///
 	/// `wire` carries the resolved QoS/retain plus the optional v5 property

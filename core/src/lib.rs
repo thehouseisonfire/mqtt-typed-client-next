@@ -136,6 +136,11 @@ pub mod topic;
 // SEMVER-EXEMPT raw backend access (escape hatch)
 #[cfg(feature = "unstable-backend-api")]
 pub use client::backend;
+// Typed request/response (RPC)
+pub use client::{
+	CallOptions, CallOptionsBuilder, MqttRpcCaller, PendingReply, RequestError,
+	RpcOptions, RpcOptionsBuilder,
+};
 pub use client::{
 	ClientSettings, ConnectionOptions, Credentials, MqttClient,
 	MqttClientConfig, MqttClientError, ProtocolVersion, RustlsClientConfig,

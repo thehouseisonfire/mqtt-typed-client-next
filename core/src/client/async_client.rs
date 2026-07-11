@@ -13,6 +13,7 @@ use super::protocol::{
 	BackendClient, BackendEvent, BackendEventLoop, DisconnectInitiator,
 };
 use super::publisher::MqttPublisher;
+use super::rpc::{MqttRpcCaller, RpcOptions};
 use super::subscriber::MqttSubscriber;
 use crate::client::error::ConnectionEstablishmentError;
 use crate::connection::MqttConnection;
@@ -394,6 +395,27 @@ where F: Default + Clone + Send + Sync + 'static
 			.await?;
 		Ok(MqttSubscriber::new(subscriber, self.serializer.clone()))
 	}
+
+	/// Set up this client as an RPC requester with default options.
+	///
+	/// Subscribes to a unique response topic and starts the reply-dispatch task;
+	/// the returned [`MqttRpcCaller`] is the handle every `call` goes through.
+	/// **v5-only:** fails fast with
+	/// [`CapabilityError::RequiresV5`](crate::CapabilityError) on a v4 connection.
+	/// `Clone` the returned handle to share it; calling `rpc()` again opens a
+	/// second subscription and dispatch task.
+	pub async fn rpc(&self) -> Result<MqttRpcCaller<F>, MqttClientError> {
+		self.rpc_with(RpcOptions::default()).await
+	}
+
+	/// Set up this client as an RPC requester with custom [`RpcOptions`]
+	/// (response-topic prefix, default timeout, response-channel sizing).
+	pub async fn rpc_with(
+		&self,
+		options: RpcOptions,
+	) -> Result<MqttRpcCaller<F>, MqttClientError> {
+		MqttRpcCaller::new(self.clone(), options).await
+	}
 }
 
 // Separate impl block for serializer transformation methods
@@ -510,6 +532,36 @@ impl<F> MqttClient<F> {
 	/// `changed()`.
 	pub fn connection_state(&self) -> watch::Receiver<ConnectionState> {
 		self.state_rx.clone()
+	}
+
+	/// Whether the negotiated protocol is MQTT 5.
+	///
+	/// Used by v5-only features (typed RPC) to fail fast at setup with
+	/// [`CapabilityError::RequiresV5`](crate::CapabilityError) instead of
+	/// erroring obscurely on the first v5 property later.
+	pub(crate) fn is_v5(&self) -> bool {
+		self.client.is_v5()
+	}
+
+	/// The raw subscription-manager handle backing typed subscriptions.
+	///
+	/// The RPC caller/responder consume the `Subscriber<Bytes>` layer directly
+	/// (type-erased registry; the typed path's empty-payload skip must not
+	/// apply), so they need this handle that `subscribe_with_config` uses.
+	pub(crate) fn subscription_handler(
+		&self,
+	) -> &SubscriptionManagerHandler<Bytes> {
+		&self.subscription_manager_handler
+	}
+
+	/// This client's serializer instance.
+	///
+	/// The RPC caller re-exposes this publicly so the macro-generated `call`
+	/// body can decode a reply with the client's default `F` (generated code
+	/// runs in the user crate and cannot reach the private field). Topics that
+	/// override the serializer decode via `S::default()` instead.
+	pub(crate) fn serializer(&self) -> &F {
+		&self.serializer
 	}
 }
 

@@ -19,6 +19,8 @@ pub mod publish_options;
 pub mod publisher;
 /// Publish receipts and outcomes
 pub mod receipt;
+/// Typed request/response (RPC) over MQTT 5
+pub mod rpc;
 /// Per-subscription MQTT 5 options (reserved knobs; `qos` lives on
 /// [`SubscriptionConfig`](crate::SubscriptionConfig))
 pub mod subscribe_options;
@@ -46,6 +48,10 @@ pub use publisher::MqttPublisher;
 pub use receipt::{
 	Mqtt5AckMeta, PubReasonCode, PublishOutcome, PublishReceipt,
 	PublishReceiptFuture,
+};
+pub use rpc::{
+	CallOptions, CallOptionsBuilder, MqttRpcCaller, PendingReply, RequestError,
+	RpcOptions, RpcOptionsBuilder,
 };
 pub use subscribe_options::{RetainHandling, SubscribeOptions};
 pub use subscriber::{DecodeFailure, IncomingMessage, MqttSubscriber};
