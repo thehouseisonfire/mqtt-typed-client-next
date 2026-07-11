@@ -53,10 +53,10 @@ impl SubscribeOptions {
 		*self != Self::default()
 	}
 
-	/// Build the v5 [`Filter`] for `topic` at `qos`, applying the per-filter
-	/// options. In 0.4 every option is default, so this is equivalent to
-	/// `Filter::new(topic, qos)` — the mapping exists so a future setter flows to
-	/// the wire without touching the subscribe path (FOUNDATION §6c).
+	/// Build the v5 [`Filter`] for `topic` at `qos`, mapping each per-filter
+	/// option to its wire slot (`no_local` → `nolocal`, `retain_as_published` →
+	/// `preserve_retain`, `retain_handling` → `retain_forward_rule`). With
+	/// all-default options this equals `Filter::new(topic, qos)`.
 	pub(crate) fn build_v5_filter(&self, topic: &str, qos: QoS) -> Filter {
 		Filter {
 			path: topic.to_string(),
@@ -134,6 +134,28 @@ mod tests {
 	#[test]
 	fn retain_handling_defaults_to_on_every_subscribe() {
 		assert_eq!(RetainHandling::default(), RetainHandling::OnEverySubscribe);
+	}
+
+	#[test]
+	fn non_default_options_map_to_correct_wire_slots() {
+		// Distinct values for no_local vs retain_as_published so a swapped
+		// mapping (nolocal <-> preserve_retain) fails the assertions.
+		let opts = SubscribeOptions {
+			no_local: true,
+			retain_as_published: false,
+			retain_handling: RetainHandling::OnNewSubscribe,
+		};
+		let filter = opts.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
+		assert!(filter.nolocal, "no_local -> Filter.nolocal");
+		assert!(
+			!filter.preserve_retain,
+			"retain_as_published -> Filter.preserve_retain"
+		);
+		assert_eq!(
+			filter.retain_forward_rule,
+			RetainForwardRule::OnNewSubscribe,
+			"retain_handling -> Filter.retain_forward_rule"
+		);
 	}
 
 	#[test]

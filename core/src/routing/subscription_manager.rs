@@ -837,6 +837,36 @@ mod tests {
 		}
 	}
 
+	/// A V4-backed actor handed back with its LIVE event loop (kept alive by the
+	/// caller, like `make_actor_v5`). Used to prove `handle_resubscribe_all`
+	/// feeds the STORED options: on a v4 resubscribe a non-default stored option
+	/// hits the `RequiresV5` backstop (fail), which a defaults regression — a
+	/// plain v4 subscribe that enqueues on the live channel — would not.
+	fn make_actor_v4_live<T: Send + Sync + 'static>()
+	-> (SubscriptionManagerActor<T>, rumqttc::EventLoop) {
+		let (client, eventloop) =
+			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
+		let client = BackendClient::V4(client);
+		let (_command_tx, command_rx) = channel(10);
+		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
+		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
+		let actor = SubscriptionManagerActor {
+			topic_router: TopicRouterType::new(),
+			topic_path_cache: LruCache::new(
+				NonZeroUsize::new(10).expect("10 is non-zero"),
+			),
+			client,
+			command_rx,
+			unsubscribe_tx,
+			unsubscribe_rx,
+			shutdown_rx,
+			slow_send_futures: FuturesUnordered::new(),
+			parked: HashMap::new(),
+			pattern_options: HashMap::new(),
+		};
+		(actor, eventloop)
+	}
+
 	/// A V5-backed actor handed back with its LIVE event loop. The loop is never
 	/// polled but MUST be kept alive by the caller: it owns the request-channel
 	/// receiver, so dropping it closes the channel and `subscribe_raw` then fails
@@ -1245,21 +1275,30 @@ mod tests {
 	}
 
 	// Reconnect joins the engine's pattern->qos view with the options store and
-	// survives a missing entry (warn + default) without failing the reconnect.
-	// The authoritative "resubscribe carries the STORED options" check is the
-	// broker integration test; this locks in the join path at the state level.
+	// survives a missing entry. Oracle: on a v4 connection a non-default stored
+	// option hits the RequiresV5 backstop -> ResubscribeFailed; a defaults
+	// regression would instead enqueue on the live v4 channel and return Ok. So
+	// the first assertion fails if handle_resubscribe_all ever ignores the store.
 	#[tokio::test]
-	async fn resubscribe_all_joins_store_and_survives_missing_entry() {
-		let (mut actor, _eventloop) = make_actor_v5::<String>();
+	async fn resubscribe_feeds_stored_options_not_defaults() {
+		let (mut actor, _eventloop) = make_actor_v4_live::<String>();
 		let (_id, _rx, _d) =
 			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
 		actor.pattern_options.insert(pattern_key(), no_local_opts());
 
 		let (tx, rx) = oneshot::channel();
 		actor.handle_resubscribe_all(tx).await;
-		assert!(rx.await.expect("response delivered").is_ok());
+		assert!(
+			matches!(
+				rx.await.expect("response delivered"),
+				Err(SubscriptionError::ResubscribeFailed)
+			),
+			"a v4 resubscribe with a stored non-default option must fail via \
+			 the RequiresV5 backstop — proving the store, not defaults, fed it"
+		);
 
-		// Invariant breach (entry gone) must warn-and-default, not fail.
+		// Invariant breach (entry gone) must warn-and-default: a plain v4
+		// subscribe enqueues on the live channel, so the reconnect succeeds.
 		actor.pattern_options.remove(&pattern_key());
 		let (tx, rx) = oneshot::channel();
 		actor.handle_resubscribe_all(tx).await;
