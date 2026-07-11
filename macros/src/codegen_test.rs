@@ -329,12 +329,12 @@ fn test_custom_serializer_generation() {
 		CodeCheck::Method("subscription"),
 		// The concrete serializer type must appear in generated signatures.
 		CodeCheck::PayloadType("JsonSerializer"),
-		// TypedClient is disabled for custom serializers (concrete type vs
-		// generic F). The typed-client struct/trait must NOT be generated.
-		// (`TestStructSubscriptionBuilderExt` IS expected — it is not a typed
-		// client, so we do not assert against it.)
-		CodeCheck::NotPresent("TestStructClient"),
-		CodeCheck::NotPresent("TestStructExt"),
+		// The typed-client facade IS generated for custom-serializer topics
+		// (the facade-lift): the client struct stays generic over the parent
+		// `F`, methods return the concrete serializer and swap to it via
+		// `clone_with_serializer::<S>()`.
+		CodeCheck::TraitImpl("TestStructClient"),
+		CodeCheck::TraitImpl("TestStructExt"),
 	];
 	verify_generated_code(&code, checks, "custom_serializer_generation");
 
@@ -343,6 +343,14 @@ fn test_custom_serializer_generation() {
 		code.contains("clone_with_serializer"),
 		"custom_serializer_generation: expected `clone_with_serializer` in \
 		 generated code\nGenerated code: {code}"
+	);
+
+	// The facade's return types are bound to the concrete serializer, not the
+	// parent client's `F` (this is what the lift guarantees).
+	assert!(
+		code.contains("MqttPublisher < SensorData , JsonSerializer >"),
+		"custom_serializer_generation: facade `get_publisher` must return the \
+		 concrete `JsonSerializer`\nGenerated code: {code}"
 	);
 }
 

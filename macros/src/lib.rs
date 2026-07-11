@@ -265,11 +265,14 @@ use syn::{LitStr, parse::Parser, parse_macro_input};
 /// - Interoperability with external services that expect specific formats
 /// - Mixed protocols in IoT systems (some devices use JSON, others use MessagePack)
 ///
-/// **Limitations:**
-/// - TypedClient generation is disabled when using custom serializers
-///   (typed clients require generic serializer parameter, custom serializers are concrete types)
+/// **Requirements:**
 /// - The custom serializer must implement `MessageSerializer<PayloadType>`
 /// - The serializer must be `Default + Clone + Send + Sync + 'static`
+///
+/// The typed client (`client.your_topic()...`) is generated for custom-serializer
+/// topics too: the facade stays generic over the parent client's `F`, and the
+/// generated methods return the concrete serializer `S` and swap to it via
+/// `clone_with_serializer::<S>()`, exactly as the static methods do.
 ///
 /// ## Error Handling
 ///

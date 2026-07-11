@@ -41,17 +41,15 @@ impl CodeGenerator {
 
 	/// Check if typed client code should be generated
 	pub fn should_generate_typed_client(&self) -> bool {
-		// Disable typed client when custom serializer is specified because:
-		// - TypedClient (e.g., SensorDataClient<F>) uses generic F from parent MqttClient<F>
-		// - Custom serializer requires concrete type (e.g., JsonSerializer) known at macro expansion
-		// - These approaches conflict: TypedClient expects generic F, but custom serializer is concrete
-		// - Generated code like `client.sensor_data()` would return SensorDataClient<F>, but
-		//   the subscription/publisher methods need JsonSerializer, not generic F
-		// - User can still use direct methods: SensorData::subscribe(&client)
-		if self.macro_args.custom_serializer.is_some() {
-			return false;
-		}
 		self.macro_args.generate_typed_client
+	}
+
+	/// The custom serializer type when the user wrote `serializer = ...`, else
+	/// `None`. `None` keeps the facade generic over the parent client's `F`;
+	/// `Some(S)` makes the generated methods return the concrete `S` and swap to
+	/// it via `clone_with_serializer::<S>()`, exactly as the static methods do.
+	pub fn custom_serializer(&self) -> Option<&syn::Type> {
+		self.macro_args.custom_serializer.as_ref()
 	}
 
 	/// Check if last will code should be generated

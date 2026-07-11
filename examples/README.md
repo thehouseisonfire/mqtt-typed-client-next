@@ -305,10 +305,11 @@ let modern_sub = ModernSensor::subscribe(&client).await?;  // Uses Bincode
 let legacy_sub = LegacyDevice::subscribe(&client).await?;  // Uses JSON
 ```
 
-**Limitations:**
-- TypedClient generation disabled for custom serializers (technical limitation)
+**Requirements:**
 - Custom serializer must be `Default + Clone + Send + Sync + 'static`
-- Direct methods only: `LegacyDevice::subscribe(&client)` instead of `client.legacy_device()`
+- Both the static methods (`LegacyDevice::subscribe(&client)`) and the typed
+  client facade (`client.legacy_device().subscribe()`) are generated for
+  custom-serializer topics
 
 ## 🛠️ Configuration
 

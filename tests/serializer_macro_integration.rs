@@ -33,6 +33,32 @@ struct DeviceStatusTopic {
 	payload: DeviceStatus,
 }
 
+/// Compile-only guard for the facade-lift: the typed-client facade
+/// (`client.device_status_topic()`) must be generated even though this topic
+/// overrides the serializer. Before the lift, the macro suppressed the whole
+/// facade for any `serializer = ...` topic, leaving only the static methods.
+/// This function is never called; its existence is the assertion that the
+/// facade compiles for a custom-serializer topic, with return types bound to
+/// the concrete `JsonSerializer` rather than the client's `F`.
+#[allow(dead_code)]
+async fn facade_available_for_custom_serializer(
+	client: MqttClient<BincodeSerializer>,
+) {
+	let facade = client.device_status_topic();
+	let _publisher = facade.get_publisher("dev");
+	let _builder = facade.subscription();
+	let _subscriber = facade.subscribe().await;
+	let _receipt = facade
+		.publish(
+			"dev",
+			&DeviceStatus {
+				message: String::new(),
+				count: 0,
+			},
+		)
+		.await;
+}
+
 #[tokio::test]
 async fn test_macro_per_topic_serializer_round_trip() {
 	let base = std::env::var("MQTT_BROKER_URL")

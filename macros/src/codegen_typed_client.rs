@@ -4,6 +4,22 @@ use quote::{format_ident, quote};
 
 use crate::{codegen::CodeGenerator, naming::TypedClientNames};
 
+/// Serializer tokens that let the facade work for both the default (generic
+/// `F`) and the `serializer = S` (concrete `S`) cases, mirroring the token
+/// substitution the static methods in `codegen.rs` already do.
+struct FacadeSerializer {
+	/// `F` (default) or the concrete `S` (custom): the serializer that actually
+	/// (de)serializes this topic's payload, and the one the return types name.
+	ty: proc_macro2::TokenStream,
+	/// Bound on the facade `impl` block and the ext impl. Full
+	/// `MessageSerializer` for the default; just `Clone` for a custom
+	/// serializer, because the payload is handled by the concrete `S`, not `F`
+	/// (`F` is only the parent client's transport serializer here).
+	where_clause: proc_macro2::TokenStream,
+	/// Bound on the ext trait's associated `Serializer` type; empty for custom.
+	assoc_bound: proc_macro2::TokenStream,
+}
+
 /// Generates typed client extensions for MQTT message types
 pub struct TypedClientGenerator<'a> {
 	code_generator: &'a CodeGenerator,
@@ -22,6 +38,28 @@ impl<'a> TypedClientGenerator<'a> {
 			code_generator,
 			names,
 			struct_name: struct_name.clone(),
+		}
+	}
+
+	/// Resolve the serializer tokens for this topic's facade (default `F` vs a
+	/// concrete `serializer = S`).
+	fn facade_serializer(&self) -> FacadeSerializer {
+		let payload_type = self.code_generator.get_payload_type_token();
+		match self.code_generator.custom_serializer() {
+			| Some(s) => FacadeSerializer {
+				ty: quote! { #s },
+				where_clause: quote! { where F: ::std::clone::Clone },
+				assoc_bound: quote! {},
+			},
+			| None => FacadeSerializer {
+				ty: quote! { F },
+				where_clause: quote! {
+					where F: ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+				},
+				assoc_bound: quote! {
+					: ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+				},
+			},
 		}
 	}
 
@@ -55,7 +93,6 @@ impl<'a> TypedClientGenerator<'a> {
 	/// Generate implementation block for typed client
 	fn generate_typed_client_impl(&self) -> proc_macro2::TokenStream {
 		let client_struct = &self.names.client_struct;
-		let payload_type = self.code_generator.get_payload_type_token();
 
 		let publisher_methods =
 			if self.code_generator.should_generate_publisher() {
@@ -69,10 +106,10 @@ impl<'a> TypedClientGenerator<'a> {
 			} else {
 				quote! {}
 			};
+		let where_clause = self.facade_serializer().where_clause;
 		quote! {
 			impl<F> #client_struct<F>
-			where
-				F: ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+				#where_clause
 			{
 				#publisher_methods
 				#subscribe_method
@@ -80,24 +117,17 @@ impl<'a> TypedClientGenerator<'a> {
 		}
 	}
 
-	/// Generate extension trait: `SensorMessageExt<F>`
+	/// Generate extension trait: `SensorMessageExt`
 	fn generate_extension_trait(&self) -> proc_macro2::TokenStream {
 		let extension_trait = &self.names.extension_trait;
 		let client_struct = &self.names.client_struct;
 		let method_name = format_ident!("{}", self.names.method_name);
-		let payload_type = self.code_generator.get_payload_type_token();
+		let assoc_bound = self.facade_serializer().assoc_bound;
 
 		quote! {
-			// pub trait #extension_trait<F>
-			// where
-			//     F: ::mqtt_typed_client_core::MessageSerializer<#payload_type>
-			// {
-			//     fn #method_name(&self) -> #client_struct<F>;
-			// }
-
 			pub trait #extension_trait
 			{
-				type Serializer: ::mqtt_typed_client_core::MessageSerializer<#payload_type>;
+				type Serializer #assoc_bound;
 				fn #method_name(&self) -> #client_struct<Self::Serializer>;
 			}
 		}
@@ -108,12 +138,11 @@ impl<'a> TypedClientGenerator<'a> {
 		let extension_trait = &self.names.extension_trait;
 		let client_struct = &self.names.client_struct;
 		let method_name = format_ident!("{}", self.names.method_name);
-		let payload_type = self.code_generator.get_payload_type_token();
+		let where_clause = self.facade_serializer().where_clause;
 
 		quote! {
 			impl<F> #extension_trait for ::mqtt_typed_client_core::MqttClient<F>
-			where
-				F: ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+				#where_clause
 			{
 				type Serializer = F;
 				fn #method_name(&self) -> #client_struct<F> {
@@ -130,6 +159,7 @@ impl<'a> TypedClientGenerator<'a> {
 		let payload_type = self.code_generator.get_payload_type_token();
 		let method_params = self.code_generator.get_publisher_method_params();
 		let struct_name = &self.struct_name;
+		let serializer_ty = self.facade_serializer().ty;
 
 		// Reuse existing logic for parameter arguments
 		let (_, param_args) = self.code_generator.get_topic_format_and_args();
@@ -164,7 +194,7 @@ impl<'a> TypedClientGenerator<'a> {
 				&self,
 				#(#method_params,)*
 			) -> ::std::result::Result<
-				::mqtt_typed_client_core::MqttPublisher<#payload_type, F>,
+				::mqtt_typed_client_core::MqttPublisher<#payload_type, #serializer_ty>,
 				::mqtt_typed_client_core::TopicError,
 			> {
 				#struct_name::get_publisher(&self.client #(, #param_args)*)
@@ -178,7 +208,7 @@ impl<'a> TypedClientGenerator<'a> {
 				>,
 				#(#method_params,)*
 			) -> ::std::result::Result<
-				::mqtt_typed_client_core::MqttPublisher<#payload_type, F>,
+				::mqtt_typed_client_core::MqttPublisher<#payload_type, #serializer_ty>,
 				::mqtt_typed_client_core::TopicError,
 			> {
 				#struct_name::get_publisher_to(&self.client, custom_pattern #(, #param_args)*)
@@ -190,21 +220,34 @@ impl<'a> TypedClientGenerator<'a> {
 	fn generate_subscribe_method(&self) -> proc_macro2::TokenStream {
 		let payload_type = self.code_generator.get_payload_type_token();
 		let struct_name = &self.struct_name;
+		let serializer_ty = self.facade_serializer().ty;
+
+		// For the default (`serializer_ty == F`) keep the explicit
+		// `FromMqttMessage` bound. For a custom serializer `F` is only the
+		// transport serializer (bounded `Clone`, not `MessageSerializer`), so
+		// `F::DeserializeError` would not resolve; the static `subscribe` and the
+		// blanket `impl<DE> FromMqttMessage` cover the requirement instead.
+		let subscribe_where = match self.code_generator.custom_serializer() {
+			| Some(_) => quote! {},
+			| None => quote! {
+				where
+					#struct_name: ::mqtt_typed_client_core::FromMqttMessage<#payload_type, F::DeserializeError>,
+			},
+		};
 
 		quote! {
 			pub async fn subscribe(
 				&self,
 			) -> ::std::result::Result<
-				::mqtt_typed_client_core::MqttTopicSubscriber<#struct_name, #payload_type, F>,
+				::mqtt_typed_client_core::MqttTopicSubscriber<#struct_name, #payload_type, #serializer_ty>,
 				::mqtt_typed_client_core::MqttClientError,
 			>
-			where
-				#struct_name: ::mqtt_typed_client_core::FromMqttMessage<#payload_type, F::DeserializeError>,
+			#subscribe_where
 			{
 				#struct_name::subscribe(&self.client).await
 			}
 
-			pub fn subscription(&self) -> ::mqtt_typed_client_core::SubscriptionBuilder<#struct_name, F>
+			pub fn subscription(&self) -> ::mqtt_typed_client_core::SubscriptionBuilder<#struct_name, #serializer_ty>
 			{
 				#struct_name::subscription(&self.client)
 			}
