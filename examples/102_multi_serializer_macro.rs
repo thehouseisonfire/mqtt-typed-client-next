@@ -4,7 +4,10 @@
 //! via the #[mqtt_topic] macro with serializer attribute.
 //!
 //! This shows the high-level API where serializer is part of the
-//! message type definition.
+//! message type definition. Both topics use the typed-client facade
+//! (`client.modern_sensor()` / `client.legacy_device()`), including the one
+//! that overrides the serializer -- the facade is generated the same way
+//! whether the topic uses the client's default serializer or its own.
 
 mod shared;
 
@@ -60,12 +63,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("✓ Connected with BincodeSerializer as default");
 
-	// Subscribe to modern sensor (uses default Bincode)
-	let mut modern_sub = ModernSensor::subscribe(&client).await?;
+	// Subscribe to modern sensor via the facade (uses default Bincode).
+	let mut modern_sub = client.modern_sensor().subscribe().await?;
 	println!("✓ Subscribed to 'modern/sensors/+/data' with BincodeSerializer");
 
-	// Subscribe to legacy device (uses JSON via macro)
-	let mut legacy_sub = LegacyDevice::subscribe(&client).await?;
+	// Subscribe to legacy device via the facade too -- the topic overrides the
+	// serializer with JSON, and the facade is generated for it all the same.
+	let mut legacy_sub = client.legacy_device().subscribe().await?;
 	println!(
 		"✓ Subscribed to 'legacy/devices/+/status' with JsonSerializer (from \
 		 macro)"
@@ -79,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		value: 42,
 		timestamp: 1234567890,
 	};
-	let _ = ModernSensor::publish(&client, 101, &modern_data).await?;
+	let _ = client.modern_sensor().publish(101, &modern_data).await?;
 	println!("✓ Published modern sensor data with BincodeSerializer");
 
 	// Publish legacy device data (JSON via macro)
@@ -87,7 +91,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		message: "System operational".to_string(),
 		count: 5,
 	};
-	let _ = LegacyDevice::publish(&client, "device-abc", &legacy_data).await?;
+	let _ = client
+		.legacy_device()
+		.publish("device-abc", &legacy_data)
+		.await?;
 	println!("✓ Published legacy device data with JsonSerializer (from macro)");
 
 	// Receive messages
