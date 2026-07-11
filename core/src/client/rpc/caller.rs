@@ -15,7 +15,8 @@
 //!                    default_timeout, dispatch: JoinHandle (aborted in Drop) }
 //! dispatch task    holds: registry (Arc) ONLY  +  Subscriber<Bytes>
 //! PendingReply<F>  holds: Arc<CallerInner<F>> (keeps inner alive while a call
-//!                         is in flight) + registry (Arc) + token + Receiver
+//!                         is in flight; reaches the registry through it)
+//!                         + token + Receiver
 //! ```
 //!
 //! Because every in-flight [`PendingReply`] pins `CallerInner`, the task is
@@ -227,11 +228,11 @@ impl<F> PendingReply<F> {
 
 impl<F> Drop for PendingReply<F> {
 	fn drop(&mut self) {
-		self.inner
-			.registry
-			.lock()
-			.expect("RPC registry mutex poisoned")
-			.remove(&self.token);
+		// Tolerate a poisoned mutex here: panicking inside Drop during an unwind
+		// would abort the process, and the entry is stale regardless.
+		if let Ok(mut registry) = self.inner.registry.lock() {
+			registry.remove(&self.token);
+		}
 	}
 }
 
@@ -269,7 +270,15 @@ async fn dispatch_loop(mut subscriber: Subscriber<Bytes>, registry: Registry) {
 				"RPC response subscription lagged; those replies are lost and \
 				 their callers will time out"
 			),
-			// DecodeFailed (Infallible, unreachable) / reserved grant events.
+			// Reserved (Track B): if a future backend ever reports the response
+			// subscription lost, every pending call would silently time out —
+			// surface it. `SubscriptionGranted` and the unreachable
+			// `DecodeFailed(Infallible)` are benign.
+			| Some(ReceiveEvent::SubscriptionLost(loss)) => warn!(
+				?loss,
+				"RPC response subscription lost; in-flight and future calls \
+				 on this caller will time out"
+			),
 			| Some(_) => {}
 			| None => {
 				// Stream closed (connection shutdown). Dropping every pending
@@ -292,17 +301,19 @@ fn correlation_token(meta: &MessageMeta) -> Option<u64> {
 	Some(u64::from_be_bytes(bytes))
 }
 
-/// 64-bit entropy (hashing a fresh `RandomState`) mixed with a process-wide
-/// counter, hex-encoded. No `uuid`/`rand` dependency; hex avoids the topic
-/// metacharacters `/ + # { }`.
+/// 64-bit entropy (hashing a fresh `RandomState`) mixed with the process id and
+/// a process-wide counter, hex-encoded. No `uuid`/`rand` dependency; hex avoids
+/// the topic metacharacters `/ + # { }`. The process id closes the tiny
+/// cross-process collision window the per-process counter alone leaves open.
 fn generate_instance_id() -> String {
 	use std::hash::{BuildHasher, Hasher};
 
 	let entropy = std::collections::hash_map::RandomState::new()
 		.build_hasher()
 		.finish();
+	let pid = std::process::id();
 	let sequence = CALLER_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-	format!("{entropy:016x}{sequence:x}")
+	format!("{entropy:016x}{pid:x}{sequence:x}")
 }
 
 /// Reject a response-topic prefix that would become a wildcard/invalid
