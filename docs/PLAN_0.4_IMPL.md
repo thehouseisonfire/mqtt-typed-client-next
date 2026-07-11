@@ -1,5 +1,11 @@
 # 0.4 Implementation Plan — Track A (upstream `rumqttc::v5`)
 
+> **STATUS (2026-07-11): Steps 1–5 are IMPLEMENTED on `main` (unreleased).
+> Step 6 (the release) is DEFERRED** — the decision is to keep building the
+> v5 line and release when the "MQTT 5, fully typed, with RPC" story is
+> complete. The live roadmap is [ROADMAP_v5.md](./ROADMAP_v5.md); this doc is
+> kept intact as the historical implementation record.
+
 *Implementation-level companion to [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md)
 (the frozen design of record) and [PLAN_0.4.md](./PLAN_0.4.md) (scope + order of
 work). This doc turns the 10 forward-proof points and the 6-step order into

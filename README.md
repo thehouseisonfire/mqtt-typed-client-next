@@ -45,6 +45,7 @@ client.sensor_topic().publish("kitchen", 42, &reading).await?;
 - **Automatic routing** — one broker stream fanned out to typed subscribers, no manual `if topic.starts_with(...)`
 - **Pluggable serialization** — Bincode, JSON, MessagePack, CBOR and more behind one trait
 - **Reconnect that keeps subscriptions** — automatic resubscribe on reconnect (happy path), graceful shutdown, LWT
+- **MQTT 5** — connect with protocol 5 for typed publish properties, request/response fields, and per-message v5 metadata (on `main`, landing in the next release; see [MQTT 5](#mqtt-5) below)
 
 **MSRV**: Rust 1.85.1 (driven by default `bincode` serializer; can be lowered with alternative serializers)
 
@@ -131,6 +132,38 @@ async fn main() -> Result<()> {
     Ok(())
 }
 ```
+
+## MQTT 5
+
+Connect with protocol 5 to send MQTT 5 PUBLISH properties. MQTT 3.1.1 stays the
+default; the v5 stack ships in the same crate with no MSRV or edition bump.
+
+> Available on `main`, landing in the next release. The `"0.3.0"` dependency
+> above does not include it yet.
+
+```rust,ignore
+use mqtt_typed_client::{BincodeSerializer, MqttClient, PublishOptions};
+use std::time::Duration;
+
+// protocol=5 selects the v5 stack
+let (client, connection) =
+    MqttClient::<BincodeSerializer>::connect("mqtt://broker:1883?protocol=5").await?;
+
+// per-publish v5 properties via the builder
+let opts = PublishOptions::builder()
+    .message_expiry(Duration::from_secs(60))
+    .content_type("application/json")
+    .response_topic("replies/abc")   // request/response building block
+    .user_property("trace-id", "xyz")
+    .build();
+client.sensor_topic().publish_with("kitchen", 42u32, &reading, opts).await?;
+```
+
+On a v4 connection a publish carrying any v5 property is rejected with a typed
+`CapabilityError::RequiresV5`, never silently dropped. Inbound v5 properties are
+exposed via `Mqtt5Meta` on the received message. More v5 (subscribe options,
+typed request/response) is in progress — see
+[docs/ROADMAP_v5.md](docs/ROADMAP_v5.md).
 
 ## Examples
 
