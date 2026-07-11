@@ -388,7 +388,17 @@ where F: Default + Clone + Send + Sync + 'static
 		//TP::Error: Into<MqttClientError>
 	{
 		let topic_pattern = topic.try_into().map_err(Into::into)?;
-		//TopicPatternPath::new_from_string(topic, config.cache_strategy)?;
+		// v5 fail-fast at the single subscribe funnel: a non-default MQTT 5
+		// subscribe option on a v4 connection is a typed capability error the
+		// user can match on, rather than the actor-flattened `SubscribeFailed`
+		// the deeper `subscribe_raw` backstop would surface. Mirrors the RPC
+		// setup gate.
+		if config.subscribe_options.requires_v5() && !self.is_v5() {
+			return Err(crate::errors::CapabilityError::RequiresV5 {
+				feature: "MQTT 5 subscribe options",
+			}
+			.into());
+		}
 		let subscriber = self
 			.subscription_manager_handler
 			.create_subscription(topic_pattern, config)

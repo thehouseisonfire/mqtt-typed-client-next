@@ -195,12 +195,12 @@ impl BackendClient {
 	/// Subscribe to a single topic filter.
 	///
 	/// The v5 arm builds its [`Filter`](rumqttc::v5::mqttbytes::v5::Filter) from
-	/// `options` (FOUNDATION §6c); in 0.4 every option is default (no setter
-	/// ships yet), so this is equivalent to a plain `Filter::new(topic, qos)`.
-	/// `qos` stays a separate argument because it is the one subscribe knob the
-	/// routing engine persists for reconnect — see [`SubscribeOptions`]. The v4
-	/// arm ignores `options`: none of its knobs are settable in 0.4, so there is
-	/// nothing to reject yet (a capability check lands with the first setter).
+	/// `options` (FOUNDATION §6c). `qos` stays a separate argument because it is
+	/// the one subscribe knob the routing engine persists for reconnect — see
+	/// [`SubscribeOptions`]. On a v4 connection any non-default MQTT 5 subscribe
+	/// option is a hard capability error, never a silent drop — the unbypassable
+	/// backstop mirroring `publish_raw`; every subscribe path (initial,
+	/// qos-raise, resubscribe) flows through here.
 	pub(crate) async fn subscribe_raw(
 		&self,
 		topic: &str,
@@ -208,10 +208,18 @@ impl BackendClient {
 		options: &SubscribeOptions,
 	) -> Result<(), MqttClientError> {
 		match self {
-			| BackendClient::V4(client) => client
-				.subscribe(topic, qos.to_rumqttc())
-				.await
-				.map_err(MqttClientError::from_backend_client_error),
+			| BackendClient::V4(client) => {
+				if options.requires_v5() {
+					return Err(CapabilityError::RequiresV5 {
+						feature: "MQTT 5 subscribe options",
+					}
+					.into());
+				}
+				client
+					.subscribe(topic, qos.to_rumqttc())
+					.await
+					.map_err(MqttClientError::from_backend_client_error)
+			}
 			| BackendClient::V5(client) => {
 				let filter = options.build_v5_filter(topic, qos);
 				client
@@ -417,6 +425,7 @@ mod tests {
 	use super::{BackendClient, BackendEvent};
 	use crate::client::error::{CapabilityError, MqttClientError};
 	use crate::client::publish_options::{PublishOptions, PublishPropsWire};
+	use crate::client::subscribe_options::{RetainHandling, SubscribeOptions};
 	use crate::routing::grant::SubReasonCode;
 
 	/// A v4 client paired with its event loop. The loop is never polled but MUST
@@ -454,6 +463,38 @@ mod tests {
 			.publish_raw("t", Bytes::from_static(b"x"), wire)
 			.await
 			.expect("a qos/retain-only publish is v4-legal and enqueues");
+	}
+
+	#[tokio::test]
+	async fn v4_subscribe_with_v5_option_is_capability_error() {
+		let (client, _eventloop) = v4_client();
+		let options = SubscribeOptions {
+			retain_handling: RetainHandling::Never,
+			..Default::default()
+		};
+		let err = client
+			.subscribe_raw("t/+", QoS::AtLeastOnce, &options)
+			.await
+			.expect_err(
+				"a v5 subscribe option on a v4 connection must be rejected",
+			);
+		assert!(matches!(
+			err,
+			MqttClientError::Capability(CapabilityError::RequiresV5 { .. })
+		));
+	}
+
+	#[tokio::test]
+	async fn v4_default_subscribe_enqueues() {
+		let (client, _eventloop) = v4_client();
+		client
+			.subscribe_raw(
+				"t/+",
+				QoS::AtLeastOnce,
+				&SubscribeOptions::default(),
+			)
+			.await
+			.expect("a default-options subscribe is v4-legal and enqueues");
 	}
 
 	fn failures(ev: BackendEvent) -> Vec<SubReasonCode> {

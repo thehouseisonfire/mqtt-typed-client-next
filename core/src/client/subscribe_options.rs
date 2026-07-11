@@ -24,18 +24,29 @@ use rumqttc::v5::mqttbytes::v5::{Filter, RetainForwardRule};
 /// still receives only `qos` until the merge/conflict rules for these knobs are
 /// specified. Constructed via [`Default`] and threaded through the subscribe
 /// path so the v5 [`Filter`] is already built from options.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubscribeOptions {
 	/// Do not receive our own publications on this subscription (MQTT 5).
-	no_local: bool,
+	pub(crate) no_local: bool,
 	/// Keep the RETAIN flag as the publisher set it, rather than clearing it on
 	/// forwarded messages (MQTT 5).
-	retain_as_published: bool,
+	pub(crate) retain_as_published: bool,
 	/// When retained messages are delivered for this subscription (MQTT 5).
-	retain_handling: RetainHandling,
+	pub(crate) retain_handling: RetainHandling,
 }
 
 impl SubscribeOptions {
+	/// Whether any MQTT 5 subscribe option is set (i.e. the options differ from
+	/// the all-default state).
+	///
+	/// The single source of truth for the v4 capability check — the
+	/// subscribe-side analogue of `PublishPropsWire::v5.is_some()`. Derived from
+	/// the data (`!= Self::default()`) rather than a parallel field list, so a
+	/// future field cannot silently bypass the check.
+	pub(crate) fn requires_v5(&self) -> bool {
+		*self != Self::default()
+	}
+
 	/// Build the v5 [`Filter`] for `topic` at `qos`, applying the per-filter
 	/// options. In 0.4 every option is default, so this is equivalent to
 	/// `Filter::new(topic, qos)` — the mapping exists so a future setter flows to
@@ -117,5 +128,35 @@ mod tests {
 	#[test]
 	fn retain_handling_defaults_to_on_every_subscribe() {
 		assert_eq!(RetainHandling::default(), RetainHandling::OnEverySubscribe);
+	}
+
+	#[test]
+	fn default_options_do_not_require_v5() {
+		assert!(!SubscribeOptions::default().requires_v5());
+	}
+
+	#[test]
+	fn each_option_alone_requires_v5() {
+		assert!(
+			SubscribeOptions {
+				no_local: true,
+				..Default::default()
+			}
+			.requires_v5()
+		);
+		assert!(
+			SubscribeOptions {
+				retain_as_published: true,
+				..Default::default()
+			}
+			.requires_v5()
+		);
+		assert!(
+			SubscribeOptions {
+				retain_handling: RetainHandling::Never,
+				..Default::default()
+			}
+			.requires_v5()
+		);
 	}
 }
