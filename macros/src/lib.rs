@@ -99,7 +99,7 @@ mod naming;
 use mqtt_typed_client_core::topic::CacheStrategy;
 use mqtt_typed_client_core::topic::topic_pattern_path::TopicPatternPath;
 use proc_macro::TokenStream;
-use syn::{LitStr, parse::Parser, parse_macro_input};
+use syn::{LitStr, parse_macro_input};
 
 // Re-export key types for testing and advanced usage
 // pub use analysis::{StructAnalysisContext, TopicParam};
@@ -345,35 +345,89 @@ fn generate_mqtt_code(
 	generator.generate_complete_implementation(input_struct)
 }
 
-/// Parse macro arguments: pattern string and optional generation mode flags
-///
-/// Supports: `pattern`, `(pattern, subscriber)`, `(pattern, publisher)`, `(pattern, subscriber, publisher)`
-fn parse_macro_args(args: TokenStream) -> Result<MacroArgs, syn::Error> {
-	let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
-	let args = parser.parse(args)?;
+/// One parsed argument after the leading pattern literal: either a bare mode
+/// flag (`subscriber` / `publisher`) or a `key = <Type>` pair (`serializer =`,
+/// `response =`). Both values are full [`syn::Type`]s, so `response = Result<T,
+/// E>` and `serializer = Foo<Bar>` parse — the leading `Punctuated<Expr>`
+/// grammar could not express either.
+enum ArgItem {
+	Flag(syn::Ident),
+	// `Box` the type: it dwarfs the `Flag` variant (clippy large_enum_variant).
+	KeyValue {
+		key: syn::Ident,
+		value: Box<syn::Type>,
+	},
+}
 
+/// Raw, syntactically-parsed macro arguments: the pattern literal plus a
+/// comma-separated list of flags / key-value pairs, in any order, trailing
+/// comma allowed. Semantic validation happens in [`build_macro_args`].
+struct RawMacroArgs {
+	pattern: LitStr,
+	items: Vec<ArgItem>,
+}
+
+impl syn::parse::Parse for RawMacroArgs {
+	fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+		let pattern: LitStr = input.parse().map_err(|_| {
+			syn::Error::new(
+				input.span(),
+				"First argument must be a string literal containing the topic \
+				 pattern",
+			)
+		})?;
+
+		let mut items = Vec::new();
+		while !input.is_empty() {
+			input.parse::<syn::Token![,]>()?;
+			// Tolerate a trailing comma.
+			if input.is_empty() {
+				break;
+			}
+			let key: syn::Ident = input.parse()?;
+			if input.peek(syn::Token![=]) {
+				input.parse::<syn::Token![=]>()?;
+				// Full type: handles generics (`Foo<Bar>`) and `Result<T, E>`.
+				let value: syn::Type = input.parse()?;
+				items.push(ArgItem::KeyValue {
+					key,
+					value: Box::new(value),
+				});
+			} else {
+				items.push(ArgItem::Flag(key));
+			}
+		}
+
+		Ok(RawMacroArgs { pattern, items })
+	}
+}
+
+/// Parse macro arguments: pattern string, optional mode flags, and optional
+/// `serializer = Type`. Thin wrapper over [`parse_macro_args2`] that bridges the
+/// `proc_macro` token stream to `proc_macro2` (the testable form).
+fn parse_macro_args(args: TokenStream) -> Result<MacroArgs, syn::Error> {
+	parse_macro_args2(args.into())
+}
+
+/// The parse + semantic-validation pipeline over a `proc_macro2` token stream,
+/// so it is reachable from unit tests (the `proc_macro` entry point is not).
+fn parse_macro_args2(
+	args: proc_macro2::TokenStream,
+) -> Result<MacroArgs, syn::Error> {
 	if args.is_empty() {
 		return Err(syn::Error::new(
 			proc_macro2::Span::call_site(),
 			"mqtt_topic macro requires at least a topic pattern string",
 		));
 	}
+	build_macro_args(syn::parse2::<RawMacroArgs>(args)?)
+}
 
-	// First argument must be the pattern string
-	let pattern = match &args[0] {
-		| syn::Expr::Lit(syn::ExprLit {
-			lit: syn::Lit::Str(lit_str),
-			..
-		}) => lit_str.clone(),
-		| _ => {
-			return Err(syn::Error::new_spanned(
-				&args[0],
-				"First argument must be a string literal containing the topic \
-				 pattern",
-			));
-		}
-	};
-
+/// Turn syntactically-parsed [`RawMacroArgs`] into validated [`MacroArgs`]:
+/// resolve modes, reject unknown keys / bad combinations, and check the
+/// publisher-vs-`#`-wildcard rule.
+fn build_macro_args(raw: RawMacroArgs) -> Result<MacroArgs, syn::Error> {
+	let RawMacroArgs { pattern, items } = raw;
 	let topic_pattern = parse_topic_pattern(&pattern)?;
 
 	// Default: generate both
@@ -382,60 +436,29 @@ fn parse_macro_args(args: TokenStream) -> Result<MacroArgs, syn::Error> {
 	let mut explicit_modes = Vec::new();
 	let mut custom_serializer: Option<syn::Type> = None;
 
-	// Parse optional mode flags and serializer
-	for arg in args.iter().skip(1) {
-		match arg {
-			| syn::Expr::Path(expr_path)
-				if expr_path.path.is_ident("subscriber") =>
-			{
+	for item in items {
+		match item {
+			| ArgItem::Flag(ident) if ident == "subscriber" => {
 				explicit_modes.push("subscriber");
 			}
-			| syn::Expr::Path(expr_path)
-				if expr_path.path.is_ident("publisher") =>
-			{
+			| ArgItem::Flag(ident) if ident == "publisher" => {
 				explicit_modes.push("publisher");
 			}
-			| syn::Expr::Assign(assign) => {
-				// Handle "serializer = Type" syntax
-				if let syn::Expr::Path(left_path) = &*assign.left {
-					if left_path.path.is_ident("serializer") {
-						if let syn::Expr::Path(right_path) = &*assign.right {
-							// Convert path to Type
-							let serializer_type =
-								syn::Type::Path(syn::TypePath {
-									qself: None,
-									path: right_path.path.clone(),
-								});
-							custom_serializer = Some(serializer_type);
-						} else {
-							return Err(syn::Error::new_spanned(
-								&assign.right,
-								"Serializer must be a simple type path (e.g. \
-								 `JsonSerializer`). For a generic serializer, \
-								 declare a type alias first: `type MySer = \
-								 MySerializer<Foo>;` then use `serializer = \
-								 MySer`.",
-							));
-						}
-					} else {
-						return Err(syn::Error::new_spanned(
-							&assign.left,
-							"Unknown attribute parameter. Only 'serializer' \
-							 is supported",
-						));
-					}
-				} else {
-					return Err(syn::Error::new_spanned(
-						&assign.left,
-						"Invalid attribute syntax",
-					));
-				}
-			}
-			| _ => {
+			| ArgItem::Flag(ident) => {
 				return Err(syn::Error::new_spanned(
-					arg,
+					ident,
 					"Invalid argument. Supported: 'subscriber', 'publisher', \
 					 or 'serializer = Type'",
+				));
+			}
+			| ArgItem::KeyValue { key, value } if key == "serializer" => {
+				custom_serializer = Some(*value);
+			}
+			| ArgItem::KeyValue { key, .. } => {
+				return Err(syn::Error::new_spanned(
+					key,
+					"Unknown attribute parameter. Only 'serializer' is \
+					 supported",
 				));
 			}
 		}
@@ -539,6 +562,86 @@ struct MacroArgs {
 	generate_typed_client: bool,
 	generate_last_will: bool,
 	custom_serializer: Option<syn::Type>,
+}
+
+#[cfg(test)]
+mod parser_tests {
+	use quote::quote;
+
+	use super::*;
+
+	#[test]
+	fn bare_pattern_defaults_to_both_modes() {
+		let args = parse_macro_args2(quote!("a/{id}")).expect("parses");
+		assert!(args.generate_subscriber && args.generate_publisher);
+		assert!(args.custom_serializer.is_none());
+	}
+
+	#[test]
+	fn single_flag_restricts_mode() {
+		let args = parse_macro_args2(quote!("a/{id}", subscriber)).unwrap();
+		assert!(args.generate_subscriber && !args.generate_publisher);
+	}
+
+	#[test]
+	fn serializer_accepts_a_simple_path() {
+		let args =
+			parse_macro_args2(quote!("a/b", serializer = JsonSerializer))
+				.unwrap();
+		assert!(args.custom_serializer.is_some());
+	}
+
+	#[test]
+	fn serializer_now_accepts_a_generic_type() {
+		// The old `Punctuated<Expr>` grammar rejected this ("must be a simple
+		// path"); the custom parser accepts a full `syn::Type`.
+		let args =
+			parse_macro_args2(quote!("a/b", serializer = Custom<Foo>)).unwrap();
+		assert!(args.custom_serializer.is_some());
+	}
+
+	#[test]
+	fn trailing_comma_is_tolerated() {
+		parse_macro_args2(quote!("a/b", subscriber,))
+			.expect("trailing comma ok");
+	}
+
+	#[test]
+	fn flags_and_kv_compose_in_any_order() {
+		let args = parse_macro_args2(quote!(
+			"a/b",
+			serializer = JsonSerializer,
+			publisher
+		))
+		.unwrap();
+		assert!(!args.generate_subscriber && args.generate_publisher);
+		assert!(args.custom_serializer.is_some());
+	}
+
+	#[test]
+	fn unknown_key_and_flag_are_rejected() {
+		assert!(parse_macro_args2(quote!("a/b", bogus = Foo)).is_err());
+		assert!(parse_macro_args2(quote!("a/b", frobnicate)).is_err());
+	}
+
+	#[test]
+	fn non_string_first_arg_is_rejected() {
+		assert!(parse_macro_args2(quote!(subscriber)).is_err());
+	}
+
+	#[test]
+	fn grammar_parses_response_with_a_result_type() {
+		// `response = Result<T, E>` does not parse as an expression (the `<` is a
+		// comparison); it parses only as a `syn::Type`. This is the grammar
+		// upgrade RPC needs; semantic handling of `response =` lands with codegen.
+		let raw: RawMacroArgs =
+			syn::parse2(quote!("a/b", response = Result<Reply, Err>))
+				.expect("grammar accepts response = Result<..>");
+		assert!(matches!(
+			raw.items.as_slice(),
+			[ArgItem::KeyValue { key, .. }] if key == "response"
+		));
+	}
 }
 
 #[cfg(test)]
