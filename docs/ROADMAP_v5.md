@@ -78,22 +78,29 @@ Rationale:
   per-`subscribe()` override (which wins, how they combine). This is the reason
   the setters were withheld; write the rules before wiring.
 
-### 3c. RPC — typed request/response (the FLAGSHIP)
+### 3c. RPC — typed request/response (the FLAGSHIP) — DONE (unreleased)
 
+- **Status:** IMPLEMENTED on `main`, unreleased. Design `docs/DESIGN_RPC.md`,
+  plan `docs/PLAN_RPC_IMPL.md` (7 steps, two adversarial code reviews, no
+  blockers). `#[mqtt_topic("...", response = Reply)]` generates `call` /
+  `call_with` / `responder`; `client.rpc()` → `rpc.foo().call(..)` caller
+  facade, `client.foo().responder()` responder facade. Core in
+  `core/src/client/rpc/`. Verified end-to-end vs broker
+  (`examples/011_rpc_request_response.rs`).
 - **Value:** high — the launch headline. Typed request/response over MQTT 5
   is the feature that distinguishes the release.
-- **Cost:** high — needs its own ergonomics design (a separate design doc,
-  still pending): request handles, timeouts, response-topic lifecycle,
-  concurrent in-flight requests.
-- **Blocked:** NO — and this is important. RPC correlation is
-  **application-level** (v5 `correlation_data` + a response-topic
-  subscription), NOT the MQTT PUBACK-ack layer. It does not wait on the
-  fork/Track B. The wire primitives (`response_topic`, `correlation_data` on
-  both `PublishOptions` and `Mqtt5Meta`) already shipped.
+- **Blocked:** NO — RPC correlation is **application-level** (v5
+  `correlation_data` + a response-topic subscription), NOT the MQTT PUBACK-ack
+  layer, so it never waited on the fork/Track B.
 - **Additive:** yes (new API surface only).
-- **Scope:** design doc first, then implementation.
-- **Open question:** v5-only, or a degraded v4 mode (e.g. correlation id in
-  the payload/topic)? Record the decision in the design doc.
+- **Decided:** v5-only in the first release (fail-fast
+  `CapabilityError::RequiresV5`); a v4 payload-envelope mode is additive if ever
+  wanted. Remote application errors via `response = Result<Reply, MyError>`.
+  Plain publish/subscribe suppressed under `response =` (silent-no-correlation
+  footgun); `publisher`/`subscriber` flags re-add each side.
+- **Deferred follow-ups** (design §8): `serve(handler)` convenience,
+  `call_to`/pattern-override entry points, streaming/multi-response,
+  server-side execution timeout, load-balanced responder groups (fits §3d).
 
 ### 3d. Shared subscriptions (`$share`) — optional
 
