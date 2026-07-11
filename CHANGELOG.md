@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   These are never produced in 0.4; they reserve the shape for addressable
   subscription-outcome delivery. `ReceiveEvent` is `#[non_exhaustive]`, so a
   `match` with a wildcard arm keeps compiling.
+- The typed-client facade (`client.your_topic()...`) is now generated for topics
+  that override the serializer with `#[mqtt_topic("...", serializer = S)]`.
+  Previously such topics got only the static methods
+  (`YourTopic::publish(&client, ..)`); now `client.your_topic().publish(..)` /
+  `.subscribe()` work too, with return types bound to the concrete serializer.
+  Purely additive.
 
 ### Changed
 
