@@ -260,6 +260,43 @@ struct LogPattern {
 }
 ```
 
+## Runtime Pattern Override
+
+The pattern in `#[mqtt_topic("...")]` is the *default*, but you can override it at
+runtime — as long as the parameter set (same names and types) stays the same. Only the
+literal segments and prefix may differ. Handy when the topic layout is decided at deploy
+time rather than compile time: environment prefixes, multi-tenant tenancy, or legacy
+formats. The override is validated when you call it (fast-fail on a parameter mismatch).
+
+```rust,ignore
+// declared once: #[mqtt_topic("greetings/{language}/{sender}")]
+
+// Subscribe with an environment prefix from config:
+let mut subscriber = client.greeting_topic()
+    .subscription()
+    .with_pattern("dev/greetings/{language}/{sender}")?   // ✅ same {language}, {sender}
+    .subscribe()
+    .await?;
+
+// Publish to a multi-tenant layout:
+let publisher = client.greeting_topic()
+    .get_publisher_to("tenant_42/greetings/{language}/{sender}", "rust", "alice")?;
+publisher.publish(&message).await?;
+
+// Last Will with a custom pattern:
+let lwt = GreetingTopic::last_will_to(
+    "dev/greetings/{language}/{sender}", "rust", "client", lwt_message,
+)?;
+
+// ❌ Rejected — different parameter names:
+// .with_pattern("greetings/{room}/{device_id}")
+```
+
+Parameter *reordering* (same set, different order) is not accepted yet — tracked in
+[#4](https://github.com/holovskyi/mqtt-typed-client/issues/4). See
+[`examples/007_custom_patterns.rs`](https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/007_custom_patterns.rs)
+for a full runnable example.
+
 ## TLS and Transport
 
 Transport security and extras are opt-in via feature flags:

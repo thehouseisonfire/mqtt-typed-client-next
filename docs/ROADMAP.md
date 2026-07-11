@@ -113,6 +113,16 @@
   with MSRV 1.82, and a low MSRV has value for embedded/standalone consumers
   (2024 would force it up to 1.85).
 
+- [ ] **`with_pattern`: allow parameter reordering** (easy win, [#4](https://github.com/holovskyi/mqtt-typed-client/issues/4))
+  Runtime pattern override (`with_pattern` / `get_publisher_to` / `last_will_to`)
+  currently requires the wildcard parameters in the **same order** as the macro
+  declaration (`check_pattern_compatibility` compares the wildcard sequence with
+  ordered `.eq`). Relax to a **set/multiset** comparison of parameter name+type so
+  a deployment can reorder a fixed variable set (common in config-driven topic
+  templates). Safe for the typed API — binding is by name, so positional
+  `publish(..)` is unaffected. Low effort, no public API change; not tied to the
+  v5+RPC launch.
+
 - [ ] **Create minimal library version for embedded devices**  
   Possibly with no_std mode support.
 
