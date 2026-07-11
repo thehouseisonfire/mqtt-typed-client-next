@@ -123,6 +123,18 @@
   `publish(..)` is unaffected. Low effort, no public API change; not tied to the
   v5+RPC launch.
 
+- [ ] **Property-based subscription filtering** (speculative, MQTT 5, demand unproven)
+  Filter a subscription by inbound MQTT 5 **user property**, e.g.
+  `client.sensor_topic().subscription().where_property("region", "eu-west").subscribe()`
+  — deliver only messages whose user properties match. MQTT brokers do **not**
+  filter on user properties server-side (topics only), so this is a **client-side**
+  post-routing predicate on the typed subscriber. Prior art is client-side too:
+  Go router libs expose `WithUserProperty(keyPattern, valuePattern)`
+  (`vitalvas/mqttv5`, `gonzalop/mq`). None of the analyzed Rust rumqttc consumers
+  filter by user property, so demand is **unproven** — parked as a hypothesis, not
+  a committed item. If real interest appears, it composes cleanly on the existing
+  typed subscriber + `Mqtt5Meta` (no wire/protocol change). Do not build on spec.
+
 - [ ] **Create minimal library version for embedded devices**  
   Possibly with no_std mode support.
 
