@@ -6,13 +6,16 @@
 //! the way in.
 //!
 //! Two surfaces:
-//! - **Publish** — [`PublishOptions`] carries the v5 properties: user
-//!   properties, content type, message-expiry interval, payload format.
+//! - **Publish** — this example sets three v5 properties via [`PublishOptions`]:
+//!   user properties, content type, and a message-expiry interval.
 //!   `publish_with(data, options)` sends them; a plain `publish(data)` sends
-//!   none.
+//!   none. (`PublishOptions` also carries payload format and the RPC
+//!   request/response pair — not exercised here.)
 //! - **Receive** — the `meta: MessageMeta` field's `v5: Option<Mqtt5Meta>`
-//!   exposes the same properties as the broker forwarded them, plus the
-//!   subscription identifiers the broker assigned.
+//!   exposes those properties as the broker forwarded them. It also lists the
+//!   payload format (defaulting to `Unspecified` here) and any subscription
+//!   identifiers — always empty in this release, which does not yet send them
+//!   (see ROADMAP §3b).
 //!
 //! v5 properties are **MQTT 5 only**: on a v4 connection `publish_with` returns
 //! `CapabilityError::RequiresV5` rather than silently dropping them — so the
@@ -94,8 +97,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 					println!("    user property: {key} = {value}");
 				}
 				println!("    content type:   {:?}", v5.content_type);
-				println!("    payload format: {:?}", v5.payload_format);
 				println!("    message expiry: {:?}", v5.message_expiry);
+				// Unspecified: this example never sets a payload format (the
+				// bincode payload is not UTF-8).
+				println!("    payload format: {:?}", v5.payload_format);
+				// Always empty in this release: the client does not yet send a
+				// subscription identifier (ROADMAP §3b).
 				println!(
 					"    subscription ids: {:?}",
 					v5.subscription_identifiers

@@ -251,7 +251,7 @@ cargo run --example 010_connection_state
 - Connecting with `protocol=5` (MQTT 5)
 - Attaching v5 PUBLISH properties via `PublishOptions` +
   `publish_with(data, options)`: user properties, content type, message-expiry
-  interval, payload format
+  interval
 - Reading them back on receive through `meta.v5: Option<Mqtt5Meta>`
 
 **Key concepts:**
