@@ -116,6 +116,48 @@ Rationale:
   reason to front-load.
 - **Enhanced auth / flow control** — niche; wait for a concrete user need.
 
+## 4b. Serializer strategy (bincode deprecation, wincode default)
+
+Independent of the v5 line but surfaced while designing RPC interop
+(`DESIGN_RPC.md` §10). We already ship eight serializers (`bincode`, `json`,
+`messagepack`, `cbor`, `postcard`, `ron`, `flexbuffers`, `protobuf`); this is a
+re-defaulting, not new format support (except adding `wincode`).
+
+**Trigger:** `bincode` is unmaintained. Upstream development ceased after a
+doxxing/harassment incident; no further crates.io releases, repo moved off
+GitHub, marked unmaintained on lib.rs. It currently sits in our DEFAULT features
+(root `default = [.., "bincode", ..]`, core `default = ["bincode-serializer", ..]`).
+
+**Decisions:**
+
+- **New default: `wincode`.** It is byte-compatible with bincode's default
+  config (anza-xyz, actively maintained), so switching the default is a
+  **zero wire-break** for anyone on the bincode default and removes the
+  maintenance risk in one move. This is why wincode beats a JSON default here: a
+  JSON default would be a silent runtime wire-break for existing deployments.
+- **`bincode`: keep, deprecate, drop from default.** The `2.0.1` crate still
+  compiles and works; removing it would strand users with bincode-encoded data
+  at rest or deployed. Keep the opt-in feature, remove it from the default set,
+  add a deprecation note pointing to `wincode` (drop-in, same wire) and
+  `postcard`/`json` for new code.
+- **Examples/showcase: lead with `json`** (readable, language-neutral, shows
+  interop). Keep one binary-serializer example so the "go fast/compact" path
+  stays visible.
+- **`postcard`: position as the `no_std`/compact binary option** (already
+  supported; aligns with the no_std direction in FUTURE_WORK_RESEARCH).
+
+**Work items:**
+
+- Add a `wincode` serializer feature + `MessageSerializer` impl.
+- Re-default features (root + core); loud CHANGELOG note even though wincode
+  keeps the wire (document the dependency change and the deprecation).
+- Deprecation note on the `bincode` feature.
+- A "choosing a serializer" guide (docs): decision table over the two axes
+  interop (json/messagepack/cbor) vs performance/no_std (wincode/postcard),
+  plus the maintenance note. Answers the most common newcomer question.
+
+Additive and independent of RPC; RPC inherits whatever serializer a topic uses.
+
 ## 5. Blocked — Track B (the ack track)
 
 Waits on adopting the **rumqttc-next** fork (bytebeamio/rumqtt#1029; verified
