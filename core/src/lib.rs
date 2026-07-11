@@ -138,8 +138,9 @@ pub mod topic;
 pub use client::backend;
 // Typed request/response (RPC)
 pub use client::{
-	CallOptions, CallOptionsBuilder, MqttRpcCaller, PendingReply, RequestError,
-	RpcOptions, RpcOptionsBuilder,
+	CallOptions, CallOptionsBuilder, MqttRpcCaller, MqttRpcResponder,
+	PendingReply, RequestError, RpcEvent, RpcOptions, RpcOptionsBuilder,
+	RpcRequest,
 };
 pub use client::{
 	ClientSettings, ConnectionOptions, Credentials, MqttClient,

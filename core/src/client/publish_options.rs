@@ -46,6 +46,15 @@ impl PublishOptions {
 		PublishOptionsBuilder::default()
 	}
 
+	/// Force the correlation data, overriding any set on the builder.
+	///
+	/// Used by the RPC responder to echo the request's correlation token onto a
+	/// user-supplied reply-options block — echoing is mandatory and not the
+	/// user's concern, so it is applied after the caller's options are built.
+	pub(crate) fn set_correlation_data(&mut self, data: Vec<u8>) {
+		self.correlation_data = Some(data);
+	}
+
 	/// Resolve into the backend wire form, flattening `qos`/`retain` against the
 	/// publisher's defaults and building the v5 property block only if a v5
 	/// property was actually set.

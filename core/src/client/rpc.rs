@@ -14,9 +14,11 @@
 pub mod caller;
 pub mod error;
 pub mod options;
+pub mod responder;
 
 pub use caller::{MqttRpcCaller, PendingReply};
 pub use error::RequestError;
 pub use options::{
 	CallOptions, CallOptionsBuilder, RpcOptions, RpcOptionsBuilder,
 };
+pub use responder::{MqttRpcResponder, RpcEvent, RpcRequest};

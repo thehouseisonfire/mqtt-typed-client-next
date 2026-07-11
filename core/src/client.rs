@@ -50,8 +50,9 @@ pub use receipt::{
 	PublishReceiptFuture,
 };
 pub use rpc::{
-	CallOptions, CallOptionsBuilder, MqttRpcCaller, PendingReply, RequestError,
-	RpcOptions, RpcOptionsBuilder,
+	CallOptions, CallOptionsBuilder, MqttRpcCaller, MqttRpcResponder,
+	PendingReply, RequestError, RpcEvent, RpcOptions, RpcOptionsBuilder,
+	RpcRequest,
 };
 pub use subscribe_options::{RetainHandling, SubscribeOptions};
 pub use subscriber::{DecodeFailure, IncomingMessage, MqttSubscriber};
