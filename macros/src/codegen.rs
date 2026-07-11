@@ -57,6 +57,17 @@ impl CodeGenerator {
 		self.macro_args.generate_last_will
 	}
 
+	/// The declared reply type when the topic is an RPC endpoint
+	/// (`response = Type`), else `None`.
+	pub fn response_type(&self) -> Option<&syn::Type> {
+		self.macro_args.response.as_ref()
+	}
+
+	/// Whether this topic is an RPC endpoint (`response = Type` was given).
+	pub fn is_rpc(&self) -> bool {
+		self.macro_args.response.is_some()
+	}
+
 	/// Generate complete implementation including original struct, traits, and helper methods
 	///
 	/// # Arguments
@@ -82,6 +93,7 @@ impl CodeGenerator {
 
 		let publisher_methods = self.generate_publisher_methods()?;
 		let last_will_methods = self.generate_last_will_methods();
+		let rpc_methods = self.generate_rpc_methods();
 
 		let typed_client_extension =
 			self.generate_typed_client_extension(struct_name);
@@ -103,6 +115,7 @@ impl CodeGenerator {
 					#subscriber_methods
 					#publisher_methods
 					#last_will_methods
+					#rpc_methods
 				}
 			}
 			pub use #module_name::*;
@@ -118,7 +131,9 @@ impl CodeGenerator {
 		&self,
 		struct_name: &syn::Ident,
 	) -> Result<proc_macro2::TokenStream, syn::Error> {
-		if !self.should_generate_subscriber() {
+		// The RPC responder decodes requests via `FromMqttMessage`, so generate it
+		// for an RPC topic even when the plain subscriber surface is suppressed.
+		if !(self.should_generate_subscriber() || self.is_rpc()) {
 			return Ok(quote! {});
 		}
 
@@ -417,6 +432,151 @@ impl CodeGenerator {
 					.format_topic(&[#(&#format_args as &dyn ::std::fmt::Display),*])?;
 
 				Ok(::mqtt_typed_client_core::TypedLastWill::new(topic, payload))
+			}
+		}
+	}
+
+	/// Generate the RPC surface (`call` / `call_with` / `responder`) for a topic
+	/// declared with `response = Type`. Empty for non-RPC topics.
+	///
+	/// The body inlines publisher acquisition via the core
+	/// `MqttClient::get_publisher` rather than `Self::get_publisher`, so RPC does
+	/// not depend on the plain publisher surface (which `response =` suppresses).
+	/// The reply is decoded with the TOPIC's serializer: the concrete `S` for
+	/// `serializer = S` topics (`S::default()`), the caller's `F` otherwise.
+	pub fn generate_rpc_methods(&self) -> proc_macro2::TokenStream {
+		let Some(response_ty) = self.response_type() else {
+			return quote! {};
+		};
+		let payload_type = self.get_payload_type_token();
+		let method_params = self.get_publisher_method_params();
+		let (format_string, format_args) = self.get_topic_format_and_args();
+
+		// The serializer that (de)serializes this topic: concrete `S` for
+		// `serializer = S`, the caller's `F` otherwise. `publisher_client_expr`
+		// yields a client whose serializer is that one (mirroring the static
+		// publisher path); `decode_serializer_expr` is a `&Serializer` used to
+		// decode the reply; `responder_client_expr` swaps the responder's client.
+		let (
+			serializer_ty,
+			publisher_client_expr,
+			decode_serializer_expr,
+			responder_client_expr,
+			where_clause,
+		) = if let Some(s) = &self.macro_args.custom_serializer {
+			(
+				quote! { #s },
+				quote! { rpc.client().clone_with_serializer::<#s>() },
+				quote! { &<#s as ::std::default::Default>::default() },
+				quote! { client.clone_with_serializer::<#s>() },
+				quote! {
+					where
+						F: ::std::clone::Clone,
+						#s: ::std::default::Default
+							+ ::std::clone::Clone
+							+ ::std::marker::Send
+							+ ::std::marker::Sync
+							+ 'static
+							+ ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+							+ ::mqtt_typed_client_core::MessageSerializer<#response_ty>,
+				},
+			)
+		} else {
+			(
+				quote! { F },
+				quote! { rpc.client() },
+				quote! { rpc.serializer() },
+				quote! { client.clone() },
+				quote! {
+					where
+						F: ::std::default::Default
+							+ ::std::clone::Clone
+							+ ::std::marker::Send
+							+ ::std::marker::Sync
+							+ 'static
+							+ ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+							+ ::mqtt_typed_client_core::MessageSerializer<#response_ty>,
+				},
+			)
+		};
+
+		let decode_err = quote! {
+			<#serializer_ty as ::mqtt_typed_client_core::MessageSerializer<#response_ty>>::DeserializeError
+		};
+
+		quote! {
+			/// RPC: publish the request and await the typed reply.
+			#[allow(clippy::ptr_arg)]
+			pub async fn call<F>(
+				rpc: &::mqtt_typed_client_core::MqttRpcCaller<F>,
+				#(#method_params,)*
+				data: &#payload_type,
+			) -> ::std::result::Result<
+				#response_ty,
+				::mqtt_typed_client_core::RequestError<#decode_err>,
+			>
+			#where_clause
+			{
+				Self::call_with(
+					rpc #(, #format_args)*, data,
+					::mqtt_typed_client_core::CallOptions::default(),
+				).await
+			}
+
+			/// RPC: publish the request with per-call options and await the reply.
+			#[allow(clippy::ptr_arg)]
+			pub async fn call_with<F>(
+				rpc: &::mqtt_typed_client_core::MqttRpcCaller<F>,
+				#(#method_params,)*
+				data: &#payload_type,
+				options: ::mqtt_typed_client_core::CallOptions,
+			) -> ::std::result::Result<
+				#response_ty,
+				::mqtt_typed_client_core::RequestError<#decode_err>,
+			>
+			#where_clause
+			{
+				let __timeout = options.timeout_or(rpc.default_timeout());
+				let __pending = rpc.register();
+				let __publish_options = options
+					.into_publish_options()
+					.response_topic(rpc.response_topic())
+					.correlation_data(__pending.token_bytes().to_vec())
+					.build();
+				let __topic = format!(#format_string #(, #format_args)*);
+				let _ = #publisher_client_expr
+					.get_publisher::<#payload_type>(&__topic)
+					.map_err(|e| ::mqtt_typed_client_core::RequestError::Client(e.into()))?
+					.publish_with(data, __publish_options)
+					.await
+					.map_err(::mqtt_typed_client_core::RequestError::Client)?;
+				let __payload = __pending
+					.await_reply(__timeout)
+					.await
+					.map_err(::mqtt_typed_client_core::RequestError::widen)?;
+				let __payload_bytes: &[u8] = &__payload;
+				<#serializer_ty as ::mqtt_typed_client_core::MessageSerializer<#response_ty>>::deserialize(
+					#decode_serializer_expr,
+					__payload_bytes,
+				)
+				.map_err(::mqtt_typed_client_core::RequestError::Decode)
+			}
+
+			/// RPC: subscribe to the request topic and yield reply-capable
+			/// requests. Each request's `respond` publishes the reply to the
+			/// requester's response topic, echoing its correlation token.
+			pub async fn responder<F>(
+				client: &::mqtt_typed_client_core::MqttClient<F>,
+			) -> ::std::result::Result<
+				::mqtt_typed_client_core::MqttRpcResponder<Self, #payload_type, #response_ty, #serializer_ty>,
+				::mqtt_typed_client_core::MqttClientError,
+			>
+			#where_clause
+			{
+				::mqtt_typed_client_core::MqttRpcResponder::new(
+					#responder_client_expr,
+					Self::MQTT_PATTERN,
+				).await
 			}
 		}
 	}

@@ -95,6 +95,7 @@ fn create_macro_args_inner(
 		generate_typed_client: true, // Enable by default
 		generate_last_will: generate_publisher,
 		custom_serializer,
+		response: None,
 	}
 }
 
@@ -352,6 +353,67 @@ fn test_custom_serializer_generation() {
 		"custom_serializer_generation: facade `get_publisher` must return the \
 		 concrete `JsonSerializer`\nGenerated code: {code}"
 	);
+}
+
+/// Build a generator for an RPC topic (`response = Type`), mirroring the
+/// parser's default: plain publish/subscribe/last-will suppressed.
+fn create_generator_with_response(
+	struct_fields: proc_macro2::TokenStream,
+	pattern: &str,
+	response: syn::Type,
+) -> (CodeGenerator, syn::DeriveInput) {
+	let test_struct = create_test_struct(struct_fields);
+	let macro_args = MacroArgs {
+		pattern: create_topic_pattern(pattern),
+		generate_subscriber: false,
+		generate_publisher: false,
+		generate_typed_client: true,
+		generate_last_will: false,
+		custom_serializer: None,
+		response: Some(response),
+	};
+	let context =
+		StructAnalysisContext::analyze(&test_struct, &macro_args.pattern)
+			.expect("Analysis should succeed");
+	(CodeGenerator::new(context, macro_args), test_struct)
+}
+
+#[test]
+fn test_rpc_generation_surface() {
+	let (generator, test_struct) = create_generator_with_response(
+		quote! {
+			device_id: String,
+			payload: TempQuery,
+		},
+		"devices/{device_id}/rpc/get_temp",
+		parse_quote!(TempReply),
+	);
+
+	let code = generator
+		.generate_complete_implementation(&test_struct)
+		.expect("Should generate RPC code")
+		.to_string();
+
+	let checks = vec![
+		// The RPC surface is generated on both roles.
+		CodeCheck::Method("call"),
+		CodeCheck::Method("call_with"),
+		CodeCheck::Method("responder"),
+		CodeCheck::TraitImpl("MqttRpcResponder"),
+		CodeCheck::TraitImpl("MqttRpcCaller"),
+		// The responder decodes via FromMqttMessage, so it stays generated.
+		CodeCheck::TraitImpl("FromMqttMessage"),
+		// The declared reply type flows into the signatures.
+		CodeCheck::PayloadType("TempReply"),
+		// The caller facade (`rpc.x()`) is generated.
+		CodeCheck::TraitImpl("TestStructCaller"),
+		CodeCheck::TraitImpl("TestStructRpcExt"),
+		// Plain publish/subscribe/last-will are suppressed (silent footguns).
+		CodeCheck::NotPresent("pub async fn publish"),
+		CodeCheck::NotPresent("pub async fn subscribe"),
+		CodeCheck::NotPresent("pub fn last_will"),
+	];
+	verify_generated_code(&code, checks, "rpc_generation_surface");
 }
 
 #[test]

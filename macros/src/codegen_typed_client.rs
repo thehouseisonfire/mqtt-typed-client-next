@@ -69,12 +69,161 @@ impl<'a> TypedClientGenerator<'a> {
 		let client_impl = self.generate_typed_client_impl();
 		let extension_trait = self.generate_extension_trait();
 		let extension_impl = self.generate_extension_impl();
+		let rpc_caller_facade = if self.code_generator.is_rpc() {
+			self.generate_rpc_caller_facade()
+		} else {
+			quote! {}
+		};
 
 		quote! {
 			#client_struct
 			#client_impl
 			#extension_trait
 			#extension_impl
+			#rpc_caller_facade
+		}
+	}
+
+	/// RPC serializer tokens for the facade: the serializer that names the return
+	/// types (`F` default / concrete `S`), the shared RPC where-clause (the same
+	/// bounds the static `call`/`responder` carry), and the reply decode-error
+	/// type. Only meaningful when the topic is an RPC endpoint.
+	fn rpc_tokens(
+		&self,
+	) -> (
+		proc_macro2::TokenStream,
+		proc_macro2::TokenStream,
+		proc_macro2::TokenStream,
+	) {
+		let payload_type = self.code_generator.get_payload_type_token();
+		let response_ty = self
+			.code_generator
+			.response_type()
+			.expect("rpc_tokens called on a non-RPC topic");
+
+		let (serializer_ty, where_clause) =
+			match self.code_generator.custom_serializer() {
+				| Some(s) => (
+					quote! { #s },
+					quote! {
+						where
+							F: ::std::clone::Clone,
+							#s: ::std::default::Default
+								+ ::std::clone::Clone
+								+ ::std::marker::Send
+								+ ::std::marker::Sync
+								+ 'static
+								+ ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+								+ ::mqtt_typed_client_core::MessageSerializer<#response_ty>,
+					},
+				),
+				| None => (
+					quote! { F },
+					quote! {
+						where
+							F: ::std::default::Default
+								+ ::std::clone::Clone
+								+ ::std::marker::Send
+								+ ::std::marker::Sync
+								+ 'static
+								+ ::mqtt_typed_client_core::MessageSerializer<#payload_type>
+								+ ::mqtt_typed_client_core::MessageSerializer<#response_ty>,
+					},
+				),
+			};
+
+		let decode_err = quote! {
+			<#serializer_ty as ::mqtt_typed_client_core::MessageSerializer<#response_ty>>::DeserializeError
+		};
+		(serializer_ty, where_clause, decode_err)
+	}
+
+	/// The `responder()` method for the `XClient<F>` facade (server side sits on
+	/// the plain typed client, next to `subscribe`). Delegates to the static
+	/// `Foo::responder`.
+	fn generate_facade_responder(&self) -> proc_macro2::TokenStream {
+		let payload_type = self.code_generator.get_payload_type_token();
+		let response_ty = self.code_generator.response_type().expect("rpc");
+		let struct_name = &self.struct_name;
+		let (serializer_ty, where_clause, _decode_err) = self.rpc_tokens();
+
+		quote! {
+			pub async fn responder(
+				&self,
+			) -> ::std::result::Result<
+				::mqtt_typed_client_core::MqttRpcResponder<#struct_name, #payload_type, #response_ty, #serializer_ty>,
+				::mqtt_typed_client_core::MqttClientError,
+			>
+			#where_clause
+			{
+				#struct_name::responder(&self.client).await
+			}
+		}
+	}
+
+	/// The caller-side facade: `XCaller<F>` (owns a cloned `MqttRpcCaller<F>`)
+	/// plus an `XRpcExt` trait impl'd for `MqttRpcCaller<F>`, giving
+	/// `rpc.foo().call(..)`. Mirrors `XExt` / `client.foo()` on the caller.
+	fn generate_rpc_caller_facade(&self) -> proc_macro2::TokenStream {
+		let payload_type = self.code_generator.get_payload_type_token();
+		let response_ty = self.code_generator.response_type().expect("rpc");
+		let struct_name = &self.struct_name;
+		let caller_struct = &self.names.caller_struct;
+		let rpc_ext = &self.names.rpc_extension_trait;
+		let method_name = format_ident!("{}", self.names.method_name);
+		let method_params = self.code_generator.get_publisher_method_params();
+		let (_, param_args) = self.code_generator.get_topic_format_and_args();
+		let (_serializer_ty, where_clause, decode_err) = self.rpc_tokens();
+
+		quote! {
+			#[derive(Clone)]
+			pub struct #caller_struct<F> {
+				rpc: ::mqtt_typed_client_core::MqttRpcCaller<F>,
+			}
+
+			impl<F> #caller_struct<F> {
+				/// RPC call through the facade; mirrors `client.foo().publish(..)`.
+				#[allow(clippy::ptr_arg)]
+				pub async fn call(
+					&self,
+					#(#method_params,)*
+					data: &#payload_type,
+				) -> ::std::result::Result<
+					#response_ty,
+					::mqtt_typed_client_core::RequestError<#decode_err>,
+				>
+				#where_clause
+				{
+					#struct_name::call(&self.rpc #(, #param_args)*, data).await
+				}
+
+				/// RPC call with per-call options.
+				#[allow(clippy::ptr_arg)]
+				pub async fn call_with(
+					&self,
+					#(#method_params,)*
+					data: &#payload_type,
+					options: ::mqtt_typed_client_core::CallOptions,
+				) -> ::std::result::Result<
+					#response_ty,
+					::mqtt_typed_client_core::RequestError<#decode_err>,
+				>
+				#where_clause
+				{
+					#struct_name::call_with(&self.rpc #(, #param_args)*, data, options).await
+				}
+			}
+
+			/// Caller-side extension: `rpc.#method_name()` yields the RPC facade.
+			pub trait #rpc_ext<F> {
+				fn #method_name(&self) -> #caller_struct<F>;
+			}
+
+			impl<F> #rpc_ext<F> for ::mqtt_typed_client_core::MqttRpcCaller<F> {
+				fn #method_name(&self) -> #caller_struct<F> {
+					#caller_struct { rpc: ::std::clone::Clone::clone(self) }
+				}
+			}
 		}
 	}
 
@@ -106,6 +255,11 @@ impl<'a> TypedClientGenerator<'a> {
 			} else {
 				quote! {}
 			};
+		let responder_method = if self.code_generator.is_rpc() {
+			self.generate_facade_responder()
+		} else {
+			quote! {}
+		};
 		let where_clause = self.facade_serializer().where_clause;
 		quote! {
 			impl<F> #client_struct<F>
@@ -113,6 +267,7 @@ impl<'a> TypedClientGenerator<'a> {
 			{
 				#publisher_methods
 				#subscribe_method
+				#responder_method
 			}
 		}
 	}

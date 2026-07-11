@@ -11,6 +11,11 @@ pub struct TypedClientNames {
 	pub client_struct: syn::Ident,
 	/// Extension trait name: "SensorMessageExt"
 	pub extension_trait: syn::Ident,
+	/// RPC caller facade struct name: "SensorMessageCaller"
+	pub caller_struct: syn::Ident,
+	/// RPC caller extension trait name (impl'd for `MqttRpcCaller`):
+	/// "SensorMessageRpcExt"
+	pub rpc_extension_trait: syn::Ident,
 }
 
 impl TypedClientNames {
@@ -20,11 +25,15 @@ impl TypedClientNames {
 		let method_name = to_snake_case(&base_name);
 		let client_struct = format_ident!("{}Client", base_name);
 		let extension_trait = format_ident!("{}Ext", base_name);
+		let caller_struct = format_ident!("{}Caller", base_name);
+		let rpc_extension_trait = format_ident!("{}RpcExt", base_name);
 
 		Self {
 			method_name,
 			client_struct,
 			extension_trait,
+			caller_struct,
+			rpc_extension_trait,
 		}
 	}
 }

@@ -430,11 +430,9 @@ fn build_macro_args(raw: RawMacroArgs) -> Result<MacroArgs, syn::Error> {
 	let RawMacroArgs { pattern, items } = raw;
 	let topic_pattern = parse_topic_pattern(&pattern)?;
 
-	// Default: generate both
-	let mut generate_subscriber = true;
-	let mut generate_publisher = true;
 	let mut explicit_modes = Vec::new();
 	let mut custom_serializer: Option<syn::Type> = None;
+	let mut response: Option<syn::Type> = None;
 
 	for item in items {
 		match item {
@@ -448,17 +446,20 @@ fn build_macro_args(raw: RawMacroArgs) -> Result<MacroArgs, syn::Error> {
 				return Err(syn::Error::new_spanned(
 					ident,
 					"Invalid argument. Supported: 'subscriber', 'publisher', \
-					 or 'serializer = Type'",
+					 'serializer = Type', or 'response = Type'",
 				));
 			}
 			| ArgItem::KeyValue { key, value } if key == "serializer" => {
 				custom_serializer = Some(*value);
 			}
+			| ArgItem::KeyValue { key, value } if key == "response" => {
+				response = Some(*value);
+			}
 			| ArgItem::KeyValue { key, .. } => {
 				return Err(syn::Error::new_spanned(
 					key,
-					"Unknown attribute parameter. Only 'serializer' is \
-					 supported",
+					"Unknown attribute parameter. Supported: 'serializer', \
+					 'response'",
 				));
 			}
 		}
@@ -471,17 +472,39 @@ fn build_macro_args(raw: RawMacroArgs) -> Result<MacroArgs, syn::Error> {
 			 allowed",
 		));
 	}
-	// Apply explicit modes if any were specified
+
+	// `response =` marks an RPC endpoint: the plain publish/subscribe surface is
+	// suppressed by DEFAULT (a plain publish would omit response_topic /
+	// correlation_data — a silent footgun), and the `subscriber` / `publisher`
+	// flags flip to the opt-in that re-adds each plain side. Without `response =`
+	// the default stays "generate both".
+	let is_rpc = response.is_some();
+	let (mut generate_subscriber, mut generate_publisher) =
+		if is_rpc { (false, false) } else { (true, true) };
 	if !explicit_modes.is_empty() {
 		generate_subscriber = explicit_modes.contains(&"subscriber");
 		generate_publisher = explicit_modes.contains(&"publisher");
 	}
 
-	// Validate configuration
-	if !(generate_subscriber || generate_publisher) {
+	// Validate configuration. Under `response =`, having no plain surface is the
+	// normal case (the RPC surface is generated separately), so the "at least
+	// one" rule only applies to non-RPC topics.
+	if !(is_rpc || generate_subscriber || generate_publisher) {
 		return Err(syn::Error::new(
 			proc_macro2::Span::call_site(),
 			"At least one of 'subscriber' or 'publisher' must be enabled",
+		));
+	}
+
+	// An RPC request topic must be a concrete, publishable topic: `call` formats
+	// it from the bound parameters exactly like a publisher, so `#` (a
+	// variable-length path) cannot be resolved.
+	if is_rpc && topic_pattern.contains_hash() {
+		return Err(syn::Error::new_spanned(
+			&pattern,
+			"An RPC request topic (`response = ...`) cannot contain a '#' \
+			 wildcard: `call` must format a concrete topic from the bound \
+			 parameters, which '#' (a variable-length path) cannot express.",
 		));
 	}
 
@@ -514,6 +537,7 @@ fn build_macro_args(raw: RawMacroArgs) -> Result<MacroArgs, syn::Error> {
 		generate_typed_client: true, // Enable by default
 		generate_last_will: generate_publisher, // Enable if publisher is requested
 		custom_serializer,
+		response,
 	};
 
 	Ok(macro_args)
@@ -562,6 +586,9 @@ struct MacroArgs {
 	generate_typed_client: bool,
 	generate_last_will: bool,
 	custom_serializer: Option<syn::Type>,
+	/// Present when the topic is an RPC endpoint (`response = Type`); carries the
+	/// declared reply type.
+	response: Option<syn::Type>,
 }
 
 #[cfg(test)]
@@ -630,6 +657,42 @@ mod parser_tests {
 	}
 
 	#[test]
+	fn response_marks_rpc_and_suppresses_plain_surface() {
+		let args = parse_macro_args2(quote!("dev/{id}/rpc", response = Reply))
+			.unwrap();
+		assert!(args.response.is_some());
+		// Plain publish/subscribe default off for an RPC topic.
+		assert!(!args.generate_subscriber && !args.generate_publisher);
+		assert!(!args.generate_last_will);
+	}
+
+	#[test]
+	fn response_flag_reenables_one_plain_side() {
+		let args = parse_macro_args2(quote!(
+			"dev/{id}/rpc",
+			response = Reply,
+			publisher
+		))
+		.unwrap();
+		assert!(args.response.is_some());
+		assert!(args.generate_publisher && !args.generate_subscriber);
+	}
+
+	#[test]
+	fn response_accepts_a_result_type_semantically() {
+		let args =
+			parse_macro_args2(quote!("dev/rpc", response = Result<Ok, Err>))
+				.unwrap();
+		assert!(args.response.is_some());
+	}
+
+	#[test]
+	fn rpc_topic_rejects_hash_wildcard() {
+		// `call` must format a concrete topic, which `#` cannot express.
+		assert!(parse_macro_args2(quote!("dev/#", response = Reply)).is_err());
+	}
+
+	#[test]
 	fn grammar_parses_response_with_a_result_type() {
 		// `response = Result<T, E>` does not parse as an expression (the `<` is a
 		// comparison); it parses only as a `syn::Type`. This is the grammar
@@ -662,6 +725,7 @@ mod test_helpers {
 			generate_typed_client: true,
 			generate_last_will: true,
 			custom_serializer: None,
+			response: None,
 		}
 	}
 }
