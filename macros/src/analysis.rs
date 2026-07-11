@@ -12,6 +12,14 @@ use syn::{Data, DataStruct, Fields};
 /// field is a hard error (see `reject_reserved_wildcard`).
 pub(crate) const RESERVED_FIELD_NAMES: [&str; 3] = ["payload", "topic", "meta"];
 
+/// Names the macro uses for generated *method arguments* (not struct fields).
+/// A topic parameter with one of these names would shadow the generated
+/// argument (`client`/`data`/`options`/`custom_pattern`/`rpc`) or an internal
+/// binding (`__`-prefixed), producing an opaque `E0415` cascade — so it is
+/// rejected up front with a clear, spanned error.
+pub(crate) const RESERVED_PARAM_NAMES: [&str; 5] =
+	["client", "data", "options", "custom_pattern", "rpc"];
+
 /// Represents a topic parameter with its name and position in the wildcard sequence
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TopicParam {
@@ -242,6 +250,8 @@ impl StructAnalysisContext {
 		let topic_params =
 			TopicParam::build_topic_params(topic_pattern, &field_types);
 
+		Self::reject_reserved_param_names(&topic_params, input_struct)?;
+
 		Ok(Self {
 			payload_type,
 			has_topic_field,
@@ -319,6 +329,32 @@ impl StructAnalysisContext {
 					 wildcard, e.g. `{{{name}_id}}`."
 				),
 			));
+		}
+		Ok(())
+	}
+
+	/// Reject a topic parameter whose name would collide with a generated method
+	/// argument or internal binding (see [`RESERVED_PARAM_NAMES`]).
+	fn reject_reserved_param_names(
+		params: &[TopicParam],
+		span_src: &syn::DeriveInput,
+	) -> Result<(), syn::Error> {
+		for param in params {
+			let Some(name) = &param.name else { continue };
+			let collides = RESERVED_PARAM_NAMES.contains(&name.as_str())
+				|| name.starts_with("__");
+			if collides {
+				return Err(syn::Error::new_spanned(
+					span_src,
+					format!(
+						"topic parameter `{{{name}}}` collides with a name \
+						 the macro generates for a method argument (reserved: \
+						 client, data, options, custom_pattern, rpc, and \
+						 `__`-prefixed). Rename the wildcard, e.g. \
+						 `{{{name}_id}}`."
+					),
+				));
+			}
 		}
 		Ok(())
 	}

@@ -787,3 +787,40 @@ fn test_invalid_struct_types() {
 	assert!(result.is_err());
 	assert!(result.unwrap_err().to_string().contains("named fields"));
 }
+
+#[test]
+fn reserved_param_names_are_rejected() {
+	// A topic parameter named like a generated method argument (`rpc`, `data`,
+	// `options`, ...) would shadow it — rejected with a clear error, not an
+	// opaque E0415 cascade at expansion.
+	for reserved in ["rpc", "data", "options", "client", "custom_pattern"] {
+		let pattern = create_topic_pattern(&format!("dev/{{{reserved}}}/x"));
+		let field = quote::format_ident!("{reserved}");
+		let test_struct: syn::DeriveInput = parse_quote! {
+			struct TestStruct {
+				#field: String,
+				payload: u32,
+			}
+		};
+		let result = StructAnalysisContext::analyze(&test_struct, &pattern);
+		assert!(result.is_err(), "parameter `{reserved}` must be rejected");
+		assert!(
+			result.unwrap_err().to_string().contains("collides"),
+			"error for `{reserved}` should explain the collision"
+		);
+	}
+}
+
+#[test]
+fn double_underscore_param_names_are_rejected() {
+	let pattern = create_topic_pattern("dev/{__pending}/x");
+	let test_struct: syn::DeriveInput = parse_quote! {
+		struct TestStruct {
+			__pending: String,
+			payload: u32,
+		}
+	};
+	let result = StructAnalysisContext::analyze(&test_struct, &pattern);
+	assert!(result.is_err());
+	assert!(result.unwrap_err().to_string().contains("collides"));
+}
