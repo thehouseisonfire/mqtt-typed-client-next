@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MQTT 5 subscribe options.** The subscription builder gains
+  `with_no_local`, `with_retain_as_published`, and `with_retain_handling` (the
+  per-filter v5 SUBSCRIBE knobs), reachable via
+  `client.your_topic().subscription()`. They are **MQTT 5 only**: setting any of
+  them and subscribing on a v4 connection fails fast with
+  `CapabilityError::RequiresV5`, never a silent drop. Because one connection
+  holds one subscription per topic filter, all subscribers to a filter must
+  agree on their options — a divergent later subscriber is rejected with the new
+  `SubscriptionError::OptionsConflict`. Options are persisted across reconnect.
+  See `examples/013_subscribe_options.rs`.
+
 - **Typed request/response (RPC) over MQTT 5.** Declare a reply type once with
   `#[mqtt_topic("devices/{id}/rpc/get_temp", response = TempReply)]` and get a
   typed `call` / `responder` pair built on the v5 `response_topic` +
@@ -83,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `IncomingMessage` and `DecodeFailure` are now `#[non_exhaustive]`. Off-crate
   code that built them with a struct literal must switch to `IncomingMessage::new`
   / `DecodeFailure::new`; field access is unaffected.
+- `SubscriptionError` is now `#[non_exhaustive]` (and gains an `OptionsConflict`
+  variant). Off-crate `match` statements over it must add a wildcard arm.
 
 ## [0.3.0] - 2026-07-10
 

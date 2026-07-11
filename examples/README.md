@@ -28,6 +28,7 @@ Jump directly to any example:
 - **[010_connection_state.rs]** - Connection State Observability
 - **[011_rpc_request_response.rs]** - Typed Request/Response (RPC) over MQTT 5
 - **[012_mqtt5_properties.rs]** - MQTT 5 PUBLISH Properties
+- **[013_subscribe_options.rs]** - MQTT 5 Subscribe Options (No Local)
 - **[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 - **[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers
 
@@ -262,6 +263,22 @@ cargo run --example 010_connection_state
 
 **Topic pattern:** `sensors/{device}/reading`
 
+### <a id="013_subscribe_optionsrs---mqtt-5-subscribe-options"></a>**[013_subscribe_options.rs]** - MQTT 5 Subscribe Options
+**What it demonstrates:**
+- The per-filter v5 SUBSCRIBE knobs on the subscription builder:
+  `with_no_local`, `with_retain_as_published`, `with_retain_handling`
+- **No Local** end to end: a publisher that also subscribes with `no_local`
+  is not echoed its own publications, while a separate observer is
+
+**Key concepts:**
+- MQTT 5 only: setting a knob on a v4 connection fails fast with
+  `CapabilityError::RequiresV5`
+- One connection holds one subscription per filter, so all subscribers to a
+  filter must agree on their options — a divergent second subscribe is rejected
+  with `SubscriptionError::OptionsConflict`
+
+**Topic pattern:** `chat/room1`
+
 ### <a id="100_all_serializers_demors---complete-serializer-test-suite"></a>**[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 **What it demonstrates:**
 - Full publish/subscribe cycle testing for all 8 available serializers
@@ -472,5 +489,6 @@ here. Must be a full absolute GitHub URL (no link transform on docs.rs).
 [010_connection_state.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/010_connection_state.rs
 [011_rpc_request_response.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/011_rpc_request_response.rs
 [012_mqtt5_properties.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/012_mqtt5_properties.rs
+[013_subscribe_options.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/013_subscribe_options.rs
 [100_all_serializers_demo.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/100_all_serializers_demo.rs
 [102_multi_serializer_macro.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/102_multi_serializer_macro.rs

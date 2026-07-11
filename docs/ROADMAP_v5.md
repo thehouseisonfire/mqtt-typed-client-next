@@ -67,18 +67,23 @@ Rationale:
 - **Value:** high — "v5 support" is not credible without a runnable example.
 - **Cost:** low. **Blocked:** no. **Additive:** yes (examples only).
 
-### 3b. Subscribe-side v5 knobs
+### 3b. Subscribe-side v5 knobs — DONE (unreleased)
 
-- **Value:** medium — `no_local`, `retain_as_published`, `retain_handling` are
-  the standard v5 subscription controls users will ask for.
-- **Cost:** low-to-medium — the wire path already maps every field
-  (`SubscribeOptions::build_v5_filter`); the work is builder setters plus the
-  rules they were withheld for.
-- **Blocked:** no. **Additive:** yes (setters on private-field structs).
-- **Scope:** activate the setters; specify the option-merge rules first.
-- **Open question:** merge semantics — per-topic-struct default vs
-  per-`subscribe()` override (which wins, how they combine). This is the reason
-  the setters were withheld; write the rules before wiring.
+- **Status:** DONE. `with_no_local` / `with_retain_as_published` /
+  `with_retain_handling` on the subscription builder. Design +
+  adversarial critic → `docs/DESIGN_SUBSCRIBE_OPTIONS.md`; implemented in 6
+  green commits with unit + broker-integration tests and
+  `examples/013_subscribe_options.rs`.
+- **Merge rule (the withheld question, resolved):** reject-conflict, NOT a
+  per-struct-vs-per-subscribe merge. The real multiplicity is N local
+  subscribers → 1 broker filter; the first establishes the filter's canonical
+  options and a divergent later subscriber gets `SubscriptionError::
+  OptionsConflict` (equal/default coexist). v4 fail-fasts with
+  `CapabilityError::RequiresV5`; options persist across reconnect via a
+  core-side per-pattern store (the engine stays protocol-agnostic).
+- **Value:** medium — the standard v5 subscription controls. **Blocked:** no.
+  **Additive:** yes (plus `SubscriptionError` → `#[non_exhaustive]` in this
+  window).
 
 ### 3c. RPC — typed request/response (the FLAGSHIP) — DONE (unreleased)
 
