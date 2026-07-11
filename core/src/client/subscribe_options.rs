@@ -1,13 +1,19 @@
 //! Subscribe-time MQTT 5 options (the per-filter subscription knobs).
 //!
-//! [`SubscribeOptions`] is the forward-proofing slot for the per-`Filter` MQTT 5
-//! SUBSCRIBE options (`no_local`, `retain_as_published`, `retain_handling`). In
-//! 0.4 it carries **no active setter** — the broker-facing `qos` still lives on
-//! [`SubscriptionConfig`](crate::SubscriptionConfig) (it is the only subscribe
-//! knob the routing engine persists across a reconnect). The type exists so the
-//! wire path is already options-aware: `build_v5_filter` maps every field, so
-//! turning a knob on later is a pure additive builder method, never a struct or
-//! signature break.
+//! [`SubscribeOptions`] carries the per-`Filter` MQTT 5 SUBSCRIBE options
+//! (`no_local`, `retain_as_published`, `retain_handling`), set through the
+//! `with_no_local` / `with_retain_as_published` / `with_retain_handling`
+//! builder methods on the subscription builder. The broker-facing `qos` lives
+//! separately on [`SubscriptionConfig`](crate::SubscriptionConfig) — it is the
+//! only subscribe knob the routing engine persists across a reconnect on its
+//! own; these options are persisted by the core-side per-pattern store instead.
+//! `build_v5_filter` maps every field to the wire.
+//!
+//! These options are **MQTT 5 only**: setting any of them and subscribing on a
+//! v4 connection fails fast with `CapabilityError::RequiresV5`, never a silent
+//! drop. Because one connection holds one subscription per filter, all
+//! subscribers to a given filter must agree on their options (a divergent later
+//! subscriber is rejected with `SubscriptionError::OptionsConflict`).
 //!
 //! Packet-level SUBSCRIBE knobs (subscription identifier, `$share/…` groups,
 //! user properties) are deliberately absent: they map to `SubscribeProperties` /
@@ -20,10 +26,10 @@ use rumqttc::v5::mqttbytes::v5::{Filter, RetainForwardRule};
 
 /// MQTT 5 per-`Filter` subscription options.
 ///
-/// All fields are RESERVED in 0.4 (no builder setter ships yet) — the broker
-/// still receives only `qos` until the merge/conflict rules for these knobs are
-/// specified. Constructed via [`Default`] and threaded through the subscribe
-/// path so the v5 [`Filter`] is already built from options.
+/// Set through the `with_no_local` / `with_retain_as_published` /
+/// `with_retain_handling` builder methods; threaded through the subscribe path
+/// so the v5 [`Filter`] is built from them. MQTT 5 only (v4 fails fast), and
+/// all subscribers to one filter must agree on their options.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubscribeOptions {
 	/// Do not receive our own publications on this subscription (MQTT 5).

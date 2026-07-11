@@ -71,10 +71,9 @@ type TopicRouterType<T> = TopicRouter<SubscriberEntry<T>>;
 ///    messages are dropped (never reordered). Every drop increments a
 ///    per-subscriber counter exposed via `dropped_messages()`.
 ///
-/// This type is `#[non_exhaustive]`: MQTT 5 will add subscription options
-/// (e.g. `no_local`, `retain_handling`) additively. Construct it via
-/// [`SubscriptionConfig::default`] and adjust fields, or use the builder
-/// methods on the subscription builder.
+/// This type is `#[non_exhaustive]`: further subscription options land
+/// additively. Construct it via [`SubscriptionConfig::default`] and adjust
+/// fields, or use the builder methods on the subscription builder.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SubscriptionConfig {
@@ -90,10 +89,11 @@ pub struct SubscriptionConfig {
 	/// How many messages may queue behind an in-flight slow send before the
 	/// newest incoming message is dropped.
 	pub max_parked_messages: usize,
-	/// Reserved MQTT 5 per-subscription options (`no_local`, `retain_handling`,
-	/// …). No setter ships in 0.4; the field threads through to the v5 `Filter`
-	/// so a future knob is a pure additive change. `qos` is deliberately *not*
-	/// here — it is the one subscribe knob the engine persists for reconnect.
+	/// MQTT 5 per-subscription options (`no_local`, `retain_as_published`,
+	/// `retain_handling`), set via the subscription builder and threaded through
+	/// to the v5 `Filter`. `qos` is deliberately *not* here — it is the one
+	/// subscribe knob the routing engine itself persists for reconnect; these
+	/// options are persisted by the actor's per-pattern store.
 	pub(crate) subscribe_options: SubscribeOptions,
 }
 

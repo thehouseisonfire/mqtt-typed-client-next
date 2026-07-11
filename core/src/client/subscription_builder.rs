@@ -102,6 +102,54 @@ where F: Clone
 		self
 	}
 
+	/// Do not receive this client's own publications on this subscription
+	/// (MQTT 5 *No Local*).
+	///
+	/// **Requires an MQTT 5 connection:** subscribing on a v4 connection with
+	/// this set fails fast with
+	/// [`CapabilityError::RequiresV5`](crate::CapabilityError).
+	///
+	/// **All subscribers to the same topic filter must agree on their subscribe
+	/// options** — one connection carries one subscription per filter, so a later
+	/// subscriber whose options differ is rejected with
+	/// [`SubscriptionError::OptionsConflict`](crate::errors::SubscriptionError).
+	pub fn with_no_local(mut self, no_local: bool) -> Self {
+		self.config.subscribe_options.no_local = no_local;
+		self
+	}
+
+	/// Keep the RETAIN flag as the publisher set it, instead of having the broker
+	/// clear it on messages forwarded to this subscription (MQTT 5 *Retain As
+	/// Published*).
+	///
+	/// Requires an MQTT 5 connection (fails fast on v4). Same same-filter
+	/// agreement rule as [`with_no_local`](Self::with_no_local).
+	pub fn with_retain_as_published(
+		mut self,
+		retain_as_published: bool,
+	) -> Self {
+		self.config.subscribe_options.retain_as_published = retain_as_published;
+		self
+	}
+
+	/// Control when the broker delivers retained messages for this subscription
+	/// (MQTT 5 *Retain Handling*).
+	///
+	/// Requires an MQTT 5 connection (fails fast on v4). Same same-filter
+	/// agreement rule as [`with_no_local`](Self::with_no_local).
+	///
+	/// Note: a reconnect resubscribes on the wire, so retained-message replay
+	/// then follows this setting against the broker's session state
+	/// (`OnNewSubscribe` replays only if the session did not already hold the
+	/// subscription).
+	pub fn with_retain_handling(
+		mut self,
+		retain_handling: crate::RetainHandling,
+	) -> Self {
+		self.config.subscribe_options.retain_handling = retain_handling;
+		self
+	}
+
 	/// Set the subscriber's delivery-channel capacity (buffered messages before
 	/// backpressure kicks in). See [`SubscriptionConfig`] for the full
 	/// buffer → grace → drop policy. Default: 500.
