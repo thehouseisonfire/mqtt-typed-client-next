@@ -187,6 +187,13 @@ pub struct SubscriptionManagerActor<T> {
 	slow_send_futures: FuturesUnordered<BoxFuture<'static, SlowSendResult<T>>>,
 	/// Messages queued behind an in-flight slow send, keyed by subscription.
 	parked: HashMap<SubscriptionId, ParkedState<T>>,
+	/// Canonical MQTT 5 subscribe options per active broker filter, keyed by
+	/// `mqtt_pattern()` (the same key the engine's dedup uses). Invariant: the
+	/// key set equals the set of patterns with >= 1 active router subscription.
+	/// Written on the establishing subscribe, read by the conflict check and by
+	/// `handle_resubscribe_all`, removed when a pattern empties. The engine
+	/// (`mqtt-topic-engine`) stays protocol-agnostic and never sees these.
+	pattern_options: HashMap<ArcStr, SubscribeOptions>,
 }
 
 impl<T> SubscriptionManagerActor<T>
@@ -212,6 +219,7 @@ where T: Send + Sync + 'static
 			shutdown_rx,
 			slow_send_futures: FuturesUnordered::new(),
 			parked: HashMap::new(),
+			pattern_options: HashMap::new(),
 		};
 		let join_handler = tokio::spawn(async move { actor.run().await });
 
@@ -428,6 +436,9 @@ where T: Send + Sync + 'static
 		// Step 4: Cleanup internal topic router data structures
 		// This closes all subscriber channels and clears state
 		self.topic_router.cleanup();
+		// Keep the store's "keys == active patterns" invariant trivially true at
+		// rest: no pattern is active after cleanup.
+		self.pattern_options.clear();
 	}
 
 	async fn handle_subscribe(
@@ -446,6 +457,28 @@ where T: Send + Sync + 'static
 			max_parked_messages: config.max_parked_messages,
 		};
 		let topic_patern_str = topic.mqtt_pattern();
+		// Reject-conflict: the first subscriber to a pattern establishes its
+		// canonical options; a later subscriber whose options differ is refused
+		// before the router is touched (no rollback path). The store's key set is
+		// exactly the active patterns, so `Some(..)` also means "already active".
+		if let Some(established) = self.pattern_options.get(&topic_patern_str) {
+			if *established != config.subscribe_options {
+				if response_tx
+					.send(Err(SubscriptionError::OptionsConflict {
+						pattern: topic_patern_str.clone(),
+						requested: config.subscribe_options.clone(),
+						established: established.clone(),
+					}))
+					.is_err()
+				{
+					warn!(
+						topic = %topic_patern_str,
+						"Could not send options-conflict response (channel full/closed)"
+					);
+				}
+				return;
+			}
+		}
 		let (needs_subscribe, id) =
 			self.topic_router.add_subscription(topic, config.qos, entry);
 		if needs_subscribe {
@@ -482,6 +515,15 @@ where T: Send + Sync + 'static
 				return;
 			}
 		}
+		// Establish the pattern's canonical options. Written on wire success (or
+		// when no subscribe was needed) and STRICTLY BEFORE the response send, so
+		// the send-failure `handle_unsubscribe` below removes it on the now-empty
+		// pattern instead of leaving a resurrected ghost entry. `or_insert` is a
+		// no-op for followers (equal options by the conflict check) and self-heals
+		// the bug-only case of an active pattern missing its entry.
+		self.pattern_options
+			.entry(topic_patern_str.clone())
+			.or_insert_with(|| config.subscribe_options.clone());
 		let subscriber = Subscriber::new(
 			channel_rx,
 			self.unsubscribe_tx.clone(),
@@ -553,10 +595,13 @@ where T: Send + Sync + 'static
 		match self.topic_router.unsubscribe(id) {
 			| Ok((topic_empty, topic_pattern)) => {
 				if topic_empty {
-					let res = self
-						.client
-						.unsubscribe(topic_pattern.mqtt_pattern().as_str())
-						.await;
+					let mqtt_pattern = topic_pattern.mqtt_pattern();
+					// Drop the canonical options alongside the broker unsubscribe —
+					// even if that errors, the local subscription set (the
+					// invariant's ground truth) no longer holds this pattern.
+					self.pattern_options.remove(&mqtt_pattern);
+					let res =
+						self.client.unsubscribe(mqtt_pattern.as_str()).await;
 					if let Err(err) = res {
 						error!(
 							topic_pattern = %topic_pattern,
@@ -779,7 +824,45 @@ mod tests {
 			shutdown_rx,
 			slow_send_futures: FuturesUnordered::new(),
 			parked: HashMap::new(),
+			pattern_options: HashMap::new(),
 		}
+	}
+
+	/// A V5-backed actor handed back with its LIVE event loop. The loop is never
+	/// polled but MUST be kept alive by the caller: it owns the request-channel
+	/// receiver, so dropping it closes the channel and `subscribe_raw` then fails
+	/// with `RequestChannelClosed`. Unlike `make_actor` (V4, loop discarded), this
+	/// lets `handle_subscribe`'s establishing wire call succeed (rumqttc enqueues
+	/// the SUBSCRIBE and returns without awaiting the SUBACK), so the conflict/
+	/// store success paths are exercisable without a broker.
+	fn make_actor_v5<T: Send + Sync + 'static>()
+	-> (SubscriptionManagerActor<T>, rumqttc::v5::EventLoop) {
+		use rumqttc::v5::{
+			AsyncClient as AsyncClientV5, MqttOptions as MqttOptionsV5,
+		};
+		let (client, eventloop) = AsyncClientV5::new(
+			MqttOptionsV5::new("test", "localhost", 1883),
+			10,
+		);
+		let client = BackendClient::V5(client);
+		let (_command_tx, command_rx) = channel(10);
+		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
+		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
+		let actor = SubscriptionManagerActor {
+			topic_router: TopicRouterType::new(),
+			topic_path_cache: LruCache::new(
+				NonZeroUsize::new(10).expect("10 is non-zero"),
+			),
+			client,
+			command_rx,
+			unsubscribe_tx,
+			unsubscribe_rx,
+			shutdown_rx,
+			slow_send_futures: FuturesUnordered::new(),
+			parked: HashMap::new(),
+			pattern_options: HashMap::new(),
+		};
+		(actor, eventloop)
 	}
 
 	/// Like `make_actor`, but hands back the LIVE command + shutdown senders so a
@@ -811,6 +894,7 @@ mod tests {
 			shutdown_rx,
 			slow_send_futures: FuturesUnordered::new(),
 			parked: HashMap::new(),
+			pattern_options: HashMap::new(),
 		};
 		(actor, command_tx, shutdown_tx)
 	}
@@ -1041,5 +1125,134 @@ mod tests {
 			}
 			| _ => panic!("expected the buffered message B"),
 		}
+	}
+
+	// ---- #49: subscribe-options conflict rule + pattern_options store ----
+
+	fn pattern_key() -> ArcStr {
+		TopicPatternPath::try_from(PATTERN)
+			.expect("valid literal pattern")
+			.mqtt_pattern()
+	}
+
+	fn no_local_opts() -> SubscribeOptions {
+		SubscribeOptions {
+			no_local: true,
+			..Default::default()
+		}
+	}
+
+	/// Drive `handle_subscribe` for `PATTERN` with the given options and return
+	/// the actor's response.
+	async fn subscribe_with_opts(
+		actor: &mut SubscriptionManagerActor<String>,
+		opts: SubscribeOptions,
+	) -> Result<Subscriber<String>, SubscriptionError> {
+		let pattern =
+			TopicPatternPath::try_from(PATTERN).expect("valid literal pattern");
+		let config = SubscriptionConfig {
+			subscribe_options: opts,
+			..Default::default()
+		};
+		let (tx, rx) = oneshot::channel();
+		actor.handle_subscribe(pattern, config, tx).await;
+		rx.await.expect("subscribe response delivered")
+	}
+
+	// The establishing subscriber records the pattern's canonical options; a
+	// second subscriber with EQUAL options coexists under a single store entry.
+	#[tokio::test]
+	async fn establishing_subscribe_records_options_and_equal_coexists() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let _s1 = subscribe_with_opts(&mut actor, no_local_opts())
+			.await
+			.expect("first subscribe establishes");
+		assert_eq!(
+			actor.pattern_options.get(&pattern_key()),
+			Some(&no_local_opts())
+		);
+		let _s2 = subscribe_with_opts(&mut actor, no_local_opts())
+			.await
+			.expect("equal-options follower coexists");
+		assert_eq!(actor.pattern_options.len(), 1);
+	}
+
+	// A later subscriber to an active filter with DIFFERENT options is rejected
+	// with `OptionsConflict`; the established options are left untouched.
+	#[tokio::test]
+	async fn divergent_options_are_rejected() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let _s1 = subscribe_with_opts(&mut actor, no_local_opts())
+			.await
+			.expect("first subscribe establishes");
+		let err = subscribe_with_opts(&mut actor, SubscribeOptions::default())
+			.await
+			.expect_err("divergent options must conflict");
+		assert!(matches!(err, SubscriptionError::OptionsConflict { .. }));
+		assert_eq!(
+			actor.pattern_options.get(&pattern_key()),
+			Some(&no_local_opts()),
+			"the rejected subscribe must not alter the established options"
+		);
+		assert_eq!(actor.pattern_options.len(), 1);
+	}
+
+	// The store entry persists while any subscriber remains on the pattern and
+	// is removed only when the last one leaves.
+	#[tokio::test]
+	async fn unsubscribe_removes_store_entry_only_when_pattern_empties() {
+		let mut actor = make_actor::<String>();
+		let (id1, _rx1, _d1) =
+			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
+		let (id2, _rx2, _d2) =
+			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
+		// Simulate the establish having recorded the canonical options.
+		actor.pattern_options.insert(pattern_key(), no_local_opts());
+
+		actor.handle_unsubscribe(&id1).await;
+		assert!(
+			actor.pattern_options.contains_key(&pattern_key()),
+			"entry must survive while another subscriber remains"
+		);
+
+		actor.handle_unsubscribe(&id2).await;
+		assert!(
+			!actor.pattern_options.contains_key(&pattern_key()),
+			"entry must be removed once the pattern empties"
+		);
+	}
+
+	// Cleanup empties the store, keeping the "keys == active patterns" invariant
+	// trivially true at rest.
+	#[tokio::test]
+	async fn cleanup_clears_store() {
+		let mut actor = make_actor::<String>();
+		let (_id, _rx, _d) =
+			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
+		actor.pattern_options.insert(pattern_key(), no_local_opts());
+
+		actor.cleanup_active_subscriptions().await;
+		assert!(actor.pattern_options.is_empty());
+	}
+
+	// Write-before-send ordering: when the response send fails (requester dropped
+	// its oneshot), the establish's store entry must be removed by the
+	// send-failure cleanup, not left as a resurrected ghost.
+	#[tokio::test]
+	async fn send_failure_cleanup_leaves_no_ghost_entry() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let pattern =
+			TopicPatternPath::try_from(PATTERN).expect("valid literal pattern");
+		let config = SubscriptionConfig {
+			subscribe_options: no_local_opts(),
+			..Default::default()
+		};
+		let (tx, rx) = oneshot::channel();
+		drop(rx); // requester gone: the Ok response send will fail
+		actor.handle_subscribe(pattern, config, tx).await;
+		assert!(
+			actor.pattern_options.is_empty(),
+			"send-failure cleanup must not leave a ghost store entry"
+		);
 	}
 }
