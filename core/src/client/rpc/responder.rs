@@ -276,9 +276,13 @@ where
 
 		loop {
 			tokio::select! {
-				// Reap finished/panicked tasks every iteration: JoinSet does not
-				// self-reap, so awaiting only at close would leak an entry per
-				// request and defer panic logging.
+				// Reap finished/panicked tasks opportunistically each active
+				// iteration: JoinSet does not self-reap, so awaiting only at close
+				// would leak an entry per request and defer panic logging. (While
+				// parked in receive() below this arm can't run, so reaping is not
+				// literally every iteration — but a task frees its permit on
+				// completion regardless, so accounting stays correct; unreaped
+				// completed entries are bounded by the concurrency limit.)
 				Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
 					if let Err(join_error) = joined {
 						warn!(
