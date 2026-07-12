@@ -6,7 +6,6 @@
 //! Requires an MQTT 5 broker on `localhost:1883`; degrades gracefully when none
 //! is reachable, except when `MQTT_REQUIRE_BROKER` is set.
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -193,9 +192,7 @@ async fn ordering_at_limit_1() {
 		)
 		.await
 		.expect("responder");
-	let opts = ServeOptions::builder()
-		.concurrency_limit(NonZeroUsize::new(1).unwrap())
-		.build();
+	let opts = ServeOptions::builder().sequential().build();
 	let recorder = completions.clone();
 	let server = tokio::spawn(responder.serve_with(
 		move |job: Job| {

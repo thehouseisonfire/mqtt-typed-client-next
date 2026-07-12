@@ -212,8 +212,12 @@ where F: Clone
 	/// Set the subscriber's delivery-channel capacity (buffered messages before
 	/// backpressure kicks in). See [`SubscriptionConfig`] for the full
 	/// buffer → grace → drop policy. Default: 500.
-	pub fn with_channel_capacity(mut self, capacity: NonZeroUsize) -> Self {
-		self.config.channel_capacity = capacity;
+	///
+	/// # Panics
+	/// Panics if `capacity` is 0.
+	pub fn with_channel_capacity(mut self, capacity: usize) -> Self {
+		self.config.channel_capacity =
+			NonZeroUsize::new(capacity).expect("channel_capacity must be > 0");
 		self
 	}
 

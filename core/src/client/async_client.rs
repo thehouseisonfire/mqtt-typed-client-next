@@ -74,6 +74,26 @@ where F: Default + Clone + Send + Sync + 'static
 						"topic_cache_size must be greater than 0".to_string(),
 					)
 				})?;
+		// These feed `tokio::sync::mpsc::channel`, which panics on 0. Reject 0
+		// here (a clean pre-connect error) instead of panicking after CONNACK.
+		// `event_loop_capacity` is deliberately not guarded: it feeds rumqttc's
+		// `flume::bounded`, where 0 is a valid rendezvous channel.
+		for (name, value) in [
+			(
+				"command_channel_capacity",
+				config.settings.command_channel_capacity,
+			),
+			(
+				"unsubscribe_channel_capacity",
+				config.settings.unsubscribe_channel_capacity,
+			),
+		] {
+			if value == 0 {
+				return Err(MqttClientError::ConfigurationValue(format!(
+					"{name} must be greater than 0"
+				)));
+			}
+		}
 		// Single facade -> backend conversion point (validates instead of
 		// inheriting rumqttc's assert-panics). The protocol chosen at connect
 		// selects the v4 or v5 backend stack; both ship in the one crate.

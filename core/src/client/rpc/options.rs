@@ -83,8 +83,12 @@ impl RpcOptionsBuilder {
 	}
 
 	/// Delivery-channel capacity of the shared response subscription.
-	pub fn response_channel_capacity(mut self, capacity: NonZeroUsize) -> Self {
-		self.opts.response_channel_capacity = capacity;
+	///
+	/// # Panics
+	/// Panics if `capacity` is 0.
+	pub fn response_channel_capacity(mut self, capacity: usize) -> Self {
+		self.opts.response_channel_capacity = NonZeroUsize::new(capacity)
+			.expect("response_channel_capacity must be > 0");
 		self
 	}
 
@@ -233,18 +237,31 @@ impl ServeOptionsBuilder {
 	/// [`DEFAULT_SERVE_CONCURRENCY`] = 32). Each in-flight request runs on its
 	/// own task; at the limit the loop stops pulling new requests.
 	///
-	/// Set to `1` for a strictly sequential, accept-ordered service. The common
-	/// reason to do so is a handler that drives a **single non-shareable
-	/// resource** — a serial port, one device, a modbus line, a single sensor —
-	/// where concurrent invocations would contend on it.
+	/// Use [`sequential`](Self::sequential) (`concurrency_limit(1)`) for a strictly
+	/// sequential, accept-ordered service. The common reason to do so is a handler
+	/// that drives a **single non-shareable resource** — a serial port, one device,
+	/// a modbus line, a single sensor — where concurrent invocations would contend
+	/// on it.
 	///
 	/// Note this is a bounded buffer with drop-on-overload, **not** broker flow
 	/// control: at the limit the subscription's delivery channel fills and, past
 	/// its grace period, drops incoming requests (their callers then time out and
 	/// retry). Observe the drop count with `MqttRpcResponder::dropped_messages`.
-	pub fn concurrency_limit(mut self, limit: NonZeroUsize) -> Self {
-		self.opts.concurrency_limit = limit;
+	///
+	/// # Panics
+	/// Panics if `limit` is 0.
+	pub fn concurrency_limit(mut self, limit: usize) -> Self {
+		self.opts.concurrency_limit =
+			NonZeroUsize::new(limit).expect("concurrency_limit must be > 0");
 		self
+	}
+
+	/// Strictly sequential, accept-ordered service (`concurrency_limit(1)`): each
+	/// request is fully handled before the next is pulled. Use when the handler
+	/// drives a single non-shareable resource (serial port, one device, modbus
+	/// line) that concurrent invocations would contend on.
+	pub fn sequential(self) -> Self {
+		self.concurrency_limit(1)
 	}
 
 	/// [`PublishOptions`] applied to every reply (QoS, user properties). The
@@ -274,8 +291,25 @@ mod tests {
 
 	#[test]
 	fn serve_options_builder_overrides_concurrency_limit() {
-		let limit = NonZeroUsize::new(4).expect("4 is non-zero");
-		let opts = ServeOptions::builder().concurrency_limit(limit).build();
-		assert_eq!(opts.concurrency_limit, limit);
+		let opts = ServeOptions::builder().concurrency_limit(4).build();
+		assert_eq!(opts.concurrency_limit.get(), 4);
+	}
+
+	#[test]
+	fn serve_options_sequential_is_limit_one() {
+		let opts = ServeOptions::builder().sequential().build();
+		assert_eq!(opts.concurrency_limit.get(), 1);
+	}
+
+	#[test]
+	#[should_panic(expected = "concurrency_limit must be > 0")]
+	fn concurrency_limit_zero_panics() {
+		let _ = ServeOptions::builder().concurrency_limit(0);
+	}
+
+	#[test]
+	#[should_panic(expected = "response_channel_capacity must be > 0")]
+	fn response_channel_capacity_zero_panics() {
+		let _ = RpcOptions::builder().response_channel_capacity(0);
 	}
 }

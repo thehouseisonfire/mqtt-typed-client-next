@@ -6,7 +6,6 @@
 //! support (mosquitto >= 2.0); degrades gracefully when none is reachable,
 //! except when `MQTT_REQUIRE_BROKER` is set.
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -265,9 +264,7 @@ async fn concurrency_overlaps_and_limit_1_serializes() {
 	// observable contrast to the overlapping default above.
 	let barrier1 = Arc::new(tokio::sync::Barrier::new(2));
 	let b1 = barrier1.clone();
-	let opts = ServeOptions::builder()
-		.concurrency_limit(NonZeroUsize::new(1).unwrap())
-		.build();
+	let opts = ServeOptions::builder().sequential().build();
 	let serial = tokio::spawn(server.overlap_job().serve_with(
 		move |job: OverlapJob| {
 			let b1 = b1.clone();
