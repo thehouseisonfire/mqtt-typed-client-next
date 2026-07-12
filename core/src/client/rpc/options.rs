@@ -135,6 +135,16 @@ impl CallOptions {
 		}
 	}
 
+	/// Shorthand for a per-call deadline with every other knob left at its
+	/// default — the common per-call override. Equivalent to
+	/// `CallOptions::builder().timeout(timeout).build()`.
+	pub fn with_timeout(timeout: Duration) -> Self {
+		Self {
+			timeout: Some(timeout),
+			..Self::default()
+		}
+	}
+
 	/// This call's deadline, falling back to `default` when unset. Read this
 	/// BEFORE [`into_publish_options`](Self::into_publish_options), which
 	/// consumes `self`.
@@ -337,5 +347,15 @@ mod tests {
 	#[should_panic(expected = "response_channel_capacity must be > 0")]
 	fn response_channel_capacity_zero_panics() {
 		let _ = RpcOptions::builder().response_channel_capacity(0);
+	}
+
+	#[test]
+	fn call_options_with_timeout_matches_builder() {
+		let deadline = Duration::from_secs(7);
+		let shorthand = CallOptions::with_timeout(deadline);
+		let built = CallOptions::builder().timeout(deadline).build();
+		let fallback = Duration::from_secs(30);
+		assert_eq!(shorthand.timeout_or(fallback), deadline);
+		assert_eq!(shorthand.timeout_or(fallback), built.timeout_or(fallback));
 	}
 }

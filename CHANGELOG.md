@@ -126,6 +126,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ServeOptionsBuilder::sequential()` — a named alias for `concurrency_limit(1)`
   (strictly sequential, accept-ordered service for handlers that drive a single
   non-shareable resource).
+- `CallOptions::with_timeout(Duration)` — a terse constructor for the common
+  per-call deadline override (equivalent to
+  `CallOptions::builder().timeout(d).build()`), so `call_with(&req,
+  CallOptions::with_timeout(d))` reads cleanly without the full builder chain.
 
 ### Changed
 
