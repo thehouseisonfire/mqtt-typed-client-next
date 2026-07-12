@@ -9,6 +9,7 @@
 use bincode::{Decode, Encode};
 use mqtt_typed_client::{
 	BincodeSerializer, JsonSerializer, MqttClient, MqttRpcCaller, ReceiveEvent,
+	ServeOptions,
 };
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
@@ -50,8 +51,11 @@ struct JsonRpc {
 	payload: JsonQuery,
 }
 
-/// The `serializer = S` RPC surface must compile on all three entry points.
-/// Never called; its existence is the assertion.
+/// The `serializer = S` RPC surface must compile on every entry point. Never
+/// called; its existence is the assertion — in particular it guards the S1
+/// where-clause trap (`serve*` must name `<S as MessageSerializer<P>>::
+/// DeserializeError`, not `F::DeserializeError`, or these `serve*` lines fail to
+/// compile for a custom serializer while the default path still builds).
 #[allow(dead_code)]
 async fn json_rpc_surface_compiles(
 	client: MqttClient<BincodeSerializer>,
@@ -61,6 +65,38 @@ async fn json_rpc_surface_compiles(
 	let _static = JsonRpc::call(&rpc, "dev", &query).await;
 	let _facade = rpc.json_rpc().call("dev", &query).await;
 	let _responder = client.json_rpc().responder().await;
+	let _responder_shared = client.json_rpc().responder_shared("workers").await;
+
+	// `json_handler` is a fn item (Copy), so it can feed every serve* entry
+	// point below without move errors.
+	// Static serve* surface.
+	let _serve = JsonRpc::serve(&client, json_handler);
+	let _serve_shared = JsonRpc::serve_shared(&client, "workers", json_handler);
+	let _serve_with =
+		JsonRpc::serve_with(&client, json_handler, ServeOptions::default());
+	let _serve_shared_with = JsonRpc::serve_shared_with(
+		&client,
+		"workers",
+		json_handler,
+		ServeOptions::default(),
+	);
+	// Facade serve* surface (bind the facade so the returned futures don't
+	// borrow a temporary).
+	let json = client.json_rpc();
+	let _f_serve = json.serve(json_handler);
+	let _f_serve_shared = json.serve_shared("workers", json_handler);
+	let _f_serve_with = json.serve_with(json_handler, ServeOptions::default());
+	let _f_serve_shared_with = json.serve_shared_with(
+		"workers",
+		json_handler,
+		ServeOptions::default(),
+	);
+}
+
+/// Handler fn item for the `serializer = S` serve* compile guard.
+#[allow(dead_code)]
+async fn json_handler(req: JsonRpc) -> JsonReply {
+	JsonReply { n: req.payload.n }
 }
 
 #[tokio::test]

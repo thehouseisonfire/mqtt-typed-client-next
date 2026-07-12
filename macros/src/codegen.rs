@@ -504,6 +504,23 @@ impl CodeGenerator {
 			<#serializer_ty as ::mqtt_typed_client_core::MessageSerializer<#response_ty>>::DeserializeError
 		};
 
+		// The serve* methods add handler/future + receive/spawn bounds on top of
+		// the shared RPC where-clause (which ends in a trailing comma, so this
+		// splices into a single `where`). Static layer → message type is `Self`.
+		let serve_extra = serve_extra_bounds(
+			quote! { Self },
+			&payload_type,
+			response_ty,
+			&serializer_ty,
+		);
+		let serve_where = quote! { #where_clause #serve_extra };
+		let share_group_param = quote! {
+			group: impl ::std::convert::TryInto<
+				::mqtt_typed_client_core::ShareGroup,
+				Error: ::std::convert::Into<::mqtt_typed_client_core::MqttClientError>,
+			>
+		};
+
 		quote! {
 			/// RPC: publish the request and await the typed reply.
 			#[allow(clippy::ptr_arg)]
@@ -577,6 +594,77 @@ impl CodeGenerator {
 					#responder_client_expr,
 					Self::MQTT_PATTERN,
 				).await
+			}
+
+			/// RPC: build a responder that joins a shared-subscription group, so
+			/// the broker load-balances requests across every member (see
+			/// `serve_shared`). Scale across separate connections/processes.
+			pub async fn responder_shared<F>(
+				client: &::mqtt_typed_client_core::MqttClient<F>,
+				#share_group_param,
+			) -> ::std::result::Result<
+				::mqtt_typed_client_core::MqttRpcResponder<Self, #payload_type, #response_ty, #serializer_ty>,
+				::mqtt_typed_client_core::MqttClientError,
+			>
+			#where_clause
+			{
+				::mqtt_typed_client_core::MqttRpcResponder::new_shared(
+					#responder_client_expr,
+					Self::MQTT_PATTERN,
+					group,
+				).await
+			}
+
+			/// RPC: run this endpoint as a service — loop over requests, call
+			/// `handler` on each, and publish its reply automatically. Runs until
+			/// the connection closes. See `serve_with` to tune concurrency.
+			pub async fn serve<F, H, Fut>(
+				client: &::mqtt_typed_client_core::MqttClient<F>,
+				handler: H,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				Self::responder(client).await?.serve(handler).await
+			}
+
+			/// RPC: like `serve`, joining a shared-subscription group so the broker
+			/// load-balances requests across every member. Run N processes to scale
+			/// a typed RPC service horizontally.
+			pub async fn serve_shared<F, H, Fut>(
+				client: &::mqtt_typed_client_core::MqttClient<F>,
+				#share_group_param,
+				handler: H,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				Self::responder_shared(client, group).await?.serve(handler).await
+			}
+
+			/// RPC: `serve` with explicit `ServeOptions` (concurrency limit, reply
+			/// publish options).
+			pub async fn serve_with<F, H, Fut>(
+				client: &::mqtt_typed_client_core::MqttClient<F>,
+				handler: H,
+				options: ::mqtt_typed_client_core::ServeOptions,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				Self::responder(client).await?.serve_with(handler, options).await
+			}
+
+			/// RPC: `serve_shared` with explicit `ServeOptions`.
+			pub async fn serve_shared_with<F, H, Fut>(
+				client: &::mqtt_typed_client_core::MqttClient<F>,
+				#share_group_param,
+				handler: H,
+				options: ::mqtt_typed_client_core::ServeOptions,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				Self::responder_shared(client, group)
+					.await?
+					.serve_with(handler, options)
+					.await
 			}
 		}
 	}
@@ -815,5 +903,37 @@ impl CodeGenerator {
 			.as_ref()
 			.map(|ty| quote! { #ty })
 			.unwrap_or_else(|| quote! { Vec<u8> })
+	}
+}
+
+/// The extra `where`-predicates a generated `serve*` method carries on top of the
+/// shared RPC where-clause: the handler/future bounds plus the receive/spawn
+/// bounds. Built once and reused by both the static (`generate_rpc_methods`,
+/// `message_ty = Self`) and facade (`rpc_tokens`, `message_ty = the topic
+/// struct`) layers, so the two never drift.
+///
+/// The `FromMqttMessage` error param MUST name
+/// `<#serializer_ty as MessageSerializer<#payload_type>>::DeserializeError`, not
+/// `F::DeserializeError`: for a `serializer = S` topic the responder's serializer
+/// is the concrete `S`, and the bare form would be E0221-ambiguous under two
+/// `MessageSerializer` bounds. These predicates are appended after the shared
+/// where-clause (which ends in a trailing comma), keeping a single `where`.
+pub(crate) fn serve_extra_bounds(
+	message_ty: impl quote::ToTokens,
+	payload_type: impl quote::ToTokens,
+	response_ty: impl quote::ToTokens,
+	serializer_ty: impl quote::ToTokens,
+) -> proc_macro2::TokenStream {
+	quote! {
+		#message_ty: ::mqtt_typed_client_core::FromMqttMessage<
+				#payload_type,
+				<#serializer_ty as ::mqtt_typed_client_core::MessageSerializer<#payload_type>>::DeserializeError,
+			> + ::std::marker::Send + 'static,
+		#response_ty: ::std::marker::Send + ::std::marker::Sync + 'static,
+		#payload_type: ::std::marker::Send + ::std::marker::Sync + 'static,
+		H: ::std::ops::Fn(#message_ty) -> Fut
+			+ ::std::marker::Send + ::std::marker::Sync + 'static,
+		Fut: ::std::future::Future<Output = #response_ty>
+			+ ::std::marker::Send + 'static,
 	}
 }

@@ -138,25 +138,107 @@ impl<'a> TypedClientGenerator<'a> {
 		(serializer_ty, where_clause, decode_err)
 	}
 
-	/// The `responder()` method for the `XClient<F>` facade (server side sits on
-	/// the plain typed client, next to `subscribe`). Delegates to the static
-	/// `Foo::responder`.
+	/// The server-side facade methods on `XClient<F>` (next to `subscribe`):
+	/// `responder`/`responder_shared` and the `serve`/`serve_shared`(`_with`)
+	/// service drivers. Each delegates to the static `Foo::*`.
 	fn generate_facade_responder(&self) -> proc_macro2::TokenStream {
 		let payload_type = self.code_generator.get_payload_type_token();
 		let response_ty = self.code_generator.response_type().expect("rpc");
 		let struct_name = &self.struct_name;
 		let (serializer_ty, where_clause, _decode_err) = self.rpc_tokens();
 
+		// serve* carry the handler/future + receive/spawn bounds on top of the
+		// shared RPC where-clause; facade layer → message type is the topic struct.
+		let serve_extra = crate::codegen::serve_extra_bounds(
+			quote! { #struct_name },
+			&payload_type,
+			response_ty,
+			&serializer_ty,
+		);
+		let serve_where = quote! { #where_clause #serve_extra };
+		let responder_ty = quote! {
+			::mqtt_typed_client_core::MqttRpcResponder<#struct_name, #payload_type, #response_ty, #serializer_ty>
+		};
+		let share_group_param = quote! {
+			group: impl ::std::convert::TryInto<
+				::mqtt_typed_client_core::ShareGroup,
+				Error: ::std::convert::Into<::mqtt_typed_client_core::MqttClientError>,
+			>
+		};
+
 		quote! {
 			pub async fn responder(
 				&self,
 			) -> ::std::result::Result<
-				::mqtt_typed_client_core::MqttRpcResponder<#struct_name, #payload_type, #response_ty, #serializer_ty>,
+				#responder_ty,
 				::mqtt_typed_client_core::MqttClientError,
 			>
 			#where_clause
 			{
 				#struct_name::responder(&self.client).await
+			}
+
+			/// Build a responder that joins a shared-subscription group (see
+			/// `serve_shared`); scale across separate connections/processes.
+			pub async fn responder_shared(
+				&self,
+				#share_group_param,
+			) -> ::std::result::Result<
+				#responder_ty,
+				::mqtt_typed_client_core::MqttClientError,
+			>
+			#where_clause
+			{
+				#struct_name::responder_shared(&self.client, group).await
+			}
+
+			/// Run this endpoint as a service: loop over requests, call `handler`
+			/// on each, publish the reply automatically. Runs until the connection
+			/// closes.
+			pub async fn serve<H, Fut>(
+				&self,
+				handler: H,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				#struct_name::serve(&self.client, handler).await
+			}
+
+			/// Like `serve`, joining a shared-subscription group so the broker
+			/// load-balances requests across every member. Run N processes to scale
+			/// a typed RPC service horizontally.
+			pub async fn serve_shared<H, Fut>(
+				&self,
+				#share_group_param,
+				handler: H,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				#struct_name::serve_shared(&self.client, group, handler).await
+			}
+
+			/// `serve` with explicit `ServeOptions` (concurrency limit, reply
+			/// publish options).
+			pub async fn serve_with<H, Fut>(
+				&self,
+				handler: H,
+				options: ::mqtt_typed_client_core::ServeOptions,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				#struct_name::serve_with(&self.client, handler, options).await
+			}
+
+			/// `serve_shared` with explicit `ServeOptions`.
+			pub async fn serve_shared_with<H, Fut>(
+				&self,
+				#share_group_param,
+				handler: H,
+				options: ::mqtt_typed_client_core::ServeOptions,
+			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
+			#serve_where
+			{
+				#struct_name::serve_shared_with(&self.client, group, handler, options).await
 			}
 		}
 	}
