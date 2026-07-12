@@ -38,12 +38,40 @@ struct SensorTopic { location: String, device_id: u32, payload: SensorReading }
 client.sensor_topic().publish("kitchen", 42, &reading).await?;
 ```
 
+The bigger win is on the receiving side. Every rumqttc app grows the same
+hand-written dispatch loop:
+
+```rust,ignore
+// rumqttc: one loop, all routing by hand
+while let Ok(event) = eventloop.poll().await {
+    if let Event::Incoming(Packet::Publish(p)) = event {
+        if p.topic.starts_with("sensors/") {
+            let parts: Vec<_> = p.topic.split('/').collect(); // parse, convert, dispatch...
+        } else if p.topic.starts_with("alerts/") {
+            // more of the same...
+        }
+    }
+}
+```
+
+Here each topic type gets its own subscriber and messages route to it
+automatically. The loop, the `starts_with`, and the `split('/')` are gone:
+
+```rust,ignore
+let mut sensors = client.sensor_topic().subscribe().await?;
+let mut alerts = client.alert_topic().subscribe().await?;
+
+tokio::select! {
+    msg = sensors.receive() => { /* msg.device_id is already a u32 */ }
+    msg = alerts.receive() => { /* typed alert */ }
+}
+```
+
 ## Key Features
 
 - **Topics as types** — named parameters parsed/validated at compile time
 - **Typed parameters** — `{device_id}` can be `u32`, `Uuid`, or your own enum, not just `String`
-- **Automatic routing** — one broker stream fanned out to typed subscribers, no manual `if topic.starts_with(...)`
-- **Pluggable serialization** — Bincode, JSON, MessagePack, CBOR and more behind one trait
+- **Automatic routing** — one broker stream fanned out to typed subscribers; the hand-written `poll()` + `match` + `starts_with(...)` dispatch loop goes away
 - **Reconnect that keeps subscriptions** — automatic resubscribe on reconnect (happy path), graceful shutdown, LWT
 - **MQTT 5** — connect with protocol 5 for typed publish properties, request/response fields, and per-message v5 metadata (on `main`, landing in the next release; see [MQTT 5](#mqtt-5) below)
 
@@ -436,28 +464,8 @@ client.publish(topic, QoS::AtLeastOnce, false, payload).await?;
 topic_client.publish(&sensor_id, &data).await?;
 ```
 
-**Subscribing with routing:**
-```rust,ignore
-// rumqttc - manual pattern matching and dispatching
-// while let Ok(event) = eventloop.poll().await {
-//     if let Event::Incoming(Packet::Publish(publish)) = event {
-//         if publish.topic.starts_with("sensors/") {
-//             // Manual topic parsing, manual deserialization...
-//         } else if publish.topic.starts_with("alerts/") {
-//             // More manual parsing...
-//         }
-//     }
-// }
-
-// mqtt-typed-client - automatic routing to typed handlers
-let mut sensor_sub = client.sensor_topic().subscribe().await?;
-let mut alert_sub = client.alert_topic().subscribe().await?;
-
-tokio::select! {
-    msg = sensor_sub.receive() => { /* typed sensor data ready */ }
-    msg = alert_sub.receive() => { /* typed alert data ready */ }
-}
-```
+**Subscribing with routing:** see [The problem](#the-problem) above. The
+`eventloop.poll()` dispatch loop is replaced by per-topic typed subscribers.
 
 **For a detailed comparison see:** [docs/COMPARISON_WITH_RUMQTTC.md](https://github.com/holovskyi/mqtt-typed-client/blob/main/docs/COMPARISON_WITH_RUMQTTC.md)
 
@@ -473,6 +481,8 @@ tokio::select! {
 
 Reach for `mqtt-typed-client` when you want typed topic routing and automatic
 (de)serialization on top of rumqttc, without hand-writing the dispatch layer.
+It is a layer over rumqttc, not a replacement: if your app handles one or two
+topics and you want to drive the event loop yourself, raw rumqttc is less machinery.
 
 ## License
 
