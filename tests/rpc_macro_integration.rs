@@ -80,13 +80,15 @@ async fn json_rpc_surface_compiles(
 		json_handler,
 		ServeOptions::default(),
 	);
-	// Facade serve* surface (bind the facade so the returned futures don't
-	// borrow a temporary).
-	let json = client.json_rpc();
-	let _f_serve = json.serve(json_handler);
-	let _f_serve_shared = json.serve_shared("workers", json_handler);
-	let _f_serve_with = json.serve_with(json_handler, ServeOptions::default());
-	let _f_serve_shared_with = json.serve_shared_with(
+	// Facade serve* surface (each takes the facade by value → `'static` future,
+	// spawnable; a fresh facade per call).
+	let _f_serve = client.json_rpc().serve(json_handler);
+	let _f_serve_shared =
+		client.json_rpc().serve_shared("workers", json_handler);
+	let _f_serve_with = client
+		.json_rpc()
+		.serve_with(json_handler, ServeOptions::default());
+	let _f_serve_shared_with = client.json_rpc().serve_shared_with(
 		"workers",
 		json_handler,
 		ServeOptions::default(),

@@ -195,8 +195,18 @@ impl<'a> TypedClientGenerator<'a> {
 			/// Run this endpoint as a service: loop over requests, call `handler`
 			/// on each, publish the reply automatically. Runs until the connection
 			/// closes.
+			///
+			/// Takes `self` by value (the facade owns a cheap client clone), so the
+			/// returned future is `'static` and can be `tokio::spawn`ed directly:
+			/// `tokio::spawn(client.foo().serve(handler))`.
+			///
+			/// Each request runs on its own task with bounded concurrency (default
+			/// 32). If your handler drives a single non-shareable resource (a serial
+			/// port, one device), use `serve_with` with `concurrency_limit(1)`. A
+			/// `!Send`/borrowing capture won't compile — clone owned state (e.g.
+			/// an `Arc`) into the handler.
 			pub async fn serve<H, Fut>(
-				&self,
+				self,
 				handler: H,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
@@ -207,8 +217,14 @@ impl<'a> TypedClientGenerator<'a> {
 			/// Like `serve`, joining a shared-subscription group so the broker
 			/// load-balances requests across every member. Run N processes to scale
 			/// a typed RPC service horizontally.
+			///
+			/// This is not a work queue: a failed or panicking handler does not
+			/// redeliver to another member — reliability comes from the caller
+			/// timing out and retrying — and cross-member ordering is not provided.
+			/// One responder per client + topic; scale across separate
+			/// connections/processes, never two serves on one connection.
 			pub async fn serve_shared<H, Fut>(
-				&self,
+				self,
 				#share_group_param,
 				handler: H,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
@@ -220,7 +236,7 @@ impl<'a> TypedClientGenerator<'a> {
 			/// `serve` with explicit `ServeOptions` (concurrency limit, reply
 			/// publish options).
 			pub async fn serve_with<H, Fut>(
-				&self,
+				self,
 				handler: H,
 				options: ::mqtt_typed_client_core::ServeOptions,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
@@ -231,7 +247,7 @@ impl<'a> TypedClientGenerator<'a> {
 
 			/// `serve_shared` with explicit `ServeOptions`.
 			pub async fn serve_shared_with<H, Fut>(
-				&self,
+				self,
 				#share_group_param,
 				handler: H,
 				options: ::mqtt_typed_client_core::ServeOptions,
