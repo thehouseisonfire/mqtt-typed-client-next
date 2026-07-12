@@ -140,7 +140,7 @@ pub use client::backend;
 pub use client::{
 	CallOptions, CallOptionsBuilder, MqttRpcCaller, MqttRpcResponder,
 	PendingReply, ReplyAddress, RequestError, RpcEvent, RpcOptions,
-	RpcOptionsBuilder, RpcRequest,
+	RpcOptionsBuilder, RpcRequest, ServeOptions, ServeOptionsBuilder,
 };
 pub use client::{
 	ClientSettings, ConnectionOptions, Credentials, MqttClient,

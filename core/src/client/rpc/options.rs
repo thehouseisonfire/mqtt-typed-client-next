@@ -184,3 +184,98 @@ impl CallOptionsBuilder {
 		self.opts
 	}
 }
+
+/// Default number of requests a `serve` loop handles concurrently. High enough
+/// that I/O-bound handlers (DB, HTTP, device round-trips) saturate useful
+/// concurrency; low enough that a pathological handler cannot detonate memory —
+/// same order as a typical connection-pool size.
+pub const DEFAULT_SERVE_CONCURRENCY: NonZeroUsize =
+	NonZeroUsize::new(32).expect("32 is non-zero");
+
+/// Configuration for a `serve`/`serve_shared` RPC service, passed to
+/// `MqttRpcResponder::serve_with`.
+///
+/// Construct via [`ServeOptions::builder`] or [`ServeOptions::default`]. Private
+/// fields + builder (the [`RpcOptions`] convention), so every future knob is an
+/// additive method rather than a breaking struct change.
+#[derive(Clone, Debug)]
+pub struct ServeOptions {
+	pub(crate) concurrency_limit: NonZeroUsize,
+	pub(crate) reply_options: PublishOptions,
+}
+
+impl Default for ServeOptions {
+	fn default() -> Self {
+		Self {
+			concurrency_limit: DEFAULT_SERVE_CONCURRENCY,
+			reply_options: PublishOptions::default(),
+		}
+	}
+}
+
+impl ServeOptions {
+	/// Start building a set of serve options.
+	pub fn builder() -> ServeOptionsBuilder {
+		ServeOptionsBuilder {
+			opts: ServeOptions::default(),
+		}
+	}
+}
+
+/// Builder for [`ServeOptions`].
+#[derive(Clone, Debug)]
+pub struct ServeOptionsBuilder {
+	opts: ServeOptions,
+}
+
+impl ServeOptionsBuilder {
+	/// Maximum number of requests handled concurrently (default
+	/// [`DEFAULT_SERVE_CONCURRENCY`] = 32). Each in-flight request runs on its
+	/// own task; at the limit the loop stops pulling new requests.
+	///
+	/// Set to `1` for a strictly sequential, accept-ordered service. The common
+	/// reason to do so is a handler that drives a **single non-shareable
+	/// resource** — a serial port, one device, a modbus line, a single sensor —
+	/// where concurrent invocations would contend on it.
+	///
+	/// Note this is a bounded buffer with drop-on-overload, **not** broker flow
+	/// control: at the limit the subscription's delivery channel fills and, past
+	/// its grace period, drops incoming requests (their callers then time out and
+	/// retry). Observe the drop count with `MqttRpcResponder::dropped_messages`.
+	pub fn concurrency_limit(mut self, limit: NonZeroUsize) -> Self {
+		self.opts.concurrency_limit = limit;
+		self
+	}
+
+	/// [`PublishOptions`] applied to every reply (QoS, user properties). The
+	/// correlation token is always echoed, overriding any correlation set here —
+	/// this is the push-model equivalent of the pull API's `respond_with`.
+	pub fn reply_options(mut self, options: PublishOptions) -> Self {
+		self.opts.reply_options = options;
+		self
+	}
+
+	/// Consume the builder and return the assembled [`ServeOptions`].
+	pub fn build(self) -> ServeOptions {
+		self.opts
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn serve_options_default_is_bounded_concurrent() {
+		let opts = ServeOptions::default();
+		assert_eq!(opts.concurrency_limit, DEFAULT_SERVE_CONCURRENCY);
+		assert_eq!(opts.concurrency_limit.get(), 32);
+	}
+
+	#[test]
+	fn serve_options_builder_overrides_concurrency_limit() {
+		let limit = NonZeroUsize::new(4).expect("4 is non-zero");
+		let opts = ServeOptions::builder().concurrency_limit(limit).build();
+		assert_eq!(opts.concurrency_limit, limit);
+	}
+}

@@ -54,7 +54,7 @@ pub use receipt::{
 pub use rpc::{
 	CallOptions, CallOptionsBuilder, MqttRpcCaller, MqttRpcResponder,
 	PendingReply, ReplyAddress, RequestError, RpcEvent, RpcOptions,
-	RpcOptionsBuilder, RpcRequest,
+	RpcOptionsBuilder, RpcRequest, ServeOptions, ServeOptionsBuilder,
 };
 pub use share_group::{ShareGroup, ShareGroupError};
 pub use subscribe_options::{RetainHandling, SubscribeOptions};
