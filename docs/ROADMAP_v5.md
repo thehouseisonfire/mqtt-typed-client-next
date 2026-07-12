@@ -105,9 +105,22 @@ Rationale:
   wanted. Remote application errors via `response = Result<Reply, MyError>`.
   Plain publish/subscribe suppressed under `response =` (silent-no-correlation
   footgun); `publisher`/`subscriber` flags re-add each side.
-- **Deferred follow-ups** (design §8): `serve(handler)` convenience,
-  `call_to`/pattern-override entry points, streaming/multi-response,
-  server-side execution timeout, load-balanced responder groups (fits §3d).
+- **Deferred follow-ups** (design §8), ranked by user value:
+  - **`serve(handler)` — high.** Today a responder is a hand-written loop
+    (`receive().await` → handle → `reply()`); `serve(|req| async {…})` removes
+    the boilerplate for the archetypal "service that answers requests". The
+    strongest standalone candidate; additive.
+  - **Load-balanced responder groups — medium, `$share`-gated.** N responder
+    instances sharing the request load. Its value only unlocks once shared
+    subscriptions (§3d) land, so §3d comes first; then `serve` + groups together
+    tell the full "typed RPC service that scales to N instances" launch story.
+  - **Server-side execution timeout — medium.** Guards a responder from a
+    hung handler; a natural companion to `serve` (a user can also wrap the
+    handler in `tokio::time::timeout` by hand).
+  - **`call_to` / pattern-override — low-medium.** Per-call runtime topic
+    override (the RPC analogue of publish-side `with_pattern`); narrower use.
+  - **Streaming / multi-response — low.** One reply per request covers the
+    vast majority of RPC; server-streaming is a different model, niche, costly.
 
 ### 3d. Shared subscriptions (`$share`) — optional
 
@@ -118,6 +131,9 @@ Rationale:
 - **Blocked:** no. **Additive:** yes.
 - **Scope:** a share-group knob that prefixes the subscribe filter while
   routing/matching still keys on the bare topic.
+- **Unlocks:** load-balanced RPC responder groups (§3c follow-ups) ride on
+  this — after `$share`, `serve(handler)` + responder groups together make the
+  "typed RPC service that scales to N instances" story.
 
 ## 4. Deferred long tail (low priority, all additive)
 
