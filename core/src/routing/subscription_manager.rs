@@ -1,6 +1,7 @@
 #![allow(clippy::missing_docs_in_private_items)]
 #![allow(missing_docs)]
 use std::{
+	borrow::Cow,
 	collections::{HashMap, VecDeque},
 	num::NonZeroUsize,
 	sync::{
@@ -194,6 +195,31 @@ pub struct SubscriptionManagerActor<T> {
 	/// `handle_resubscribe_all`, removed when a pattern empties. The engine
 	/// (`mqtt-topic-engine`) stays protocol-agnostic and never sees these.
 	pattern_options: HashMap<ArcStr, SubscribeOptions>,
+}
+
+/// The broker-facing filter for a `bare` pattern being unsubscribed, joined
+/// against its stored options so UNSUBSCRIBE uses the same `$share/<group>/`
+/// form SUBSCRIBE did. A missing entry is a broken invariant (keys == active
+/// patterns): log it and fall back to the bare form — best-effort, but for a
+/// shared subscription unsubscribing bare is a silent no-op that leaves this
+/// client a live group member draining the group's traffic into a dropped
+/// subscription (DESIGN §3.3), hence `error!` not `warn!`.
+fn wire_form<'a>(
+	stored: Option<&SubscribeOptions>,
+	bare: &'a ArcStr,
+) -> Cow<'a, str> {
+	match stored {
+		| Some(options) => options.wire_filter(bare.as_str()),
+		| None => {
+			error!(
+				topic_pattern = %bare,
+				"BUG: no stored SubscribeOptions for an emptied pattern; \
+				 unsubscribing bare (a shared subscription would leave a ghost \
+				 group member draining the group's traffic)"
+			);
+			Cow::Borrowed(bare.as_str())
+		}
+	}
 }
 
 impl<T> SubscriptionManagerActor<T>
@@ -391,8 +417,12 @@ where T: Send + Sync + 'static
 			self.topic_router.get_topics_for_unsubscribe();
 
 		for mqtt_topic in active_subscriptions {
-			if let Err(err) = self.client.unsubscribe(mqtt_topic.as_str()).await
-			{
+			// Same wire form SUBSCRIBE used: join the bare pattern against the
+			// stored options so a shared subscription unsubscribes its
+			// `$share/<group>/` form rather than leaving a ghost group member.
+			let wire =
+				wire_form(self.pattern_options.get(&mqtt_topic), &mqtt_topic);
+			if let Err(err) = self.client.unsubscribe(wire.as_ref()).await {
 				error!(
 					topic_pattern = %mqtt_topic,
 					error = ?err,
@@ -608,9 +638,11 @@ where T: Send + Sync + 'static
 					// Drop the canonical options alongside the broker unsubscribe —
 					// even if that errors, the local subscription set (the
 					// invariant's ground truth) no longer holds this pattern.
-					self.pattern_options.remove(&mqtt_pattern);
-					let res =
-						self.client.unsubscribe(mqtt_pattern.as_str()).await;
+					// The stored options carry the wire form: UNSUBSCRIBE must use
+					// the same `$share/<group>/` prefix SUBSCRIBE did.
+					let removed = self.pattern_options.remove(&mqtt_pattern);
+					let wire = wire_form(removed.as_ref(), &mqtt_pattern);
+					let res = self.client.unsubscribe(wire.as_ref()).await;
 					if let Err(err) = res {
 						error!(
 							topic_pattern = %topic_pattern,
@@ -1252,8 +1284,11 @@ mod tests {
 			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
 		let (id2, _rx2, _d2) =
 			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
-		// Simulate the establish having recorded the canonical options.
-		actor.pattern_options.insert(pattern_key(), no_local_opts());
+		// A shared entry: the unsubscribe join must read it (the `$share/`
+		// wire form) without disturbing the remove-once semantics.
+		actor
+			.pattern_options
+			.insert(pattern_key(), share_group_opts("workers"));
 
 		actor.handle_unsubscribe(&id1).await;
 		assert!(
@@ -1268,6 +1303,23 @@ mod tests {
 		);
 	}
 
+	// The store/router invariant can be breached only by a bug; when it is,
+	// unsubscribe must still make a best-effort bare call and complete without
+	// panicking (the `error!` is by inspection).
+	#[tokio::test]
+	async fn unsubscribe_missing_store_entry_still_unsubscribes_bare() {
+		let mut actor = make_actor::<String>();
+		let (id, _rx, _d) = add_sub(&mut actor, 10, Duration::from_secs(5), 10);
+		// Deliberately leave pattern_options empty (breach the invariant).
+		assert!(actor.pattern_options.is_empty());
+
+		actor.handle_unsubscribe(&id).await;
+		assert!(
+			!actor.pattern_options.contains_key(&pattern_key()),
+			"pattern must be gone from the store after unsubscribe"
+		);
+	}
+
 	// Cleanup empties the store, keeping the "keys == active patterns" invariant
 	// trivially true at rest.
 	#[tokio::test]
@@ -1275,7 +1327,10 @@ mod tests {
 		let mut actor = make_actor::<String>();
 		let (_id, _rx, _d) =
 			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
-		actor.pattern_options.insert(pattern_key(), no_local_opts());
+		// Shared entry so the cleanup join runs against a populated group.
+		actor
+			.pattern_options
+			.insert(pattern_key(), share_group_opts("workers"));
 
 		actor.cleanup_active_subscriptions().await;
 		assert!(actor.pattern_options.is_empty());
