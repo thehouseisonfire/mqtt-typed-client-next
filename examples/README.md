@@ -31,6 +31,7 @@ Jump directly to any example:
 - **[013_subscribe_options.rs]** - MQTT 5 Subscribe Options (No Local)
 - **[014_shared_subscriptions.rs]** - MQTT 5 Shared Subscriptions (`$share`)
 - **[015_rpc_serve_shared.rs]** - Scaled typed RPC service (`serve_shared`)
+- **[016_custom_payload_formats.rs]** - Interop with bare text/compound/byte payloads
 - **[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 - **[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers
 
@@ -318,6 +319,23 @@ cargo run --example 010_connection_state
 
 **Topic pattern:** `devices/{device_id}/rpc/read_temp`
 
+### <a id="016_custom_payload_formatsrs---interop-with-bare-payloads"></a>**[016_custom_payload_formats.rs]** - Interop with bare text/compound/byte payloads
+**What it demonstrates:**
+- `TextSerializer`: bare `Display`/`FromStr` payloads — a Homie-style `Color`
+  (`255,0,0`), a bare `f64` (`21.5`), and a string token (`heating`)
+- `RawBytesSerializer`: opaque byte pass-through (`Vec<u8>`) for tunnels/bridges
+- Per-topic `serializer = ...` override alongside a `TextSerializer`-default client
+- The symmetry: a payload's `Display`/`FromStr` is the *same* trait pair the
+  library already uses for topic parameters
+
+**Key concepts:**
+- Interop with existing (non-Rust) MQTT systems that speak *bare* values, where
+  JSON would quote strings (`"21.5"`) and bincode would length-prefix
+- Both serializers are always available (no feature flag)
+
+**Topic patterns:** `homie/{device}/rgb/color/set`, `home/{room}/temperature`,
+`home/{room}/mode`, `tunnel/{channel}/frame`
+
 ### <a id="100_all_serializers_demors---complete-serializer-test-suite"></a>**[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 **What it demonstrates:**
 - Full publish/subscribe cycle testing for all 8 available serializers
@@ -531,5 +549,6 @@ here. Must be a full absolute GitHub URL (no link transform on docs.rs).
 [013_subscribe_options.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/013_subscribe_options.rs
 [014_shared_subscriptions.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/014_shared_subscriptions.rs
 [015_rpc_serve_shared.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/015_rpc_serve_shared.rs
+[016_custom_payload_formats.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/016_custom_payload_formats.rs
 [100_all_serializers_demo.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/100_all_serializers_demo.rs
 [102_multi_serializer_macro.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/102_multi_serializer_macro.rs

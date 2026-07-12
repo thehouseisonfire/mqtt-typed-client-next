@@ -239,6 +239,7 @@ See [examples/](https://github.com/holovskyi/mqtt-typed-client/tree/main/example
 - `013_subscribe_options.rs` - MQTT 5 subscribe options (no-local, retain handling)
 - `014_shared_subscriptions.rs` - MQTT 5 shared subscriptions (`$share`)
 - `015_rpc_serve_shared.rs` - Scaled typed RPC service (`serve_shared`)
+- `016_custom_payload_formats.rs` - Interop with bare text/compound/byte payloads (`TextSerializer`/`RawBytesSerializer`)
 - `100_all_serializers_demo.rs` - All serializers side by side
 - `102_multi_serializer_macro.rs` - Per-topic custom serializers
 
@@ -260,7 +261,13 @@ Multiple serialization formats are supported via feature flags:
 - `flexbuffers` - FlatBuffers FlexBuffers
 - `protobuf` - Protocol Buffers (requires generated types)
 
-Enable additional serializers:
+Two more serializers are **always available** (they pull no extra dependency), so
+they need no feature flag:
+
+- `TextSerializer` - bare `Display`/`FromStr` payloads (numbers, tokens, compounds)
+- `RawBytesSerializer` - opaque byte pass-through (`Vec<u8>` / `Bytes`)
+
+Enable additional (feature-gated) serializers:
 ```toml
 [dependencies]
 mqtt-typed-client = { version = "0.3.0", features = ["messagepack", "cbor"] }
@@ -268,16 +275,20 @@ mqtt-typed-client = { version = "0.3.0", features = ["messagepack", "cbor"] }
 
 Custom serializers can be implemented by implementing the `MessageSerializer` trait.
 
-> **Interop tip.** Talking to an existing (non-Rust) MQTT system whose payloads are
-> *bare* values — a number `21.5`, a token `ON`, a comma-separated compound like a
-> Homie color `255,0,0`, or opaque bytes? Reach for a **text/raw** serializer, not
-> JSON (which quotes strings: `"21.5"`) or bincode (which length-prefixes). A text
-> serializer is a blanket over any `Display + FromStr` type — the same machinery
-> topic parameters already use — so `String`, numbers, `bool`, and your own
-> comma-separated `Color`/`Coord` types all round-trip as bare text. Built-in
-> `TextSerializer` / `RawBytesSerializer` (plus a worked example) are planned in
-> [#8](https://github.com/holovskyi/mqtt-typed-client/issues/8); until they land it
-> is ~10 lines of `MessageSerializer`.
+**Choosing a serializer:**
+
+- **Interop with an existing (non-Rust) system** → `TextSerializer` /
+  `RawBytesSerializer`. Payloads are *bare* values (`21.5`, `ON`, Homie `255,0,0`,
+  raw bytes), not framed structs — JSON would quote strings (`"21.5"`) and bincode
+  would length-prefix, so neither round-trips.
+- **Performance / embedded / no_std** → `bincode`, `postcard`.
+- **Human-readable** → `json`, `ron`.
+
+> **Interop tip.** `TextSerializer` is a blanket over any `T: Display + FromStr` —
+> the *same* machinery topic parameters already use — so `String`, numbers, `bool`,
+> and your own comma-separated `Color`/`Coord` types all round-trip as bare text.
+> See [`016_custom_payload_formats.rs`](examples/016_custom_payload_formats.rs) for
+> a worked example (Homie color, bare `f64`, string token, raw-byte tunnel).
 
 ## Per-Topic Serializer Override
 
