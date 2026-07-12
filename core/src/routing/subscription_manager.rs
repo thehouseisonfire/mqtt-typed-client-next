@@ -1140,6 +1140,35 @@ mod tests {
 		msg.2.as_str()
 	}
 
+	// A malformed inbound topic (here: a null character) is dropped by
+	// `handle_send` rather than routed — and, now that `TopicPath::new` is
+	// fallible, must not panic the actor. Nothing reaches the subscriber.
+	#[tokio::test]
+	async fn malformed_inbound_topic_is_dropped() {
+		let mut actor = make_actor::<String>();
+		let (_id, mut rx, _dropped) =
+			add_sub(&mut actor, 4, Duration::from_secs(5), 10);
+
+		let meta = RawMeta {
+			qos: QoS::AtLeastOnce,
+			retain: false,
+			dup: false,
+			v5: None,
+		};
+		actor
+			.handle_send((
+				"bad\0topic".to_string(),
+				meta,
+				"payload".to_string(),
+			))
+			.await;
+
+		assert!(
+			rx.try_recv().is_err(),
+			"a malformed topic must not be routed to a subscriber"
+		);
+	}
+
 	// A slow consumer must never receive messages out of order, even though the
 	// blocked message is handed off to an async slow-send task.
 	#[tokio::test]

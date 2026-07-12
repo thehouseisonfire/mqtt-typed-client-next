@@ -713,4 +713,21 @@ mod wellformedness {
 		// A whitespace-only pattern is a valid literal topic (no trim rejection).
 		assert!(parse("   ").is_ok());
 	}
+
+	#[test]
+	fn try_match_str_surfaces_a_malformed_topic_as_invalid_topic() {
+		use crate::topic_match::{TopicMatchError, TopicPathError};
+
+		// The topic (not the pattern) is malformed: `try_match_str` builds the
+		// `TopicPath` and must surface its error via `TopicMatchError::InvalidTopic`.
+		let pattern = create_pattern("a/+");
+		assert!(matches!(
+			pattern.try_match_str(""),
+			Err(TopicMatchError::InvalidTopic(TopicPathError::Empty))
+		));
+		assert!(matches!(
+			pattern.try_match_str("a/\0"),
+			Err(TopicMatchError::InvalidTopic(TopicPathError::NullChar))
+		));
+	}
 }
