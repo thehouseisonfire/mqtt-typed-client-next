@@ -150,7 +150,7 @@ pub use client::{
 // High-level typed publishers and subscribers
 pub use client::{
 	DecodeFailure, IncomingMessage, MqttPublisher, MqttSubscriber,
-	RetainHandling, SubscribeOptions, SubscriptionBuilder,
+	RetainHandling, ShareGroup, SubscribeOptions, SubscriptionBuilder,
 };
 // Publish options and receipts
 pub use client::{
@@ -280,6 +280,7 @@ pub mod advanced {
 pub mod errors {
 
 	// Client and connection errors
+	pub use crate::client::ShareGroupError;
 	pub use crate::client::{
 		BackendError, CapabilityError, ClientOperationError, ConnectReasonCode,
 		ConnectionEstablishmentError, UrlParseError,

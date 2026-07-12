@@ -1,6 +1,7 @@
 use tokio::sync::mpsc::error::SendError;
 
 use crate::{
+	client::share_group::ShareGroupError,
 	connection_state::DisconnectReasonCode,
 	routing::SubscriptionError,
 	topic::{
@@ -330,6 +331,10 @@ pub enum MqttClientError {
 	/// Subscription management errors
 	#[error("Subscription error: {0}")]
 	Subscription(#[from] SubscriptionError),
+
+	/// Invalid MQTT 5 shared-subscription group name
+	#[error("Share-group error: {0}")]
+	ShareGroup(#[from] ShareGroupError),
 	/// Topic format errors
 	#[error("Topic format error: {0}")]
 	TopicFormat(#[from] TopicFormatError),

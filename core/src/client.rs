@@ -21,6 +21,8 @@ pub mod publisher;
 pub mod receipt;
 /// Typed request/response (RPC) over MQTT 5
 pub mod rpc;
+/// MQTT 5 shared-subscription group name (`$share/<group>/…`)
+pub mod share_group;
 /// Per-subscription MQTT 5 options (reserved knobs; `qos` lives on
 /// [`SubscriptionConfig`](crate::SubscriptionConfig))
 pub mod subscribe_options;
@@ -54,6 +56,7 @@ pub use rpc::{
 	PendingReply, RequestError, RpcEvent, RpcOptions, RpcOptionsBuilder,
 	RpcRequest,
 };
+pub use share_group::{ShareGroup, ShareGroupError};
 pub use subscribe_options::{RetainHandling, SubscribeOptions};
 pub use subscriber::{DecodeFailure, IncomingMessage, MqttSubscriber};
 pub use subscription_builder::SubscriptionBuilder;
