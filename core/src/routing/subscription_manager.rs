@@ -744,7 +744,12 @@ where T: Send + Sync + 'static
 				let path = match TopicPath::new(topic_arcstr.clone()) {
 					| Ok(path) => Arc::new(path),
 					| Err(err) => {
-						warn!(
+						// A malformed inbound topic means a non-conformant broker
+						// (a conformant one cannot send an empty/null topic). It is
+						// not client-actionable and a stream of them would flood the
+						// log — since the drop is not cached, this fires per message
+						// — so log at debug rather than warn.
+						debug!(
 							topic = %topic_arcstr,
 							error = ?err,
 							"Dropping message with malformed topic"

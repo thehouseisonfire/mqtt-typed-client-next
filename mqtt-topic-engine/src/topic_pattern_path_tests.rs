@@ -670,6 +670,20 @@ mod dollar_topic_exclusion {
 		assert!(matches("sport/#", "sport/$inner/x"));
 		assert!(matches("sport/+", "sport/$inner"));
 	}
+
+	#[test]
+	fn a_parameter_bound_to_a_dollar_value_is_a_literal_not_excluded() {
+		// Binding {svc}="$SYS" makes the first level a concrete literal; the trie
+		// stores it as an exact child, so `try_match` must agree and match — not
+		// exclude it as a leading wildcard.
+		let bound = create_pattern("{svc}/data")
+			.bind_parameter("svc", "$SYS")
+			.unwrap();
+		assert!(bound.try_match_str("$SYS/data").is_ok());
+
+		// Unbound, the same pattern's leading wildcard IS excluded.
+		assert!(!matches("{svc}/data", "$SYS/data"));
+	}
 }
 
 /// MQTT §4.7.3 well-formedness: non-empty, no null char; all other UTF-8 ok.

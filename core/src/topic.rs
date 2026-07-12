@@ -7,7 +7,7 @@
 // `TopicMatchError` is not re-exported from the engine root, only from its
 // `topic_match` submodule, so bring it into the flat `topic::` namespace
 // explicitly for backward compatibility with v0.1.0.
-pub use mqtt_topic_engine::topic_match::TopicMatchError;
+pub use mqtt_topic_engine::topic_match::{TopicMatchError, TopicPathError};
 pub use mqtt_topic_engine::{
 	// Main types
 	CacheStrategy,
@@ -46,7 +46,7 @@ pub use mqtt_topic_engine::{
 /// Re-exported from mqtt-topic-engine for backward compatibility.
 pub mod topic_match {
 	pub use mqtt_topic_engine::topic_match::{
-		TopicMatch, TopicMatchError, TopicPath,
+		TopicMatch, TopicMatchError, TopicPath, TopicPathError,
 	};
 }
 

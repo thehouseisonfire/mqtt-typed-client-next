@@ -526,20 +526,34 @@ impl TopicPatternPath {
 		self.try_match(Arc::new(TopicPath::new(topic)?))
 	}
 
+	/// Whether the pattern's first level is a wildcard that has NOT been bound
+	/// to a concrete value. A bound named wildcard resolves to a literal (and is
+	/// stored in the trie as one), so for the §4.7.2 `$`-exclusion it must not
+	/// count as a wildcard.
+	fn first_level_is_unbound_wildcard(&self) -> bool {
+		match self.segments.first() {
+			| Some(TopicPatternItem::Plus(Some(name))) => {
+				self.get_bound_value(Some(name.as_str())).is_none()
+			}
+			| Some(item) => item.is_wildcard(),
+			| None => false,
+		}
+	}
+
 	#[allow(clippy::missing_docs_in_private_items)]
 	fn try_match_internal(
 		&self,
 		topic: Arc<TopicPath>,
 	) -> Result<TopicMatch, TopicMatchError> {
-		// MQTT §4.7.2: a filter whose first level is a wildcard (`+`/`#`, incl.
-		// named `{id}`/`{id:#}`) must not match a topic whose first level begins
-		// with `$`. Deeper wildcards after a literal first level (e.g. `$SYS/#`)
-		// are unaffected — the guard is strictly level-0.
-		if self
-			.segments
-			.first()
-			.is_some_and(TopicPatternItem::is_wildcard)
-			&& topic.segments.first().is_some_and(|s| is_dollar_topic(s))
+		// MQTT §4.7.2: a filter whose first level is an UNBOUND wildcard (`+`/`#`,
+		// incl. unbound named `{id}`/`{id:#}`) must not match a topic whose first
+		// level begins with `$`. A parameter bound to a `$`-value is a concrete
+		// literal — the trie stores it as an exact child — so judging on
+		// `self.segments` alone would make the two matchers disagree. Deeper
+		// wildcards after a literal first level (`$SYS/#`) are unaffected: the
+		// guard is strictly level-0.
+		if topic.segments.first().is_some_and(|s| is_dollar_topic(s))
+			&& self.first_level_is_unbound_wildcard()
 		{
 			return Err(TopicMatchError::DollarTopicExclusion {
 				topic: topic.path.to_string(),

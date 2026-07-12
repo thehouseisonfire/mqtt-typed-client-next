@@ -33,7 +33,7 @@ pub use cache_strategy::CacheStrategy;
 pub use error::{MatcherResult, RouterResult};
 pub use error::{PatternResult, TopicError, TopicResult};
 pub use qos::QoS;
-pub use topic_match::{TopicMatch, TopicPath};
+pub use topic_match::{TopicMatch, TopicPath, TopicPathError};
 #[cfg(feature = "router")]
 pub use topic_matcher::TopicMatcherError;
 pub use topic_pattern_item::{TopicPatternError, TopicPatternItem};
