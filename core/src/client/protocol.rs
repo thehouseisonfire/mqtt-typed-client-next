@@ -5,15 +5,20 @@
 //! diamond dependency. The rest of the client talks to [`BackendClient`] /
 //! [`BackendEvent`] and never sees a `rumqttc` type directly.
 
+use std::time::Duration;
+
 use bytes::Bytes;
 use mqtt_topic_engine::QoS;
+use rumqttc::v5::mqttbytes::v5::{
+	Filter, PublishProperties, RetainForwardRule,
+};
 use tracing::warn;
 
 use super::error::{
 	CapabilityError, ConnectionEstablishmentError, MqttClientError,
 };
-use super::publish_options::PublishPropsWire;
-use super::subscribe_options::SubscribeOptions;
+use super::publish_options::{PublishPropsNeutral, PublishPropsWire};
+use super::subscribe_options::{RetainHandling, SubscribeOptions};
 use crate::connection_state::DisconnectReasonCode;
 use crate::message_meta::{Mqtt5Meta, RawMeta};
 use crate::routing::grant::SubReasonCode;
@@ -180,7 +185,7 @@ impl BackendClient {
 						qos.to_rumqttc_v5(),
 						retain,
 						payload,
-						props,
+						build_publish_properties(props),
 					)
 					.await
 					.map_err(MqttClientError::from_backend_v5_client_error),
@@ -221,7 +226,7 @@ impl BackendClient {
 					.map_err(MqttClientError::from_backend_client_error)
 			}
 			| BackendClient::V5(client) => {
-				let filter = options.build_v5_filter(topic, qos);
+				let filter = build_v5_filter(topic, qos, options);
 				client
 					.subscribe_many(std::iter::once(filter))
 					.await
@@ -416,16 +421,82 @@ impl BackendEvent {
 	}
 }
 
+/// Round a `Duration` up to whole seconds and saturate at `u32::MAX`, so a
+/// sub-second expiry never collapses to `0` ("no expiry" on most brokers).
+fn duration_to_secs(d: Duration) -> u32 {
+	let secs = d.as_secs().saturating_add((d.subsec_nanos() > 0) as u64);
+	secs.min(u32::MAX as u64) as u32
+}
+
+/// Map the neutral retain-handling option to the rumqttc wire rule.
+fn retain_forward_rule(handling: RetainHandling) -> RetainForwardRule {
+	match handling {
+		| RetainHandling::OnEverySubscribe => {
+			RetainForwardRule::OnEverySubscribe
+		}
+		| RetainHandling::OnNewSubscribe => RetainForwardRule::OnNewSubscribe,
+		| RetainHandling::Never => RetainForwardRule::Never,
+	}
+}
+
+/// Build the v5 [`Filter`] for `topic` at `qos`, mapping each per-filter option
+/// to its wire slot (`no_local` → `nolocal`, `retain_as_published` →
+/// `preserve_retain`, `retain_handling` → `retain_forward_rule`) and prefixing
+/// the path with `$share/<group>/` when a group is set (`wire_filter`). With
+/// all-default options this equals `Filter::new(topic, qos)`.
+fn build_v5_filter(
+	topic: &str,
+	qos: QoS,
+	options: &SubscribeOptions,
+) -> Filter {
+	// `no_local` on a shared subscription is an MQTT 5 protocol error
+	// [MQTT-3.8.3-4], rejected at the actor guard (DESIGN §5.2). This is a free
+	// backstop catching any future path that skirts the actor.
+	debug_assert!(
+		!(options.no_local && options.share_group.is_some()),
+		"no_local combined with a share group is a protocol error"
+	);
+	Filter {
+		path: options.wire_filter(topic).into_owned(),
+		qos: qos.to_rumqttc_v5(),
+		nolocal: options.no_local,
+		preserve_retain: options.retain_as_published,
+		retain_forward_rule: retain_forward_rule(options.retain_handling),
+	}
+}
+
+/// Encode the neutral MQTT 5 publish property block into the rumqttc wire form.
+/// A publish never carries subscription identifiers (broker→client only), so
+/// that field is filled empty here.
+fn build_publish_properties(props: PublishPropsNeutral) -> PublishProperties {
+	PublishProperties {
+		payload_format_indicator: props.payload_format.to_indicator(),
+		message_expiry_interval: props.message_expiry.map(duration_to_secs),
+		topic_alias: props.topic_alias,
+		response_topic: props.response_topic,
+		correlation_data: props.correlation_data.map(Bytes::from),
+		user_properties: props.user_properties,
+		subscription_identifiers: Vec::new(),
+		content_type: props.content_type,
+	}
+}
+
 #[cfg(test)]
 mod tests {
+	use std::time::Duration;
+
 	use bytes::Bytes;
 	use mqtt_topic_engine::QoS;
 	use rumqttc::{AsyncClient, MqttOptions};
 
-	use super::{BackendClient, BackendEvent};
+	use super::{
+		BackendClient, BackendEvent, Filter, RetainForwardRule,
+		build_publish_properties, build_v5_filter, retain_forward_rule,
+	};
 	use crate::client::error::{CapabilityError, MqttClientError};
 	use crate::client::publish_options::{PublishOptions, PublishPropsWire};
 	use crate::client::subscribe_options::{RetainHandling, SubscribeOptions};
+	use crate::message_meta::PayloadFormat;
 	use crate::routing::grant::SubReasonCode;
 
 	/// A v4 client paired with its event loop. The loop is never polled but MUST
@@ -575,5 +646,130 @@ mod tests {
 			properties: None,
 		}));
 		assert!(failures(BackendEvent::from_v5(all_ok)).is_empty());
+	}
+
+	#[test]
+	fn retain_handling_maps_one_to_one() {
+		assert_eq!(
+			retain_forward_rule(RetainHandling::OnEverySubscribe),
+			RetainForwardRule::OnEverySubscribe
+		);
+		assert_eq!(
+			retain_forward_rule(RetainHandling::OnNewSubscribe),
+			RetainForwardRule::OnNewSubscribe
+		);
+		assert_eq!(
+			retain_forward_rule(RetainHandling::Never),
+			RetainForwardRule::Never
+		);
+	}
+
+	#[test]
+	fn default_options_build_a_plain_filter() {
+		// 0.4 guarantee: with no knob set, the built filter equals the QoS-only
+		// filter the pre-options path produced.
+		let built = build_v5_filter(
+			"sensors/+/temp",
+			QoS::AtLeastOnce,
+			&SubscribeOptions::default(),
+		);
+		let plain =
+			Filter::new("sensors/+/temp", QoS::AtLeastOnce.to_rumqttc_v5());
+		assert_eq!(built, plain);
+	}
+
+	#[test]
+	fn non_default_options_map_to_correct_wire_slots() {
+		// Distinct values for no_local vs retain_as_published so a swapped
+		// mapping (nolocal <-> preserve_retain) fails the assertions.
+		let options = SubscribeOptions {
+			no_local: true,
+			retain_as_published: false,
+			retain_handling: RetainHandling::OnNewSubscribe,
+			share_group: None,
+		};
+		let filter =
+			build_v5_filter("sensors/+/temp", QoS::AtLeastOnce, &options);
+		assert!(filter.nolocal, "no_local -> Filter.nolocal");
+		assert!(
+			!filter.preserve_retain,
+			"retain_as_published -> Filter.preserve_retain"
+		);
+		assert_eq!(
+			filter.retain_forward_rule,
+			RetainForwardRule::OnNewSubscribe,
+			"retain_handling -> Filter.retain_forward_rule"
+		);
+	}
+
+	#[test]
+	fn group_reaches_v5_filter_path() {
+		// Group set: only the path carries the prefix; the other slots are the
+		// plain defaults.
+		let options = SubscribeOptions {
+			share_group: Some("workers".parse().unwrap()),
+			..Default::default()
+		};
+		let filter =
+			build_v5_filter("sensors/+/temp", QoS::AtLeastOnce, &options);
+		assert_eq!(filter.path, "$share/workers/sensors/+/temp");
+		assert!(!filter.nolocal);
+		assert!(!filter.preserve_retain);
+		assert_eq!(
+			filter.retain_forward_rule,
+			RetainForwardRule::OnEverySubscribe
+		);
+
+		// No group: identical to the plain QoS-only filter.
+		let plain = build_v5_filter(
+			"sensors/+/temp",
+			QoS::AtLeastOnce,
+			&SubscribeOptions::default(),
+		);
+		assert_eq!(
+			plain,
+			Filter::new("sensors/+/temp", QoS::AtLeastOnce.to_rumqttc_v5())
+		);
+	}
+
+	#[test]
+	fn publish_properties_map_every_active_field() {
+		let props = PublishOptions::builder()
+			.message_expiry(Duration::from_secs(60))
+			.user_property("k", "v")
+			.content_type("application/json")
+			.payload_format(PayloadFormat::Utf8)
+			.response_topic("resp/topic")
+			.correlation_data(b"corr".to_vec())
+			.build()
+			.into_wire(QoS::AtMostOnce, false)
+			.v5
+			.expect("v5 properties present");
+		let wire = build_publish_properties(props);
+		assert_eq!(wire.payload_format_indicator, Some(1));
+		assert_eq!(wire.message_expiry_interval, Some(60));
+		assert_eq!(wire.response_topic.as_deref(), Some("resp/topic"));
+		assert_eq!(wire.correlation_data.as_deref(), Some(&b"corr"[..]));
+		assert_eq!(wire.content_type.as_deref(), Some("application/json"));
+		assert_eq!(
+			wire.user_properties,
+			vec![("k".to_string(), "v".to_string())]
+		);
+		// A publish never carries subscription identifiers.
+		assert!(wire.subscription_identifiers.is_empty());
+	}
+
+	#[test]
+	fn message_expiry_rounds_up_sub_second() {
+		let props = PublishOptions::builder()
+			.message_expiry(Duration::from_millis(1))
+			.build()
+			.into_wire(QoS::AtMostOnce, false)
+			.v5
+			.expect("v5 properties present");
+		assert_eq!(
+			build_publish_properties(props).message_expiry_interval,
+			Some(1)
+		);
 	}
 }

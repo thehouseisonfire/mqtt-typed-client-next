@@ -82,6 +82,15 @@ impl PayloadFormat {
 			| _ => PayloadFormat::Unspecified,
 		}
 	}
+
+	/// The Payload Format Indicator wire value: `Some(1)` for UTF-8, `None` when
+	/// unspecified (the send-side inverse of [`from_indicator`](Self::from_indicator)).
+	pub(crate) fn to_indicator(self) -> Option<u8> {
+		match self {
+			| PayloadFormat::Utf8 => Some(1),
+			| PayloadFormat::Unspecified => None,
+		}
+	}
 }
 
 /// MQTT 5 message properties, attached to an incoming message via
@@ -196,5 +205,11 @@ mod tests {
 			PayloadFormat::from_indicator(Some(9)),
 			PayloadFormat::Unspecified
 		);
+	}
+
+	#[test]
+	fn payload_format_to_indicator_is_send_side_inverse() {
+		assert_eq!(PayloadFormat::Utf8.to_indicator(), Some(1));
+		assert_eq!(PayloadFormat::Unspecified.to_indicator(), None);
 	}
 }

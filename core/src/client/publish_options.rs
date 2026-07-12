@@ -11,9 +11,7 @@
 
 use std::time::Duration;
 
-use bytes::Bytes;
 use mqtt_topic_engine::QoS;
-use rumqttc::v5::mqttbytes::v5::PublishProperties;
 
 use crate::message_meta::PayloadFormat;
 
@@ -66,39 +64,26 @@ impl PublishOptions {
 		let qos = self.qos.unwrap_or(default_qos);
 		let retain = self.retain.unwrap_or(default_retain);
 
-		let props = PublishProperties {
-			payload_format_indicator: match self.payload_format {
-				| PayloadFormat::Utf8 => Some(1),
-				| PayloadFormat::Unspecified => None,
-			},
-			message_expiry_interval: self.message_expiry.map(duration_to_secs),
+		let props = PublishPropsNeutral {
+			payload_format: self.payload_format,
+			message_expiry: self.message_expiry,
 			topic_alias: self.topic_alias,
 			response_topic: self.response_topic,
-			correlation_data: self.correlation_data.map(Bytes::from),
+			correlation_data: self.correlation_data,
 			user_properties: self.user_properties,
-			// A publish never carries subscription identifiers — those are
-			// broker→client only.
-			subscription_identifiers: Vec::new(),
 			content_type: self.content_type,
 		};
 
-		// Derive "carries a v5 property" from the built block rather than a
-		// parallel field list: an all-default block means nothing v5-specific was
-		// set, so the publish stays v4-legal (`qos`/`retain` are PUBLISH-header
-		// fields, not v5 properties — M6b). This is the single source of truth for
-		// the v4 capability check, so a newly mapped property can never silently
-		// bypass it.
-		let v5 = (props != PublishProperties::default()).then_some(props);
+		// Derive "carries a v5 property" from the resolved neutral block rather
+		// than a parallel field list: an all-default block means nothing
+		// v5-specific was set, so the publish stays v4-legal (`qos`/`retain` are
+		// PUBLISH-header fields, not v5 properties — M6b). This is the single
+		// source of truth for the v4 capability check, so a newly mapped property
+		// can never silently bypass it.
+		let v5 = (props != PublishPropsNeutral::default()).then_some(props);
 
 		PublishPropsWire { qos, retain, v5 }
 	}
-}
-
-/// Round a `Duration` up to whole seconds and saturate at `u32::MAX`, so a
-/// sub-second expiry never collapses to `0` ("no expiry" on most brokers).
-fn duration_to_secs(d: Duration) -> u32 {
-	let secs = d.as_secs().saturating_add((d.subsec_nanos() > 0) as u64);
-	secs.min(u32::MAX as u64) as u32
 }
 
 /// Builder for [`PublishOptions`]. Only the fields with a setter here are ACTIVE
@@ -176,7 +161,24 @@ impl PublishOptionsBuilder {
 pub(crate) struct PublishPropsWire {
 	pub(crate) qos: QoS,
 	pub(crate) retain: bool,
-	pub(crate) v5: Option<PublishProperties>,
+	pub(crate) v5: Option<PublishPropsNeutral>,
+}
+
+/// The resolved, backend-neutral MQTT 5 PUBLISH property block. Holds semantic
+/// values (`Duration`, `PayloadFormat`); each backend encodes them to its own
+/// wire representation. Its `Default` is exactly "no v5 property set", so
+/// `into_wire` derives the v4 capability predicate from `!= default()`. A publish
+/// never carries subscription identifiers (broker→client only), so that field is
+/// absent here and the backend fills it as empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PublishPropsNeutral {
+	pub(crate) payload_format: PayloadFormat,
+	pub(crate) message_expiry: Option<Duration>,
+	pub(crate) topic_alias: Option<u16>,
+	pub(crate) response_topic: Option<String>,
+	pub(crate) correlation_data: Option<Vec<u8>>,
+	pub(crate) user_properties: Vec<(String, String)>,
+	pub(crate) content_type: Option<String>,
 }
 
 impl PublishPropsWire {
@@ -228,8 +230,8 @@ mod tests {
 			.build();
 		let wire = opts.into_wire(QoS::AtMostOnce, false);
 		let props = wire.v5.expect("v5 properties present");
-		assert_eq!(props.payload_format_indicator, Some(1));
-		assert_eq!(props.message_expiry_interval, Some(60));
+		assert_eq!(props.payload_format, PayloadFormat::Utf8);
+		assert_eq!(props.message_expiry, Some(Duration::from_secs(60)));
 		assert_eq!(props.response_topic.as_deref(), Some("resp/topic"));
 		assert_eq!(props.correlation_data.as_deref(), Some(&b"corr"[..]));
 		assert_eq!(props.content_type.as_deref(), Some("application/json"));
@@ -237,7 +239,6 @@ mod tests {
 			props.user_properties,
 			vec![("k".to_string(), "v".to_string())]
 		);
-		assert!(props.subscription_identifiers.is_empty());
 	}
 
 	#[test]
@@ -264,14 +265,5 @@ mod tests {
 				.payload_format(PayloadFormat::Utf8)
 				.build()
 		));
-	}
-
-	#[test]
-	fn message_expiry_rounds_up_sub_second() {
-		let wire = PublishOptions::builder()
-			.message_expiry(Duration::from_millis(1))
-			.build()
-			.into_wire(QoS::AtMostOnce, false);
-		assert_eq!(wire.v5.unwrap().message_expiry_interval, Some(1));
 	}
 }

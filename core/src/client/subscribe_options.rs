@@ -7,7 +7,7 @@
 //! separately on [`SubscriptionConfig`](crate::SubscriptionConfig) — it is the
 //! only subscribe knob the routing engine persists across a reconnect on its
 //! own; these options are persisted by the core-side per-pattern store instead.
-//! `build_v5_filter` maps every field to the wire.
+//! The backend builds the v5 wire filter from these fields.
 //!
 //! These options are **MQTT 5 only**: setting any of them and subscribing on a
 //! v4 connection fails fast with `CapabilityError::RequiresV5`, never a silent
@@ -31,9 +31,6 @@
 //! [`wire_filter`]: SubscribeOptions::wire_filter
 
 use std::borrow::Cow;
-
-use mqtt_topic_engine::QoS;
-use rumqttc::v5::mqttbytes::v5::{Filter, RetainForwardRule};
 
 use crate::client::share_group::ShareGroup;
 
@@ -95,33 +92,10 @@ impl SubscribeOptions {
 			| None => Cow::Borrowed(bare),
 		}
 	}
-
-	/// Build the v5 [`Filter`] for `topic` at `qos`, mapping each per-filter
-	/// option to its wire slot (`no_local` → `nolocal`, `retain_as_published` →
-	/// `preserve_retain`, `retain_handling` → `retain_forward_rule`) and
-	/// prefixing the path with `$share/<group>/` when a group is set
-	/// (`wire_filter`). With all-default options this equals
-	/// `Filter::new(topic, qos)`.
-	pub(crate) fn build_v5_filter(&self, topic: &str, qos: QoS) -> Filter {
-		// `no_local` on a shared subscription is an MQTT 5 protocol error
-		// [MQTT-3.8.3-4], rejected at the actor guard (DESIGN §5.2). This is a
-		// free backstop catching any future path that skirts the actor.
-		debug_assert!(
-			!(self.no_local && self.share_group.is_some()),
-			"no_local combined with a share group is a protocol error"
-		);
-		Filter {
-			path: self.wire_filter(topic).into_owned(),
-			qos: qos.to_rumqttc_v5(),
-			nolocal: self.no_local,
-			preserve_retain: self.retain_as_published,
-			retain_forward_rule: self.retain_handling.to_rumqttc(),
-		}
-	}
 }
 
 /// When the broker forwards retained messages for a new subscription (MQTT 5).
-/// Maps 1:1 to `rumqttc::v5::RetainForwardRule`.
+/// The backend maps this to its own retain-forwarding wire rule.
 ///
 /// `#[non_exhaustive]`: the MQTT 5 spec fixes these three today, but the enum is
 /// kept open so a future protocol revision is additive.
@@ -137,78 +111,13 @@ pub enum RetainHandling {
 	Never,
 }
 
-impl RetainHandling {
-	/// Map to the backend's retain-forward rule at the rumqttc boundary.
-	pub(crate) fn to_rumqttc(self) -> RetainForwardRule {
-		match self {
-			| RetainHandling::OnEverySubscribe => {
-				RetainForwardRule::OnEverySubscribe
-			}
-			| RetainHandling::OnNewSubscribe => {
-				RetainForwardRule::OnNewSubscribe
-			}
-			| RetainHandling::Never => RetainForwardRule::Never,
-		}
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 
 	#[test]
-	fn retain_handling_maps_one_to_one() {
-		assert_eq!(
-			RetainHandling::OnEverySubscribe.to_rumqttc(),
-			RetainForwardRule::OnEverySubscribe
-		);
-		assert_eq!(
-			RetainHandling::OnNewSubscribe.to_rumqttc(),
-			RetainForwardRule::OnNewSubscribe
-		);
-		assert_eq!(
-			RetainHandling::Never.to_rumqttc(),
-			RetainForwardRule::Never
-		);
-	}
-
-	#[test]
-	fn default_options_build_a_plain_filter() {
-		// 0.4 guarantee: with no knob set, the built filter equals the QoS-only
-		// filter the pre-options path produced.
-		let opts = SubscribeOptions::default();
-		let built = opts.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
-		let plain =
-			Filter::new("sensors/+/temp", QoS::AtLeastOnce.to_rumqttc_v5());
-		assert_eq!(built, plain);
-	}
-
-	#[test]
 	fn retain_handling_defaults_to_on_every_subscribe() {
 		assert_eq!(RetainHandling::default(), RetainHandling::OnEverySubscribe);
-	}
-
-	#[test]
-	fn non_default_options_map_to_correct_wire_slots() {
-		// Distinct values for no_local vs retain_as_published so a swapped
-		// mapping (nolocal <-> preserve_retain) fails the assertions.
-		let opts = SubscribeOptions {
-			no_local: true,
-			retain_as_published: false,
-			retain_handling: RetainHandling::OnNewSubscribe,
-			share_group: None,
-		};
-		let filter = opts.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
-		assert!(filter.nolocal, "no_local -> Filter.nolocal");
-		assert!(
-			!filter.preserve_retain,
-			"retain_as_published -> Filter.preserve_retain"
-		);
-		assert_eq!(
-			filter.retain_forward_rule,
-			RetainForwardRule::OnNewSubscribe,
-			"retain_handling -> Filter.retain_forward_rule"
-		);
 	}
 
 	#[test]
@@ -268,32 +177,6 @@ mod tests {
 		assert_eq!(
 			opts.wire_filter("sensors/+/temp"),
 			"$share/workers/sensors/+/temp"
-		);
-	}
-
-	#[test]
-	fn group_reaches_v5_filter_path() {
-		// Group set: only the path carries the prefix; the other slots are the
-		// plain defaults.
-		let opts = SubscribeOptions {
-			share_group: Some("workers".parse().unwrap()),
-			..Default::default()
-		};
-		let filter = opts.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
-		assert_eq!(filter.path, "$share/workers/sensors/+/temp");
-		assert!(!filter.nolocal);
-		assert!(!filter.preserve_retain);
-		assert_eq!(
-			filter.retain_forward_rule,
-			RetainForwardRule::OnEverySubscribe
-		);
-
-		// No group: identical to the plain QoS-only filter.
-		let plain = SubscribeOptions::default()
-			.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
-		assert_eq!(
-			plain,
-			Filter::new("sensors/+/temp", QoS::AtLeastOnce.to_rumqttc_v5())
 		);
 	}
 }
