@@ -13,16 +13,22 @@
 //!    skipping it would make every such call time out forever. The responder
 //!    decodes empty payloads normally.
 
+use std::future::Future;
 use std::marker::PhantomData;
 use std::ops::Deref;
+use std::sync::Arc;
 
 use bytes::Bytes;
-use tracing::warn;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tracing::{debug, warn};
 
 use crate::client::async_client::MqttClient;
 use crate::client::error::{CapabilityError, MqttClientError};
 use crate::client::publish_options::PublishOptions;
 use crate::client::receipt::PublishReceipt;
+use crate::client::rpc::options::ServeOptions;
+use crate::client::share_group::ShareGroup;
 use crate::message_serializer::MessageSerializer;
 use crate::routing::subscriber::{ReceiveEvent, Subscriber};
 use crate::routing::subscription_manager::SubscriptionConfig;
@@ -67,6 +73,40 @@ where F: Clone
 		client: MqttClient<F>,
 		topic: impl TryInto<TopicPatternPath, Error: Into<MqttClientError>>,
 	) -> Result<Self, MqttClientError> {
+		Self::new_with_config(client, topic, SubscriptionConfig::default())
+			.await
+	}
+
+	/// Subscribe to the request topic as a member of a shared-subscription group
+	/// (`$share/<group>/…`): the broker load-balances requests across every
+	/// responder that joined the group, so N processes each `serve_shared(group)`
+	/// form one horizontally-scaled RPC service.
+	///
+	/// The low-level constructor behind the generated
+	/// `Foo::responder_shared(client, group)` / `client.foo().responder_shared`.
+	/// **One responder per client + request topic:** the actor-layer guards
+	/// reject a divergent second flavor of the same filter on one connection
+	/// ([`ShareGroupConflict`](crate::errors::SubscriptionError)), but two
+	/// same-group responders on ONE connection are *not* rejected and would
+	/// double every request — scale across separate connections/processes.
+	pub async fn new_shared(
+		client: MqttClient<F>,
+		topic: impl TryInto<TopicPatternPath, Error: Into<MqttClientError>>,
+		group: impl TryInto<ShareGroup, Error: Into<MqttClientError>>,
+	) -> Result<Self, MqttClientError> {
+		let mut config = SubscriptionConfig::default();
+		config.subscribe_options.share_group =
+			Some(group.try_into().map_err(Into::into)?);
+		Self::new_with_config(client, topic, config).await
+	}
+
+	/// Shared body of [`new`](Self::new) / [`new_shared`](Self::new_shared): v5
+	/// fail-fast, subscribe with the given config, build the responder.
+	async fn new_with_config(
+		client: MqttClient<F>,
+		topic: impl TryInto<TopicPatternPath, Error: Into<MqttClientError>>,
+		config: SubscriptionConfig,
+	) -> Result<Self, MqttClientError> {
 		if !client.is_v5() {
 			return Err(CapabilityError::RequiresV5 {
 				feature: "typed RPC (request/response)",
@@ -76,7 +116,7 @@ where F: Clone
 		let topic_pattern = topic.try_into().map_err(Into::into)?;
 		let subscriber = client
 			.subscription_handler()
-			.create_subscription(topic_pattern, SubscriptionConfig::default())
+			.create_subscription(topic_pattern, config)
 			.await?;
 		let serializer = client.serializer().clone();
 		Ok(Self {
@@ -168,6 +208,136 @@ where
 	/// Cumulative dropped-message count for this responder's subscription.
 	pub fn dropped_messages(&self) -> u64 {
 		self.subscriber.dropped_messages()
+	}
+}
+
+impl<MessageT, PayloadT, ReplyT, F>
+	MqttRpcResponder<MessageT, PayloadT, ReplyT, F>
+where
+	// Fully-qualify: with two `MessageSerializer` bounds on `F` below, the
+	// shorthand `F::DeserializeError` is E0221-ambiguous. This associated type
+	// is exactly the one `receive()` expects.
+	MessageT: FromMqttMessage<
+			PayloadT,
+			<F as MessageSerializer<PayloadT>>::DeserializeError,
+		> + Send
+		+ 'static,
+	PayloadT: Send + Sync + 'static,
+	ReplyT: Send + Sync + 'static,
+	F: Default
+		+ Clone
+		+ Send
+		+ Sync
+		+ 'static
+		+ MessageSerializer<PayloadT>
+		+ MessageSerializer<ReplyT>,
+{
+	/// Drive the responder as a push-model service: loop over incoming requests,
+	/// run `handler` on each, and publish its reply automatically. Consumes the
+	/// responder (a responder is either pull-driven via [`receive`](Self::receive)
+	/// or serve-driven, never both) and runs until the subscription closes,
+	/// returning `Ok(())`.
+	///
+	/// The handler is a pure async function `MessageT -> ReplyT`: it receives the
+	/// decoded topic struct (params + payload) and returns the reply. Domain
+	/// errors are modeled by declaring `response = Result<T, E>` — the handler
+	/// returns that `Result` as its value; there is no second error channel.
+	///
+	/// Requests are handled with bounded concurrency (default 32); see
+	/// [`serve_with`](Self::serve_with) to tune it. Each handler runs on its own
+	/// task, so a panicking handler is contained (logged, its caller times out)
+	/// and never kills the service. Dropping the returned future aborts
+	/// in-flight handlers.
+	pub async fn serve<H, Fut>(self, handler: H) -> Result<(), MqttClientError>
+	where
+		H: Fn(MessageT) -> Fut + Send + Sync + 'static,
+		Fut: Future<Output = ReplyT> + Send + 'static,
+	{
+		self.serve_with(handler, ServeOptions::default()).await
+	}
+
+	/// [`serve`](Self::serve) with explicit [`ServeOptions`] (concurrency limit,
+	/// reply publish options).
+	pub async fn serve_with<H, Fut>(
+		self,
+		handler: H,
+		options: ServeOptions,
+	) -> Result<(), MqttClientError>
+	where
+		H: Fn(MessageT) -> Fut + Send + Sync + 'static,
+		Fut: Future<Output = ReplyT> + Send + 'static,
+	{
+		let semaphore =
+			Arc::new(Semaphore::new(options.concurrency_limit.get()));
+		let handler = Arc::new(handler);
+		let reply_options = options.reply_options;
+		let mut responder = self;
+		let mut tasks: JoinSet<()> = JoinSet::new();
+
+		loop {
+			tokio::select! {
+				// Reap finished/panicked tasks every iteration: JoinSet does not
+				// self-reap, so awaiting only at close would leak an entry per
+				// request and defer panic logging.
+				Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+					if let Err(join_error) = joined {
+						warn!(
+							?join_error,
+							"RPC serve handler panicked; request dropped, caller \
+							 times out"
+						);
+					}
+				}
+				// Acquire a permit BEFORE receiving: at the limit this pends, so
+				// the loop stops pulling and only reaps until a task frees a slot.
+				permit = semaphore.clone().acquire_owned() => {
+					let permit = permit.expect("serve semaphore never closed");
+					match responder.receive().await {
+						| None => break,
+						| Some(ReceiveEvent::Message(request)) => {
+							let (message, reply_address) = request.into_parts();
+							let handler = handler.clone();
+							let reply_options = reply_options.clone();
+							tasks.spawn(async move {
+								// Permit released on task end / panic (leak-safe).
+								let _permit = permit;
+								let reply = handler(message).await;
+								if let Err(error) = reply_address
+									.respond_with(&reply, reply_options)
+									.await
+								{
+									warn!(
+										?error,
+										"RPC serve reply publish failed; caller \
+										 times out"
+									);
+								}
+							});
+						}
+						| Some(ReceiveEvent::DecodeFailed(error)) => warn!(
+							?error,
+							"RPC serve request decode failed; dropping, caller \
+							 times out"
+						),
+						| Some(ReceiveEvent::Lagged { missed }) => warn!(
+							missed,
+							"RPC serve lagged; those requests' callers time out"
+						),
+						| Some(ReceiveEvent::SubscriptionGranted(grant)) => {
+							debug!(?grant, "RPC serve subscription granted")
+						}
+						| Some(ReceiveEvent::SubscriptionLost(loss)) => warn!(
+							?loss,
+							"RPC serve subscription lost; in-flight and future \
+							 requests time out"
+						),
+					}
+				}
+			}
+		}
+		// Clean close (`None`) and cancel (future dropped) both drop `tasks` →
+		// JoinSet aborts any in-flight handlers.
+		Ok(())
 	}
 }
 
