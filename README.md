@@ -232,8 +232,14 @@ See [examples/](https://github.com/holovskyi/mqtt-typed-client/tree/main/example
 - `006_retain_and_clear.rs` - Retained messages
 - `007_custom_patterns.rs` - Custom topic patterns
 - `008_modular_example.rs` - Modular application structure
+- `009_message_metadata.rs` - Per-message metadata (QoS, retain, dup)
+- `010_connection_state.rs` - Observing the connection lifecycle
 - `011_rpc_request_response.rs` - Typed request/response (RPC) over MQTT 5
+- `012_mqtt5_properties.rs` - MQTT 5 publish properties and reading v5 metadata
+- `013_subscribe_options.rs` - MQTT 5 subscribe options (no-local, retain handling)
+- `014_shared_subscriptions.rs` - MQTT 5 shared subscriptions (`$share`)
 - `015_rpc_serve_shared.rs` - Scaled typed RPC service (`serve_shared`)
+- `100_all_serializers_demo.rs` - All serializers side by side
 - `102_multi_serializer_macro.rs` - Per-topic custom serializers
 
 Run examples:
