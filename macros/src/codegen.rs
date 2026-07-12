@@ -618,9 +618,9 @@ impl CodeGenerator {
 			/// RPC: run this endpoint as a service — loop over requests, call
 			/// `handler` on each, and publish its reply automatically. Runs until
 			/// the connection closes. See `serve_with` to tune concurrency.
-			pub async fn serve<F, H, Fut>(
+			pub async fn serve<F, __H, __Fut>(
 				client: &::mqtt_typed_client_core::MqttClient<F>,
-				handler: H,
+				handler: __H,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
 			{
@@ -630,10 +630,10 @@ impl CodeGenerator {
 			/// RPC: like `serve`, joining a shared-subscription group so the broker
 			/// load-balances requests across every member. Run N processes to scale
 			/// a typed RPC service horizontally.
-			pub async fn serve_shared<F, H, Fut>(
+			pub async fn serve_shared<F, __H, __Fut>(
 				client: &::mqtt_typed_client_core::MqttClient<F>,
 				#share_group_param,
-				handler: H,
+				handler: __H,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
 			{
@@ -642,9 +642,9 @@ impl CodeGenerator {
 
 			/// RPC: `serve` with explicit `ServeOptions` (concurrency limit, reply
 			/// publish options).
-			pub async fn serve_with<F, H, Fut>(
+			pub async fn serve_with<F, __H, __Fut>(
 				client: &::mqtt_typed_client_core::MqttClient<F>,
-				handler: H,
+				handler: __H,
 				options: ::mqtt_typed_client_core::ServeOptions,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
@@ -653,10 +653,10 @@ impl CodeGenerator {
 			}
 
 			/// RPC: `serve_shared` with explicit `ServeOptions`.
-			pub async fn serve_shared_with<F, H, Fut>(
+			pub async fn serve_shared_with<F, __H, __Fut>(
 				client: &::mqtt_typed_client_core::MqttClient<F>,
 				#share_group_param,
-				handler: H,
+				handler: __H,
 				options: ::mqtt_typed_client_core::ServeOptions,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
@@ -931,9 +931,9 @@ pub(crate) fn serve_extra_bounds(
 			> + ::std::marker::Send + 'static,
 		#response_ty: ::std::marker::Send + ::std::marker::Sync + 'static,
 		#payload_type: ::std::marker::Send + ::std::marker::Sync + 'static,
-		H: ::std::ops::Fn(#message_ty) -> Fut
+		__H: ::std::ops::Fn(#message_ty) -> __Fut
 			+ ::std::marker::Send + ::std::marker::Sync + 'static,
-		Fut: ::std::future::Future<Output = #response_ty>
+		__Fut: ::std::future::Future<Output = #response_ty>
 			+ ::std::marker::Send + 'static,
 	}
 }

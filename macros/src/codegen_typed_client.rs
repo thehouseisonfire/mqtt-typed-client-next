@@ -205,9 +205,9 @@ impl<'a> TypedClientGenerator<'a> {
 			/// port, one device), use `serve_with` with `concurrency_limit(1)`. A
 			/// `!Send`/borrowing capture won't compile — clone owned state (e.g.
 			/// an `Arc`) into the handler.
-			pub async fn serve<H, Fut>(
+			pub async fn serve<__H, __Fut>(
 				self,
-				handler: H,
+				handler: __H,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
 			{
@@ -223,10 +223,10 @@ impl<'a> TypedClientGenerator<'a> {
 			/// timing out and retrying — and cross-member ordering is not provided.
 			/// One responder per client + topic; scale across separate
 			/// connections/processes, never two serves on one connection.
-			pub async fn serve_shared<H, Fut>(
+			pub async fn serve_shared<__H, __Fut>(
 				self,
 				#share_group_param,
-				handler: H,
+				handler: __H,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
 			{
@@ -235,9 +235,9 @@ impl<'a> TypedClientGenerator<'a> {
 
 			/// `serve` with explicit `ServeOptions` (concurrency limit, reply
 			/// publish options).
-			pub async fn serve_with<H, Fut>(
+			pub async fn serve_with<__H, __Fut>(
 				self,
-				handler: H,
+				handler: __H,
 				options: ::mqtt_typed_client_core::ServeOptions,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
@@ -246,10 +246,10 @@ impl<'a> TypedClientGenerator<'a> {
 			}
 
 			/// `serve_shared` with explicit `ServeOptions`.
-			pub async fn serve_shared_with<H, Fut>(
+			pub async fn serve_shared_with<__H, __Fut>(
 				self,
 				#share_group_param,
-				handler: H,
+				handler: __H,
 				options: ::mqtt_typed_client_core::ServeOptions,
 			) -> ::std::result::Result<(), ::mqtt_typed_client_core::MqttClientError>
 			#serve_where
