@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-07-12
 
-Next release is **0.2.0** — the changes below are breaking (behavior and API).
+Breaking release (behavior and API): MQTT §4.7.2/§4.7.3 conformance.
 
 ### Fixed
 - **`$`-topic matching (MQTT §4.7.2).** A topic filter whose first level is a
