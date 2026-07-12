@@ -129,6 +129,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `mqtt-typed-client`, `-core`, and `-macros` crates now compile on Rust
+  edition 2024 (MSRV stays 1.85.1). No source changes were required. Editions are
+  per-crate, so this is invisible to downstream code; `mqtt-topic-engine` stays on
+  edition 2021.
 - Subscriptions the broker rejects in a SUBACK are no longer silently ignored:
   the client now logs a `warn!` listing the failed reason codes, on both the
   initial subscribe and the automatic resubscribe after a session-less
