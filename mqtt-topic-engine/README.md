@@ -195,7 +195,7 @@ let (needs_subscribe, sub_id2) = router.add_subscription(
 );
 
 // Route incoming message
-let topic = TopicPath::new("sensors/kitchen/temperature");
+let topic = TopicPath::new("sensors/kitchen/temperature")?;
 let subscribers = router.get_subscribers(&topic);
 
 for (sub_id, (pattern, _qos), handler) in subscribers {
@@ -384,7 +384,7 @@ let pattern2 = TopicPatternPath::new_from_string("home/{room}/temperature", Cach
 
 // Matching one topic against several patterns: build the Arc<TopicPath> once
 // and share it via cheap Arc::clone (no re-parsing per pattern).
-let topic = Arc::new(TopicPath::new("home/kitchen/temperature"));
+let topic = Arc::new(TopicPath::new("home/kitchen/temperature")?);
 
 // Both match the same topics
 let match1 = pattern1.try_match(topic.clone())?;
@@ -422,7 +422,7 @@ for (pattern_str, handler_name) in patterns {
 }
 
 // Check which handlers receive the message
-let topic = TopicPath::new("home/kitchen/temperature");
+let topic = TopicPath::new("home/kitchen/temperature")?;
 let subscribers = router.get_subscribers(&topic);
 
 println!("Message 'home/kitchen/temperature' matches {} subscribers:", subscribers.len());
@@ -510,7 +510,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         match eventloop.poll().await {
             Ok(Event::Incoming(Packet::Publish(publish))) => {
-                let topic = TopicPath::new(publish.topic.as_str());
+                let topic = TopicPath::new(publish.topic.as_str())?;
                 let subscribers = router.get_subscribers(&topic);
                 
                 for (_sub_id, (pattern, _qos), handler) in subscribers {
@@ -610,21 +610,22 @@ Under the hood, `mqtt-topic-engine` uses `ArcStr` for efficient string handling 
 You can pass regular `&str` or `String` values, and they will be converted automatically:
 
 ```rust,no_run
-# fn main() {
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 use mqtt_topic_engine::TopicPath;
 use arcstr::ArcStr;
 
 // All of these work - the API accepts impl Into<ArcStr>:
-let topic1 = TopicPath::new("sensors/temp");                    // &str
-let topic2 = TopicPath::new(String::from("sensors/temp"));      // String  
-let topic3 = TopicPath::new(ArcStr::from("sensors/temp"));      // ArcStr directly
+let topic1 = TopicPath::new("sensors/temp")?;                    // &str
+let topic2 = TopicPath::new(String::from("sensors/temp"))?;      // String
+let topic3 = TopicPath::new(ArcStr::from("sensors/temp"))?;      // ArcStr directly
 
 // For performance-critical code, reuse ArcStr to avoid allocations:
 let topic_string = ArcStr::from("sensors/temperature");
-let topic_a = TopicPath::new(topic_string.clone());  // Cheap clone (reference counted)
-let topic_b = TopicPath::new(topic_string.clone());  // Another cheap clone
-let topic_c = TopicPath::new(topic_string);          // Move (also cheap)
+let topic_a = TopicPath::new(topic_string.clone())?;  // Cheap clone (reference counted)
+let topic_b = TopicPath::new(topic_string.clone())?;  // Another cheap clone
+let topic_c = TopicPath::new(topic_string)?;          // Move (also cheap)
 # let _ = (topic1, topic2, topic3, topic_a, topic_b, topic_c);
+# Ok(())
 # }
 ```
 

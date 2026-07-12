@@ -50,7 +50,7 @@ fn test_subscriptions(
 			.collect();
 
 		// Get actual matches
-		let topic = TopicPath::new(ArcStr::from(*path));
+		let topic = TopicPath::new(ArcStr::from(*path)).unwrap();
 		let matches = root.find_by_path(&topic);
 
 		// Collect all unique subscription IDs from matches
@@ -226,7 +226,7 @@ fn test_multiple_subscribers_to_same_pattern() {
 	subscribers.insert(sub_id2.clone());
 
 	// Test that both subscriptions match
-	let topic = TopicPath::new(ArcStr::from("sensors/temperature"));
+	let topic = TopicPath::new(ArcStr::from("sensors/temperature")).unwrap();
 	let matches = root.find_by_path(&topic);
 	assert_eq!(matches.len(), 1); // One matching node
 
@@ -264,7 +264,8 @@ fn test_same_subscriber_multiple_patterns() {
 	// Test each path individually
 	{
 		let topic =
-			TopicPath::new(ArcStr::from("devices/living-room/temperature"));
+			TopicPath::new(ArcStr::from("devices/living-room/temperature"))
+				.unwrap();
 		let temp_matches = root.find_by_path(&topic);
 		let matched_subs = collect_sub_ids(&temp_matches);
 
@@ -274,7 +275,8 @@ fn test_same_subscriber_multiple_patterns() {
 
 	{
 		let topic =
-			TopicPath::new(ArcStr::from("devices/living-room/humidity"));
+			TopicPath::new(ArcStr::from("devices/living-room/humidity"))
+				.unwrap();
 		let humidity_matches = root.find_by_path(&topic);
 		let matched_subs = collect_sub_ids(&humidity_matches);
 
@@ -284,7 +286,8 @@ fn test_same_subscriber_multiple_patterns() {
 
 	{
 		let topic =
-			TopicPath::new(ArcStr::from("sensors/living-room/temperature"));
+			TopicPath::new(ArcStr::from("sensors/living-room/temperature"))
+				.unwrap();
 		let sensors_matches = root.find_by_path(&topic);
 		let matched_subs = collect_sub_ids(&sensors_matches);
 

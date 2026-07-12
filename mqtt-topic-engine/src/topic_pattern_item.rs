@@ -30,6 +30,11 @@ pub enum TopicPatternError {
 	#[error("Topic pattern cannot be empty")]
 	EmptyTopic,
 
+	/// Topic pattern contained the null character (U+0000), which MQTT §4.7.3
+	/// forbids.
+	#[error("Topic pattern must not contain the null character (U+0000)")]
+	NullChar,
+
 	/// Topic pattern structure mismatch when trying to use compatible pattern
 	#[error(
 		"Topic pattern structure mismatch.\nOriginal: '{original}'\nCustom:   \
@@ -74,6 +79,16 @@ impl TopicPatternError {
 impl From<std::convert::Infallible> for TopicPatternError {
 	fn from(_: std::convert::Infallible) -> Self {
 		unreachable!("Infallible can never be constructed")
+	}
+}
+
+impl From<crate::topic_match::Malformed> for TopicPatternError {
+	fn from(malformed: crate::topic_match::Malformed) -> Self {
+		use crate::topic_match::Malformed;
+		match malformed {
+			| Malformed::Empty => TopicPatternError::EmptyTopic,
+			| Malformed::NullChar => TopicPatternError::NullChar,
+		}
 	}
 }
 

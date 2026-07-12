@@ -20,7 +20,7 @@ use thiserror::Error;
 
 use crate::cache_strategy::CacheStrategy;
 use crate::topic_match::{
-	TopicMatch, TopicMatchError, TopicPath, is_dollar_topic,
+	TopicMatch, TopicMatchError, TopicPath, check_wellformed, is_dollar_topic,
 };
 use crate::topic_pattern_item::{TopicPatternError, TopicPatternItem};
 
@@ -102,9 +102,10 @@ impl TopicPatternPath {
 		cache_strategy: CacheStrategy,
 	) -> Result<Self, TopicPatternError> {
 		let topic_pattern = topic_pattern.into();
-		if topic_pattern.is_empty() || topic_pattern.trim().is_empty() {
-			return Err(TopicPatternError::EmptyTopic);
-		}
+		// MQTT §4.7.3 well-formedness kernel (non-empty, no U+0000), shared with
+		// `TopicPath::new`. A whitespace-only pattern is a valid literal topic and
+		// is intentionally NOT rejected here.
+		check_wellformed(&topic_pattern)?;
 
 		let segments: Result<Vec<_>, _> = topic_pattern
 			.split('/')
@@ -522,7 +523,7 @@ impl TopicPatternPath {
 		&self,
 		topic: impl Into<ArcStr>,
 	) -> Result<Arc<TopicMatch>, TopicMatchError> {
-		self.try_match(Arc::new(TopicPath::new(topic)))
+		self.try_match(Arc::new(TopicPath::new(topic)?))
 	}
 
 	#[allow(clippy::missing_docs_in_private_items)]

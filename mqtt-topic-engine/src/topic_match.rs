@@ -28,11 +28,18 @@ pub struct TopicPath {
 
 impl TopicPath {
 	/// Builds a [`TopicPath`] by splitting `path` on `/` into segments.
-	pub fn new(path: impl Into<ArcStr>) -> Self {
+	///
+	/// Rejects a topic that is not well-formed per MQTT §4.7.3: an empty string,
+	/// or one containing the null character (U+0000). Every other UTF-8 topic —
+	/// including spaces and the discouraged-but-legal U+0001..U+001F control
+	/// range — is accepted. The 65535-byte length ceiling is left to the wire
+	/// codec, not enforced here.
+	pub fn new(path: impl Into<ArcStr>) -> Result<Self, TopicPathError> {
 		let path = path.into();
+		check_wellformed(&path)?;
 		let segments: Vec<Substr> =
 			path.split('/').map(|s| path.substr_from(s)).collect();
-		Self { path, segments }
+		Ok(Self { path, segments })
 	}
 
 	/// Returns a cheap (refcounted) clone of the full topic string.
@@ -54,6 +61,56 @@ impl fmt::Display for TopicPath {
 /// segment. The one predicate is shared by both the trie and pattern matchers.
 pub(crate) fn is_dollar_topic(first_segment: &str) -> bool {
 	first_segment.starts_with('$')
+}
+
+/// The MQTT §4.7.3 well-formedness kernel shared by topic-name ([`TopicPath`])
+/// and topic-filter ([`TopicPatternPath`](crate::topic_pattern_path::TopicPatternPath))
+/// construction: a topic MUST be non-empty and MUST NOT contain the null
+/// character (U+0000). Every other UTF-8 topic is accepted — spaces and the
+/// discouraged-but-legal U+0001..U+001F control range included. Length is
+/// deliberately not bounded here: the 65535-byte ceiling is a wire-codec
+/// concern, not a routing one.
+pub(crate) fn check_wellformed(topic: &str) -> Result<(), Malformed> {
+	if topic.is_empty() {
+		Err(Malformed::Empty)
+	} else if topic.contains('\0') {
+		Err(Malformed::NullChar)
+	} else {
+		Ok(())
+	}
+}
+
+/// A topic-string well-formedness violation, mapped by each constructor to its
+/// own public error type ([`TopicPathError`] / [`TopicPatternError`]).
+///
+/// [`TopicPatternError`]: crate::topic_pattern_item::TopicPatternError
+pub(crate) enum Malformed {
+	/// The topic string was empty.
+	Empty,
+	/// The topic string contained the null character (U+0000).
+	NullChar,
+}
+
+/// Errors returned when constructing a [`TopicPath`] from a topic string
+/// (MQTT §4.7.3 well-formedness).
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+pub enum TopicPathError {
+	/// The topic was empty; a topic name must have at least one character.
+	#[error("Topic cannot be empty")]
+	Empty,
+
+	/// The topic contained the null character (U+0000), which is forbidden.
+	#[error("Topic must not contain the null character (U+0000)")]
+	NullChar,
+}
+
+impl From<Malformed> for TopicPathError {
+	fn from(malformed: Malformed) -> Self {
+		match malformed {
+			| Malformed::Empty => TopicPathError::Empty,
+			| Malformed::NullChar => TopicPathError::NullChar,
+		}
+	}
 }
 
 /// Errors returned when matching a topic against a pattern.
@@ -88,6 +145,10 @@ pub enum TopicMatchError {
 	/// Duplicate parameter name found in pattern
 	#[error("Duplicate parameter name found in pattern")]
 	DuplicateParameterName,
+
+	/// The topic string being matched was not well-formed (MQTT §4.7.3).
+	#[error(transparent)]
+	InvalidTopic(#[from] TopicPathError),
 
 	/// A topic filter with a leading `+`/`#` wildcard was matched against a
 	/// `$`-prefixed topic, which MQTT §4.7.2 forbids at the first level.
@@ -212,5 +273,39 @@ impl fmt::Display for TopicMatch {
 		}
 
 		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn rejects_empty_topic() {
+		assert_eq!(TopicPath::new("").unwrap_err(), TopicPathError::Empty);
+	}
+
+	#[test]
+	fn rejects_null_char() {
+		assert_eq!(
+			TopicPath::new("a/\0/b").unwrap_err(),
+			TopicPathError::NullChar
+		);
+	}
+
+	#[test]
+	fn accepts_utf8_spaces_and_control_chars() {
+		// Must not regress to the old ASCII-only gate.
+		assert!(TopicPath::new("наприклад/日本語/😀").is_ok());
+		// U+0001 is discouraged but spec-legal (§4.7.3).
+		assert!(TopicPath::new("a/\u{1}/b").is_ok());
+		// A space is a valid topic.
+		assert!(TopicPath::new("   ").is_ok());
+	}
+
+	#[test]
+	fn splits_into_segments() {
+		let topic = TopicPath::new("a/b/c").unwrap();
+		assert_eq!(topic.segments.len(), 3);
 	}
 }

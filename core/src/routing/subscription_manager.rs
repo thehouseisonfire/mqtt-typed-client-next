@@ -738,7 +738,20 @@ where T: Send + Sync + 'static
 		let topic_path = match self.topic_path_cache.get(&topic_arcstr) {
 			| Some(path) => path.clone(),
 			| None => {
-				let path = Arc::new(TopicPath::new(topic_arcstr.clone()));
+				// The topic comes off the wire from the broker, so a malformed
+				// one (empty / null char) is defended against here rather than
+				// panicking downstream: log and drop the message.
+				let path = match TopicPath::new(topic_arcstr.clone()) {
+					| Ok(path) => Arc::new(path),
+					| Err(err) => {
+						warn!(
+							topic = %topic_arcstr,
+							error = ?err,
+							"Dropping message with malformed topic"
+						);
+						return;
+					}
+				};
 				self.topic_path_cache.put(topic_arcstr, path.clone());
 				path
 			}

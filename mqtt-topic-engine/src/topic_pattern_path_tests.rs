@@ -671,3 +671,32 @@ mod dollar_topic_exclusion {
 		assert!(matches("sport/+", "sport/$inner"));
 	}
 }
+
+/// MQTT §4.7.3 well-formedness: non-empty, no null char; all other UTF-8 ok.
+mod wellformedness {
+	use super::*;
+
+	fn parse(pattern: &str) -> Result<TopicPatternPath, TopicPatternError> {
+		TopicPatternPath::new_from_string(pattern, CacheStrategy::NoCache)
+	}
+
+	#[test]
+	fn empty_pattern_is_rejected() {
+		assert_eq!(parse("").unwrap_err(), TopicPatternError::EmptyTopic);
+	}
+
+	#[test]
+	fn null_char_is_rejected() {
+		assert_eq!(parse("a/\0/b").unwrap_err(), TopicPatternError::NullChar);
+	}
+
+	#[test]
+	fn utf8_spaces_and_control_chars_are_accepted() {
+		// UTF-8 must not regress to the old ASCII-only gate.
+		assert!(parse("наприклад/日本語/😀").is_ok());
+		// A U+0001 control char is discouraged but spec-legal.
+		assert!(parse("a/\u{1}/b").is_ok());
+		// A whitespace-only pattern is a valid literal topic (no trim rejection).
+		assert!(parse("   ").is_ok());
+	}
+}
