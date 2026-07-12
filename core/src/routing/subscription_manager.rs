@@ -1181,6 +1181,13 @@ mod tests {
 		}
 	}
 
+	fn share_group_opts(group: &str) -> SubscribeOptions {
+		SubscribeOptions {
+			share_group: Some(group.parse().expect("valid share group")),
+			..Default::default()
+		}
+	}
+
 	/// Drive `handle_subscribe` for `PATTERN` with the given options and return
 	/// the actor's response.
 	async fn subscribe_with_opts(
@@ -1303,6 +1310,32 @@ mod tests {
 		let (tx, rx) = oneshot::channel();
 		actor.handle_resubscribe_all(tx).await;
 		assert!(rx.await.expect("response delivered").is_ok());
+	}
+
+	// DESIGN §6 (unit half): the share group rides the pattern_options store
+	// through the reconnect join. A v4-live actor resubscribing a stored shared
+	// subscription hits the RequiresV5 backstop → ResubscribeFailed; a
+	// regression that dropped the group would resubscribe bare-with-defaults and
+	// return Ok.
+	#[tokio::test]
+	async fn resubscribe_replays_share_group_from_store() {
+		let (mut actor, _eventloop) = make_actor_v4_live::<String>();
+		let (_id, _rx, _d) =
+			add_sub(&mut actor, 10, Duration::from_secs(5), 10);
+		actor
+			.pattern_options
+			.insert(pattern_key(), share_group_opts("workers"));
+
+		let (tx, rx) = oneshot::channel();
+		actor.handle_resubscribe_all(tx).await;
+		assert!(
+			matches!(
+				rx.await.expect("response delivered"),
+				Err(SubscriptionError::ResubscribeFailed)
+			),
+			"a v4 resubscribe with a stored share group must fail via the \
+			 RequiresV5 backstop — proving the group rides the store"
+		);
 	}
 
 	// Write-before-send ordering: when the response send fails (requester dropped

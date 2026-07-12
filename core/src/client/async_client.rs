@@ -395,7 +395,7 @@ where F: Default + Clone + Send + Sync + 'static
 		// setup gate.
 		if config.subscribe_options.requires_v5() && !self.is_v5() {
 			return Err(crate::errors::CapabilityError::RequiresV5 {
-				feature: "MQTT 5 subscribe options",
+				feature: config.subscribe_options.requires_v5_feature(),
 			}
 			.into());
 		}

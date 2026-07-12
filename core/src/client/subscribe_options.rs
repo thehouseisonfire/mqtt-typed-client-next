@@ -15,14 +15,27 @@
 //! subscribers to a given filter must agree on their options (a divergent later
 //! subscriber is rejected with `SubscriptionError::OptionsConflict`).
 //!
-//! Packet-level SUBSCRIBE knobs (subscription identifier, `$share/…` groups,
-//! user properties) are deliberately absent: they map to `SubscribeProperties` /
-//! a path rewrite, not the `Filter` built here, so they will be added together
-//! with that wiring and its reader. Adding a private field to this type is
-//! non-breaking, so nothing is lost by deferring them.
+//! The shared-subscription group (`$share/<group>/…`) also lives here as
+//! `share_group`, even though it is a topic-path prefix rather than a `Filter`
+//! flag: it is part of the filter's per-connection subscription identity (all
+//! local subscribers to one filter must agree on it), it must persist across a
+//! reconnect, and it gates v4 — exactly the roles this struct already plays.
+//! The prefix is applied only at the wire boundary, by [`wire_filter`]; the
+//! routing engine never sees it.
+//!
+//! Still absent: subscription identifiers and subscribe-time user properties —
+//! they map to `SubscribeProperties`, not the `Filter`/path built here, so they
+//! will be added with that wiring and its reader. Adding a private field to this
+//! type is non-breaking, so nothing is lost by deferring them.
+//!
+//! [`wire_filter`]: SubscribeOptions::wire_filter
+
+use std::borrow::Cow;
 
 use mqtt_topic_engine::QoS;
 use rumqttc::v5::mqttbytes::v5::{Filter, RetainForwardRule};
+
+use crate::client::share_group::ShareGroup;
 
 /// MQTT 5 per-`Filter` subscription options.
 ///
@@ -39,6 +52,11 @@ pub struct SubscribeOptions {
 	pub(crate) retain_as_published: bool,
 	/// When retained messages are delivered for this subscription (MQTT 5).
 	pub(crate) retain_handling: RetainHandling,
+	/// Shared-subscription group: when set, the broker load-balances this
+	/// filter across the group instead of delivering to every subscriber. Not
+	/// a `Filter` flag — a `$share/<group>/` path prefix applied at the wire
+	/// boundary (`wire_filter`); the router still keys on the bare topic.
+	pub(crate) share_group: Option<ShareGroup>,
 }
 
 impl SubscribeOptions {
@@ -53,13 +71,40 @@ impl SubscribeOptions {
 		*self != Self::default()
 	}
 
+	/// The `CapabilityError::RequiresV5` feature label for these options, so a
+	/// v4 rejection names the specific culprit (`$share` vs the plain per-filter
+	/// knobs). Only meaningful when `requires_v5()` is true.
+	pub(crate) fn requires_v5_feature(&self) -> &'static str {
+		if self.share_group.is_some() {
+			"MQTT 5 shared subscriptions ($share)"
+		} else {
+			"MQTT 5 subscribe options"
+		}
+	}
+
+	/// The broker-facing filter path for `bare`: `$share/<group>/<bare>` when a
+	/// group is set, `bare` unchanged otherwise. SUBSCRIBE and UNSUBSCRIBE must
+	/// use the same form — the `$share/` prefix is part of the wire identity, so
+	/// unsubscribing the bare form while the broker holds the shared form is a
+	/// silent no-op. The default (no group) path borrows and allocates nothing.
+	pub(crate) fn wire_filter<'a>(&self, bare: &'a str) -> Cow<'a, str> {
+		match &self.share_group {
+			| Some(group) => {
+				Cow::Owned(format!("$share/{}/{}", group.as_str(), bare))
+			}
+			| None => Cow::Borrowed(bare),
+		}
+	}
+
 	/// Build the v5 [`Filter`] for `topic` at `qos`, mapping each per-filter
 	/// option to its wire slot (`no_local` → `nolocal`, `retain_as_published` →
-	/// `preserve_retain`, `retain_handling` → `retain_forward_rule`). With
-	/// all-default options this equals `Filter::new(topic, qos)`.
+	/// `preserve_retain`, `retain_handling` → `retain_forward_rule`) and
+	/// prefixing the path with `$share/<group>/` when a group is set
+	/// (`wire_filter`). With all-default options this equals
+	/// `Filter::new(topic, qos)`.
 	pub(crate) fn build_v5_filter(&self, topic: &str, qos: QoS) -> Filter {
 		Filter {
-			path: topic.to_string(),
+			path: self.wire_filter(topic).into_owned(),
 			qos: qos.to_rumqttc_v5(),
 			nolocal: self.no_local,
 			preserve_retain: self.retain_as_published,
@@ -144,6 +189,7 @@ mod tests {
 			no_local: true,
 			retain_as_published: false,
 			retain_handling: RetainHandling::OnNewSubscribe,
+			share_group: None,
 		};
 		let filter = opts.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
 		assert!(filter.nolocal, "no_local -> Filter.nolocal");
@@ -185,6 +231,62 @@ mod tests {
 				..Default::default()
 			}
 			.requires_v5()
+		);
+		assert!(
+			SubscribeOptions {
+				share_group: Some("workers".parse().unwrap()),
+				..Default::default()
+			}
+			.requires_v5()
+		);
+	}
+
+	#[test]
+	fn default_wire_filter_is_bare() {
+		let opts = SubscribeOptions::default();
+		let wire = opts.wire_filter("sensors/+/temp");
+		assert_eq!(wire, "sensors/+/temp");
+		assert!(
+			matches!(wire, Cow::Borrowed(_)),
+			"default path must not allocate"
+		);
+	}
+
+	#[test]
+	fn group_wire_filter_is_prefixed() {
+		let opts = SubscribeOptions {
+			share_group: Some("workers".parse().unwrap()),
+			..Default::default()
+		};
+		assert_eq!(
+			opts.wire_filter("sensors/+/temp"),
+			"$share/workers/sensors/+/temp"
+		);
+	}
+
+	#[test]
+	fn group_reaches_v5_filter_path() {
+		// Group set: only the path carries the prefix; the other slots are the
+		// plain defaults.
+		let opts = SubscribeOptions {
+			share_group: Some("workers".parse().unwrap()),
+			..Default::default()
+		};
+		let filter = opts.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
+		assert_eq!(filter.path, "$share/workers/sensors/+/temp");
+		assert!(!filter.nolocal);
+		assert!(!filter.preserve_retain);
+		assert_eq!(
+			filter.retain_forward_rule,
+			RetainForwardRule::OnEverySubscribe
+		);
+
+		// No group: identical to the plain QoS-only filter.
+		let plain = SubscribeOptions::default()
+			.build_v5_filter("sensors/+/temp", QoS::AtLeastOnce);
+		assert_eq!(
+			plain,
+			Filter::new("sensors/+/temp", QoS::AtLeastOnce.to_rumqttc_v5())
 		);
 	}
 }

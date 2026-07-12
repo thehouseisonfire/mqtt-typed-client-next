@@ -211,7 +211,7 @@ impl BackendClient {
 			| BackendClient::V4(client) => {
 				if options.requires_v5() {
 					return Err(CapabilityError::RequiresV5 {
-						feature: "MQTT 5 subscribe options",
+						feature: options.requires_v5_feature(),
 					}
 					.into());
 				}
@@ -482,6 +482,28 @@ mod tests {
 			err,
 			MqttClientError::Capability(CapabilityError::RequiresV5 { .. })
 		));
+	}
+
+	#[tokio::test]
+	async fn v4_subscribe_with_share_group_is_capability_error() {
+		let (client, _eventloop) = v4_client();
+		let options = SubscribeOptions {
+			share_group: Some("workers".parse().unwrap()),
+			..Default::default()
+		};
+		let err = client
+			.subscribe_raw("t/+", QoS::AtLeastOnce, &options)
+			.await
+			.expect_err("a shared subscription on a v4 connection is rejected");
+		match err {
+			| MqttClientError::Capability(CapabilityError::RequiresV5 {
+				feature,
+			}) => assert!(
+				feature.contains("$share"),
+				"the feature label must name $share, got {feature:?}"
+			),
+			| other => panic!("expected RequiresV5, got {other:?}"),
+		}
 	}
 
 	#[tokio::test]
