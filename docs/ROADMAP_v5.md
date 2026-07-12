@@ -122,7 +122,27 @@ Rationale:
   - **Streaming / multi-response — low.** One reply per request covers the
     vast majority of RPC; server-streaming is a different model, niche, costly.
 
-### 3d. Shared subscriptions (`$share`) — optional
+### 3d. Shared subscriptions (`$share`) — DONE (unreleased)
+
+- **Status:** DONE. `.shared(group)` on the subscription builder + the public
+  `ShareGroup` newtype. Design + adversarial critic → `DESIGN_SHARED_SUBS.md`;
+  6-step plan + plan-critic → `PLAN_SHARED_SUBS_IMPL.md`; implemented in 6 green
+  commits with unit + 7 broker-integration tests (incl. the authoritative
+  prefixed-UNSUBSCRIBE wire check) and `examples/014_shared_subscriptions.rs`.
+- **Shape (as built):** the group is a fourth `SubscribeOptions` field, so it
+  inherits the #49 machinery (conflict identity, `pattern_options` store,
+  reconnect replay, v4 fail-fast); the `$share/<group>/` prefix is applied only
+  at the rumqttc boundary (`wire_filter`), so the engine stays
+  `$share`-illiterate. One flavor per bare filter per connection (dedicated
+  `ShareGroupConflict`); `no_local`×`$share` and raw `$share/…` patterns are
+  typed rejects. Guards live at the actor layer so the RPC `create_subscription`
+  path is covered too (unblocks responder groups).
+- **Value:** medium — standard v5 load-balancing; positioned through the RPC
+  responder-groups story (§8b), not as a standalone knob.
+
+<details><summary>Original scope note</summary>
+
+### 3d-original. Shared subscriptions (`$share`) — optional
 
 - **Value:** medium — standard v5 load-balancing; a natural fit for the
   topic-struct model.
@@ -134,6 +154,8 @@ Rationale:
 - **Unlocks:** load-balanced RPC responder groups (§3c follow-ups) ride on
   this — after `$share`, `serve(handler)` + responder groups together make the
   "typed RPC service that scales to N instances" story.
+
+</details>
 
 ## 4. Deferred long tail (low priority, all additive)
 

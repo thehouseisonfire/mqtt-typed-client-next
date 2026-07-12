@@ -29,6 +29,7 @@ Jump directly to any example:
 - **[011_rpc_request_response.rs]** - Typed Request/Response (RPC) over MQTT 5
 - **[012_mqtt5_properties.rs]** - MQTT 5 PUBLISH Properties
 - **[013_subscribe_options.rs]** - MQTT 5 Subscribe Options (No Local)
+- **[014_shared_subscriptions.rs]** - MQTT 5 Shared Subscriptions (`$share`)
 - **[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 - **[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers
 
@@ -279,6 +280,23 @@ cargo run --example 010_connection_state
 
 **Topic pattern:** `chat/room1`
 
+### <a id="014_shared_subscriptionsrs---mqtt-5-shared-subscriptions"></a>**[014_shared_subscriptions.rs]** - MQTT 5 Shared Subscriptions
+**What it demonstrates:**
+- `.shared(group)` on the subscription builder: the broker load-balances one
+  filter across a group, delivering each message to exactly ONE member
+- Two workers in one group split the published jobs, while a separate plain
+  observer sees every job (the worker-group-plus-observer shape)
+
+**Key concepts:**
+- MQTT 5 only: `.shared()` on a v4 connection fails fast with
+  `CapabilityError::RequiresV5`
+- The group is a runtime value (deployment config); a divergent group on one
+  filter/one connection is rejected with `SubscriptionError::ShareGroupConflict`
+  — run several groups, or a worker group plus an observer, from separate
+  connections
+
+**Topic pattern:** `jobs/queue`
+
 ### <a id="100_all_serializers_demors---complete-serializer-test-suite"></a>**[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 **What it demonstrates:**
 - Full publish/subscribe cycle testing for all 8 available serializers
@@ -490,5 +508,6 @@ here. Must be a full absolute GitHub URL (no link transform on docs.rs).
 [011_rpc_request_response.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/011_rpc_request_response.rs
 [012_mqtt5_properties.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/012_mqtt5_properties.rs
 [013_subscribe_options.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/013_subscribe_options.rs
+[014_shared_subscriptions.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/014_shared_subscriptions.rs
 [100_all_serializers_demo.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/100_all_serializers_demo.rs
 [102_multi_serializer_macro.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/102_multi_serializer_macro.rs

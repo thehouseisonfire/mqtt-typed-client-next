@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **MQTT 5 shared subscriptions (`$share`).** The subscription builder gains
+  `.shared(group)`: the broker load-balances the topic filter across a group,
+  delivering each message to exactly one member instead of to every subscriber —
+  the MQTT-native consumer group. The group is a runtime value (`&str`,
+  `String`, or the new `ShareGroup` newtype), so it composes with
+  deployment config. **MQTT 5 only** (fails fast with
+  `CapabilityError::RequiresV5` on v4, the label naming `$share`). The group is
+  part of the filter's subscription identity on a connection: a divergent group
+  (or plain-vs-shared) on one filter is rejected with the new
+  `SubscriptionError::ShareGroupConflict` — run several groups, or a worker group
+  plus a plain observer, from separate connections. `no_local` combined with a
+  shared subscription is an MQTT 5 protocol error and is rejected before any wire
+  traffic (`SubscriptionError::NoLocalOnShared`); a raw `$share/…` *pattern*
+  (which would subscribe on the wire but never match locally) is rejected with
+  `SubscriptionError::SharePrefixInPattern`. Groups persist across reconnect. New
+  public types: `ShareGroup`, `ShareGroupError`, `MqttClientError::ShareGroup`.
+  See `examples/014_shared_subscriptions.rs`.
+
 - **MQTT 5 subscribe options.** The subscription builder gains
   `with_no_local`, `with_retain_as_published`, and `with_retain_handling` (the
   per-filter v5 SUBSCRIBE knobs), reachable via
