@@ -630,3 +630,44 @@ mod integration_tests {
 		assert_eq!(result.mqtt_pattern(), "logs/auth-service/error/#");
 	}
 }
+
+/// MQTT §4.7.2 — leading `+`/`#` filters must not match `$`-topics.
+mod dollar_topic_exclusion {
+	use super::*;
+	use crate::topic_match::TopicMatchError;
+
+	fn matches(pattern: &str, topic: &str) -> bool {
+		match create_pattern(pattern).try_match_str(topic) {
+			| Ok(_) => true,
+			| Err(TopicMatchError::DollarTopicExclusion { .. }) => false,
+			| Err(other) => {
+				panic!(
+					"unexpected match error for {pattern} vs {topic}: {other}"
+				)
+			}
+		}
+	}
+
+	#[test]
+	fn leading_wildcards_do_not_match_dollar_topics() {
+		assert!(!matches("#", "$SYS/broker/uptime"));
+		assert!(!matches("+/monitor", "$SYS/monitor"));
+		assert!(!matches("+", "$SYS"));
+		// Named single-/multi-level wildcards behave like `+`/`#`.
+		assert!(!matches("{id}", "$SYS"));
+		assert!(!matches("{rest:#}", "$SYS/broker/uptime"));
+	}
+
+	#[test]
+	fn literal_first_level_still_matches_dollar_topics() {
+		assert!(matches("$SYS/#", "$SYS/broker/uptime"));
+		assert!(matches("$SYS/+", "$SYS/monitor"));
+		assert!(matches("$SYS/#", "$SYS")); // `#` matches the parent level
+	}
+
+	#[test]
+	fn dollar_below_the_first_level_is_an_ordinary_literal() {
+		assert!(matches("sport/#", "sport/$inner/x"));
+		assert!(matches("sport/+", "sport/$inner"));
+	}
+}

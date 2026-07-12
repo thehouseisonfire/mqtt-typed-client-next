@@ -19,7 +19,9 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::cache_strategy::CacheStrategy;
-use crate::topic_match::{TopicMatch, TopicMatchError, TopicPath};
+use crate::topic_match::{
+	TopicMatch, TopicMatchError, TopicPath, is_dollar_topic,
+};
 use crate::topic_pattern_item::{TopicPatternError, TopicPatternItem};
 
 /// Error types for formatting topics with parameters
@@ -528,6 +530,21 @@ impl TopicPatternPath {
 		&self,
 		topic: Arc<TopicPath>,
 	) -> Result<TopicMatch, TopicMatchError> {
+		// MQTT §4.7.2: a filter whose first level is a wildcard (`+`/`#`, incl.
+		// named `{id}`/`{id:#}`) must not match a topic whose first level begins
+		// with `$`. Deeper wildcards after a literal first level (e.g. `$SYS/#`)
+		// are unaffected — the guard is strictly level-0.
+		if self
+			.segments
+			.first()
+			.is_some_and(TopicPatternItem::is_wildcard)
+			&& topic.segments.first().is_some_and(|s| is_dollar_topic(s))
+		{
+			return Err(TopicMatchError::DollarTopicExclusion {
+				topic: topic.path.to_string(),
+			});
+		}
+
 		let mut topic_index = 0;
 		let mut params = SmallVec::new();
 		let mut named_params = SmallVec::new();

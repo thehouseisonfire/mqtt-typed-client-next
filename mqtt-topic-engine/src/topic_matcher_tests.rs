@@ -87,6 +87,36 @@ fn test_exact_matches() {
 }
 
 #[test]
+fn dollar_topics_excluded_from_leading_wildcards() {
+	// MQTT §4.7.2: a filter whose first level is `+`/`#` must not match a
+	// `$`-topic; a literal first level (`$SYS/...`) still matches.
+	let subscriptions = [
+		("#", 1),
+		("+/monitor", 2),
+		("+", 3),
+		("$SYS/#", 4),
+		("$SYS/+", 5),
+		("sport/#", 6),
+	];
+
+	let expected_matches = [
+		// $-topics: only the literal `$SYS` subscriptions match; the leading
+		// `+`/`#` filters are all excluded.
+		("$SYS/broker/uptime", vec![4]),
+		("$SYS/monitor", vec![4, 5]),
+		("$SYS", vec![4]), // `$SYS/#` matches the parent level; `+`/`#` excluded
+		// Ordinary topics still hit the leading wildcards.
+		("sport/tennis", vec![1, 6]),
+		("weather", vec![1, 3]),
+		("a/monitor", vec![1, 2]),
+		// A `$` anywhere but the first level is an ordinary literal.
+		("sport/$inner", vec![1, 6]),
+	];
+
+	test_subscriptions(&subscriptions, &expected_matches);
+}
+
+#[test]
 fn test_plus_wildcards() {
 	let subscriptions = [
 		("sensors/+/reading", 1),

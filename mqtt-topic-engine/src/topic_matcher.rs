@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use arcstr::Substr;
 use thiserror::Error;
 
-use crate::topic_match::TopicPath;
+use crate::topic_match::{TopicPath, is_dollar_topic};
 use crate::topic_pattern_item::TopicPatternItem;
 use crate::topic_pattern_path::TopicPatternPath;
 
@@ -236,6 +236,7 @@ impl<T: Default + Len> TopicMatcherNode<T> {
 	fn collect_matching_subscriptions<'a>(
 		&'a self,
 		topic: &[Substr],
+		at_root: bool,
 		matching_data: &mut Vec<&'a T>,
 	) {
 		match topic {
@@ -253,8 +254,16 @@ impl<T: Default + Len> TopicMatcherNode<T> {
 				if let Some(child) = self.exact_children.get(segment) {
 					child.collect_matching_subscriptions(
 						remaining_segments,
+						false,
 						matching_data,
 					);
+				}
+				// MQTT §4.7.2: a filter whose first level is `+`/`#` must not
+				// match a `$`-prefixed topic. Skip both wildcard branches at the
+				// root for a $-topic; the exact branch above still resolves
+				// literal `$SYS/...` subscriptions.
+				if at_root && is_dollar_topic(segment) {
+					return;
 				}
 				// Check for + wildcard match (matches any single segment)
 				self.single_level_wildcard_node
@@ -262,6 +271,7 @@ impl<T: Default + Len> TopicMatcherNode<T> {
 					.for_each(|plus_node| {
 						plus_node.collect_matching_subscriptions(
 							remaining_segments,
+							false,
 							matching_data,
 						)
 					});
@@ -279,6 +289,7 @@ impl<T: Default + Len> TopicMatcherNode<T> {
 		let mut matching_subscribers = Vec::new();
 		self.collect_matching_subscriptions(
 			&topic.segments,
+			true,
 			&mut matching_subscribers,
 		);
 		matching_subscribers

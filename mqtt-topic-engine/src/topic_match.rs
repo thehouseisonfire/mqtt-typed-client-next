@@ -47,6 +47,15 @@ impl fmt::Display for TopicPath {
 	}
 }
 
+/// MQTT §4.7.2: a topic filter whose first level is a wildcard (`+`/`#`) must
+/// not match a topic name whose first level begins with `$` (the reserved
+/// `$SYS`/`$share` space). The exclusion is first-level-only — `$` anywhere but
+/// the leading character is an ordinary literal — so this tests just the first
+/// segment. The one predicate is shared by both the trie and pattern matchers.
+pub(crate) fn is_dollar_topic(first_segment: &str) -> bool {
+	first_segment.starts_with('$')
+}
+
 /// Errors returned when matching a topic against a pattern.
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum TopicMatchError {
@@ -79,6 +88,17 @@ pub enum TopicMatchError {
 	/// Duplicate parameter name found in pattern
 	#[error("Duplicate parameter name found in pattern")]
 	DuplicateParameterName,
+
+	/// A topic filter with a leading `+`/`#` wildcard was matched against a
+	/// `$`-prefixed topic, which MQTT §4.7.2 forbids at the first level.
+	#[error(
+		"Topic filter with a leading wildcard cannot match reserved $-topic \
+		 '{topic}' (MQTT §4.7.2)"
+	)]
+	DollarTopicExclusion {
+		/// The `$`-prefixed topic that the leading wildcard was excluded from.
+		topic: String,
+	},
 }
 
 /// The result of matching a [`TopicPath`] against a pattern.
