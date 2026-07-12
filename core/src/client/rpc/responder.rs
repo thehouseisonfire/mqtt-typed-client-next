@@ -137,9 +137,11 @@ where
 							| Ok(message) => {
 								ReceiveEvent::Message(RpcRequest {
 									message,
-									client: self.client.clone(),
-									response_topic,
-									correlation_data,
+									reply: ReplyAddress {
+										client: self.client.clone(),
+										response_topic,
+										correlation_data,
+									},
 									_reply: PhantomData,
 								})
 							}
@@ -174,9 +176,7 @@ where
 /// payload), so `request.device_id` / `request.payload` read through.
 pub struct RpcRequest<MessageT, ReplyT, F> {
 	message: MessageT,
-	client: MqttClient<F>,
-	response_topic: String,
-	correlation_data: Vec<u8>,
+	reply: ReplyAddress<F>,
 	_reply: PhantomData<ReplyT>,
 }
 
@@ -185,6 +185,18 @@ impl<MessageT, ReplyT, F> Deref for RpcRequest<MessageT, ReplyT, F> {
 
 	fn deref(&self) -> &Self::Target {
 		&self.message
+	}
+}
+
+impl<MessageT, ReplyT, F> RpcRequest<MessageT, ReplyT, F> {
+	/// Split the request into its decoded topic struct and its reply address.
+	///
+	/// The [`ReplyAddress`] retains the exactly-one-reply guarantee (its
+	/// `respond`/`respond_with` consume it by move); `serve` uses this to hand a
+	/// handler the plain message while keeping the reply capability internally.
+	/// No bounds: destructuring the (`Drop`-free) request is always sound.
+	pub fn into_parts(self) -> (MessageT, ReplyAddress<F>) {
+		(self.message, self.reply)
 	}
 }
 
@@ -201,7 +213,8 @@ where F: Default + Clone + Send + Sync + 'static + MessageSerializer<ReplyT>
 		self,
 		reply: &ReplyT,
 	) -> Result<PublishReceipt, MqttClientError> {
-		self.respond_with(reply, PublishOptions::default()).await
+		let (_message, reply_address) = self.into_parts();
+		reply_address.respond(reply).await
 	}
 
 	/// Publish the reply with custom [`PublishOptions`] (QoS, user properties).
@@ -210,8 +223,53 @@ where F: Default + Clone + Send + Sync + 'static + MessageSerializer<ReplyT>
 	pub async fn respond_with(
 		self,
 		reply: &ReplyT,
-		mut options: PublishOptions,
+		options: PublishOptions,
 	) -> Result<PublishReceipt, MqttClientError> {
+		let (_message, reply_address) = self.into_parts();
+		reply_address.respond_with(reply, options).await
+	}
+}
+
+/// The private reply address of an RPC request: the requester's response topic
+/// and correlation token, plus the client to publish through.
+///
+/// Split off [`RpcRequest`] so `serve` can hand a handler the decoded message
+/// (via [`RpcRequest::into_parts`]) while retaining the reply capability. Its
+/// `respond`/`respond_with` take `self` by move — one reply per request.
+pub struct ReplyAddress<F> {
+	client: MqttClient<F>,
+	response_topic: String,
+	correlation_data: Vec<u8>,
+}
+
+impl<F> ReplyAddress<F> {
+	/// Publish the reply to the requester's response topic, echoing its
+	/// correlation token. Takes `self`: one reply per request, enforced by move.
+	///
+	/// A hostile or malformed peer `response_topic` is caught here —
+	/// `get_publisher` applies the usual wildcard/empty-topic validation, so a
+	/// bad address fails cleanly rather than mis-routing.
+	pub async fn respond<ReplyT>(
+		self,
+		reply: &ReplyT,
+	) -> Result<PublishReceipt, MqttClientError>
+	where
+		F: Default + Clone + Send + Sync + 'static + MessageSerializer<ReplyT>,
+	{
+		self.respond_with(reply, PublishOptions::default()).await
+	}
+
+	/// Publish the reply with custom [`PublishOptions`] (QoS, user properties).
+	/// The correlation token is always echoed, overriding any correlation set on
+	/// `options`.
+	pub async fn respond_with<ReplyT>(
+		self,
+		reply: &ReplyT,
+		mut options: PublishOptions,
+	) -> Result<PublishReceipt, MqttClientError>
+	where
+		F: Default + Clone + Send + Sync + 'static + MessageSerializer<ReplyT>,
+	{
 		options.set_correlation_data(self.correlation_data);
 		self.client
 			.get_publisher::<ReplyT>(self.response_topic.as_str())?

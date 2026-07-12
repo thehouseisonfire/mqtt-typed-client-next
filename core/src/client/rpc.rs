@@ -21,4 +21,4 @@ pub use error::RequestError;
 pub use options::{
 	CallOptions, CallOptionsBuilder, RpcOptions, RpcOptionsBuilder,
 };
-pub use responder::{MqttRpcResponder, RpcEvent, RpcRequest};
+pub use responder::{MqttRpcResponder, ReplyAddress, RpcEvent, RpcRequest};
