@@ -260,9 +260,7 @@ pub mod advanced {
 	// High-level routing errors only
 	pub use crate::routing::SubscriptionError;
 	// Topic utilities
-	pub use crate::topic::{
-		SubscriptionId, TopicRouterError, limits, validation,
-	};
+	pub use crate::topic::{SubscriptionId, TopicRouterError};
 	pub use crate::{
 		CacheStrategy, MqttPublisher, MqttSubscriber, ReceiveEvent,
 		SubscriptionConfig, TopicError, TopicPatternPath,

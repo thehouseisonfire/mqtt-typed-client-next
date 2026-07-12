@@ -18,10 +18,6 @@ use crate::topic_pattern_path::TopicPatternPath;
 /// Errors that can occur during topic matching operations
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum TopicMatcherError {
-	/// Topic path provided for matching is empty
-	#[error("Topic path cannot be empty for matching")]
-	EmptyTopicPath,
-
 	/// Invalid topic segment encountered during matching
 	#[error("Invalid topic segment '{segment}' at position {position}")]
 	InvalidSegment {
@@ -29,13 +25,6 @@ pub enum TopicMatcherError {
 		segment: String,
 		/// Zero-based position of the segment within the path.
 		position: usize,
-	},
-
-	/// Topic path contains invalid UTF-8 characters
-	#[error("Topic path contains invalid UTF-8: {details}")]
-	InvalidUtf8 {
-		/// Details about the decoding failure.
-		details: String,
 	},
 }
 
@@ -48,13 +37,6 @@ impl TopicMatcherError {
 		Self::InvalidSegment {
 			segment: segment.into(),
 			position,
-		}
-	}
-
-	/// Creates a new InvalidUtf8 error
-	pub fn invalid_utf8(details: impl Into<String>) -> Self {
-		Self::InvalidUtf8 {
-			details: details.into(),
 		}
 	}
 }

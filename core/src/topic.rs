@@ -32,10 +32,6 @@ pub use mqtt_topic_engine::{
 	TopicResult,
 	TopicRouter,
 	TopicRouterError,
-
-	// Error utilities
-	limits,
-	validation,
 };
 
 // Create module aliases for backward compatibility with v0.1.0 submodule paths
@@ -61,13 +57,12 @@ pub mod topic_pattern_path {
 	pub use mqtt_topic_engine::{TopicFormatError, TopicPatternPath};
 }
 
-/// Topic error types and validation utilities
+/// Topic error types and result aliases
 ///
 /// Re-exported from mqtt-topic-engine for backward compatibility.
 pub mod error {
 	pub use mqtt_topic_engine::error::{
 		MatcherResult, PatternResult, RouterResult, TopicError, TopicResult,
-		limits, validation,
 	};
 }
 

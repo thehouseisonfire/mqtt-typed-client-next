@@ -31,7 +31,7 @@ pub use cache_strategy::CacheStrategy;
 // Router-specific re-exports
 #[cfg(feature = "router")]
 pub use error::{MatcherResult, RouterResult};
-pub use error::{PatternResult, TopicError, TopicResult, limits, validation};
+pub use error::{PatternResult, TopicError, TopicResult};
 pub use qos::QoS;
 pub use topic_match::{TopicMatch, TopicPath};
 #[cfg(feature = "router")]
