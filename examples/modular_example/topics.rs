@@ -1,86 +1,85 @@
-//! # Topic Definitions for Modular MQTT Example
+//! # Topic definitions for the modular smart-light example
 //!
-//! This module demonstrates how to organize MQTT topic definitions
-//! in a clean, modular way that separates concerns and promotes reusability.
+//! Two typed topics model a bidirectional device: a controller *sets* a light,
+//! the light reports its *state* back. Both are declared once here; the
+//! `#[mqtt_topic]` macro generates the typed publish/subscribe API used in
+//! `runner.rs`.
 //!
-//! ## Topic Structure
+//! - Command: `home/{room}/light/{device_id}/set`   (payload: `LightCommand`)
+//! - State:   `home/{room}/light/{device_id}/state` (payload: `LightStatus`)
 //!
-//! Pattern: `sensors/{location}/{sensor_type}/{device_id}/data`
-//!
-//! Examples:
-//! - `sensors/Home/floor/42/data` - Floor sensor in home location, device ID 42
-//! - `sensors/Office/ceiling/100/data` - Ceiling sensor in office, device ID 100
-//! - `sensors/Warehouse/door/370/data` - Door sensor in warehouse, device ID 370
-//!
-//! ## Generated API
-//!
-//! The `#[mqtt_topic]` macro generates:
-//! - Type-safe publisher: `client.temperature_topic().get_publisher("Home", "floor", 42)`
-//! - Wildcard subscriber: `client.temperature_topic().subscribe()` → `sensors/+/+/+/data`
-//! - Filtered subscriber: `client.temperature_topic().subscription().for_device_id(42).subscribe()`
-//! - Message parsing: Automatic deserialization to `TemperatureTopic` struct
-
-use std::sync::Arc;
+//! Generated API:
+//! - `client.light_set().publish("kitchen", 1, &LightCommand::On)`
+//! - `client.light_state().subscribe()` — every light, pattern `home/+/light/+/state`
+//! - `client.light_state().subscription().for_device_id(1).subscribe()` — one light
 
 use bincode::{Decode, Encode};
-use mqtt_typed_client::topic::topic_match::TopicMatch;
 use mqtt_typed_client_macros::mqtt_topic;
 
-/// Temperature sensor data payload
-///
-/// Contains the actual sensor measurements and metadata.
-/// Uses bincode serialization for efficient binary encoding over MQTT.
-#[derive(Debug, Clone, Decode, Encode)]
-pub struct TemperatureReading {
-	/// Unique identifier for the sensor device
-	pub device_id: usize,
-	/// Temperature measurement in Celsius
-	pub temperature: f32,
-	/// Optional humidity percentage (0-100)
-	pub humidity: Option<f32>,
-	/// Optional battery level percentage (0-100)
-	pub battery_level: Option<u8>,
+/// A command addressed to a light. The payload of the `set` topic.
+#[derive(Debug, Clone, Encode, Decode)]
+pub enum LightCommand {
+	On,
+	Off,
+	/// Target brightness, 0..=100 (0 turns the light off).
+	SetBrightness(u8),
 }
 
-/// MQTT topic definition for temperature sensor data
+/// The state a light reports after applying a command. The payload of the
+/// `state` topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+pub struct LightStatus {
+	pub on: bool,
+	pub brightness: u8,
+}
+
+impl LightStatus {
+	/// A light that has never received a command: off, brightness 0.
+	pub fn initial() -> Self {
+		LightStatus {
+			on: false,
+			brightness: 0,
+		}
+	}
+
+	/// Apply a command, returning the resulting status.
+	pub fn apply(self, command: &LightCommand) -> LightStatus {
+		match command {
+			| LightCommand::On => LightStatus { on: true, ..self },
+			| LightCommand::Off => LightStatus { on: false, ..self },
+			| LightCommand::SetBrightness(level) => {
+				let brightness = (*level).min(100);
+				LightStatus {
+					on: brightness > 0,
+					brightness,
+				}
+			}
+		}
+	}
+}
+
+/// Command topic: `home/{room}/light/{device_id}/set`.
 ///
-/// Topic pattern: `sensors/{location}/{sensor_type}/{device_id}/data`
-///
-/// The `#[mqtt_topic]` macro generates a complete typed client API:
-/// - Publishers with type-safe parameter validation
-/// - Subscribers with automatic message parsing
-/// - Flexible subscription patterns (wildcard vs. filtered)
-///
-/// # Generated Methods
-///
-/// ```rust,ignore
-/// // Get topic client
-/// let topic_client = mqtt_client.temperature_topic();
-///
-/// // Publishing
-/// let publisher = topic_client.get_publisher("Home", "floor", 42)?;
-/// publisher.publish(&temperature_data).await?;
-///
-/// // Subscribing to all sensors
-/// let mut all_subscriber = topic_client.subscribe().await?;
-///
-/// // Subscribing to specific device
-/// let mut device_subscriber = topic_client
-///     .subscription()
-///     .for_device_id(42)
-///     .subscribe().await?;
-/// ```
+/// A controller publishes here; the light subscribes with a wildcard.
 #[derive(Debug)]
-#[mqtt_topic("sensors/{location}/{sensor_type}/{device_id}/data")]
-pub struct TemperatureTopic {
-	/// Physical location of the sensor (e.g., "Home", "Office", "Warehouse")
-	pub location: String,
-	/// Type of sensor (e.g., "floor", "ceiling", "door")
-	pub sensor_type: String,
-	/// Unique device identifier
-	pub device_id: usize,
-	/// Sensor measurement data
-	pub payload: TemperatureReading,
-	/// MQTT topic match information (automatically populated)
-	pub topic: Arc<TopicMatch>,
+#[mqtt_topic("home/{room}/light/{device_id}/set")]
+pub struct LightSet {
+	/// Room the light is in, e.g. `"kitchen"`.
+	pub room: String,
+	/// Numeric light id (parsed from the topic as `u32`).
+	pub device_id: u32,
+	/// The command to apply.
+	pub payload: LightCommand,
+}
+
+/// State topic: `home/{room}/light/{device_id}/state`.
+///
+/// The light publishes here after applying a command; controllers subscribe,
+/// either to every light or to one specific `device_id`.
+#[derive(Debug)]
+#[mqtt_topic("home/{room}/light/{device_id}/state")]
+pub struct LightState {
+	pub room: String,
+	pub device_id: u32,
+	pub payload: LightStatus,
 }

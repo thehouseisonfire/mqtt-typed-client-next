@@ -1,27 +1,29 @@
-//! # Modular MQTT Client Example
+//! # Modular Smart-Light Example
 //!
-//! Demonstrates how to structure a multi-module MQTT application
-//! with typed topics and organized imports.
+//! A small bidirectional device split across modules: a controller *sets* a
+//! light and the light reports its *state* back, over two typed topics.
 //!
 //! Key features showcased:
 //! - Modular topic definitions separated from business logic
-//! - Type-safe MQTT operations with custom data structures
-//! - Multiple subscription patterns (wildcard vs. specific filters)
+//! - Bidirectional command/state flow with a typed enum payload
+//! - Two subscription styles: wildcard (all lights) vs. a `for_device_id` filter
 //! - Clean separation between configuration, topics, and execution logic
-//! - Proper error handling and graceful shutdown
+//! - Error handling and graceful shutdown
 //!
 //! Project structure:
 //! ```text
 //! modular_example/
 //! ├── mod.rs          # Module exports
-//! ├── topics.rs       # Topic definitions and data structures
+//! ├── topics.rs       # Topic definitions and payload types
 //! └── runner.rs       # Business logic and execution flow
 //! ```
 //!
-//! Topic pattern: "sensors/{location}/{sensor_type}/{device_id}/data"
-//! - Publishing: client.publish("Home", "floor", 37, &temp_data)
-//! - Subscribing: All sensors vs. specific device filtering
-//! - Message flow: Real sensor data → MQTT → Multiple subscribers
+//! Topics:
+//! - `home/{room}/light/{device_id}/set`   command, payload `LightCommand`
+//! - `home/{room}/light/{device_id}/state` state,   payload `LightStatus`
+//!
+//! Flow: the controller publishes a command, the light applies it and reports
+//! its new state, and the controller observes that state (all lights, and one).
 
 mod modular_example;
 mod shared;

@@ -1,24 +1,32 @@
+//! Business logic for the smart-light example.
+//!
+//! Two roles share one broker (in a real deployment they would be separate
+//! processes):
+//! - the **light** subscribes to *every* light's command topic with a wildcard
+//!   (`home/+/light/+/set`), applies each command, and publishes its new state;
+//! - the **controller** sends commands and watches *one* light via a typed
+//!   `for_device_id` filtered subscription, so a second light's traffic is
+//!   ignored without any manual topic matching.
+//!
+//! No `format!`, no `split('/')`, no `poll()` match: the topic is a type and
+//! messages route to the right typed subscriber.
+
+use std::collections::HashMap;
 use std::time::Duration;
 
+use mqtt_typed_client::MqttClientError;
 use mqtt_typed_client::prelude::*;
-use tokio::select;
 
-use super::topics::TemperatureReading;
-// Import patterns demonstration:
-// Variant A - Import everything (less explicit but convenient)
-// use super::topics::*;
-
-// Variant B - Specific imports (recommended for clarity and avoiding conflicts)
-use super::topics::temperature_topic::*;
-// Import shared utilities
+use super::topics::light_set::*;
+use super::topics::light_state::*;
+use super::topics::{LightCommand, LightStatus};
 use crate::shared;
 
 pub async fn run_example() -> Result<()> {
-	println!("Initializing multi-sensor monitoring system...\n");
+	println!("Initializing smart-light control system...\n");
 
 	// === 1. CONNECTION ===
-	// Connect to MQTT broker using BincodeSerializer for efficient binary serialization
-	let connection_url = shared::config::build_url("modular_sensor_system");
+	let connection_url = shared::config::build_url("modular_smart_light");
 	println!("Connecting to MQTT broker: {connection_url}");
 
 	let (client, connection) =
@@ -30,140 +38,147 @@ pub async fn run_example() -> Result<()> {
 
 	println!("- Connected to MQTT broker\n");
 
-	// === 2. TOPIC SETUP ===
-	// Get typed topic client for temperature sensor operations
-	let temp_client = client.temperature_topic();
-
-	// === 3. SAMPLE DATA ===
-	// Create sample temperature reading from a floor sensor
-	let temp_reading = TemperatureReading {
-		device_id: 42,
-		temperature: 23.5,
-		humidity: Some(45.0),
-		battery_level: Some(80),
-	};
-
-	println!("Sample sensor data: {temp_reading:?}\n");
-
-	// === 4. PUBLISHER SETUP ===
-	// Create publisher for: "sensors/Home/floor/37/data"
-	let publisher = temp_client.get_publisher("Home", "floor", 37)?;
-
-	// Spawn publisher task with proper error handling
-	let publisher_handle = {
-		let temp_data = temp_reading.clone();
+	// === 2. THE LIGHT (device side, wildcard subscription) ===
+	// One task serves every light: it subscribes to `home/+/light/+/set`,
+	// applies each command, and publishes the resulting state. Runs until the
+	// connection shuts down.
+	let light = {
+		let client = client.clone();
 		tokio::spawn(async move {
-			// MQTT SUBACK timing: Give subscribers time to register
-			// In production, use proper discovery patterns or SUBACK confirmation
-			tokio::time::sleep(Duration::from_millis(500)).await;
+			let mut states: HashMap<(String, u32), LightStatus> =
+				HashMap::new();
+			let mut commands = client.light_set().subscribe().await?;
 
-			println!("Publishing sensor data to: sensors/Home/floor/37/data");
-			if let Err(e) = publisher.publish(&temp_data).await {
-				eprintln!("Publish error: {e}");
-				return Err(e);
+			while let Some(event) = commands.receive().await {
+				match event {
+					| ReceiveEvent::Message(cmd) => {
+						let key = (cmd.room.clone(), cmd.device_id);
+						let current = states
+							.get(&key)
+							.copied()
+							.unwrap_or_else(LightStatus::initial);
+						let next = current.apply(&cmd.payload);
+						states.insert(key, next);
+
+						println!(
+							"      [light] {}/{}: {:?} -> {:?}",
+							cmd.room, cmd.device_id, cmd.payload, next
+						);
+
+						let _ = client
+							.light_state()
+							.publish(cmd.room.as_str(), cmd.device_id, &next)
+							.await?;
+					}
+					| ReceiveEvent::DecodeFailed(e) => {
+						eprintln!("      [light] bad command: {e:?}")
+					}
+					| ReceiveEvent::Lagged { missed } => {
+						eprintln!("      [light] lagged: {missed} dropped")
+					}
+					| _ => {}
+				}
 			}
-			println!("- Data published successfully\n");
-			Ok(())
+			Ok::<(), MqttClientError>(())
 		})
 	};
 
-	// === 5. SUBSCRIPTION SETUP ===
-	// Subscriber A: Monitor ALL sensors (wildcard pattern: "sensors/+/+/+/data")
-	println!("Setting up wildcard subscriber for all sensors...");
-	let mut subscriber_all = temp_client.subscribe().await?;
-	println!("- Subscribed to: sensors/+/+/+/data\n");
-
-	// Subscriber B: Monitor specific device only (filtered pattern)
-	println!("Setting up filtered subscriber for device 370...");
-	let mut subscriber_specific = temp_client
+	// === 3. THE CONTROLLER (filtered subscription) ===
+	// Watch light id 1 only. The filter is part of the type, so states from any
+	// other light never reach this subscriber.
+	let mut watched = client
+		.light_state()
 		.subscription()
-		.for_device_id(370)
-		.with_cache(100)
+		.for_device_id(1)
 		.subscribe()
 		.await?;
-	println!(
-		"- Subscribed to: sensors/+/+/370/data (with 100-message cache)\n"
-	);
+	println!("- Controller watching device_id=1 only\n");
 
-	// === 6. MESSAGE PROCESSING ===
-	println!("Listening for temperature messages...\n");
+	// Let the subscriptions register before commands start flowing.
+	tokio::time::sleep(Duration::from_millis(500)).await;
 
-	// Set up timeout for graceful demo completion
-	let timeout_duration = Duration::from_secs(10);
-	let mut message_count = 0;
-	let max_messages = 5;
+	// === 4. COMMANDS ===
+	// First poke a different light (bedroom/2): the light applies it, but the
+	// device_id=1 watcher stays silent. Then drive light 1 through a sequence
+	// the watcher does report.
+	let commander = {
+		let client = client.clone();
+		tokio::spawn(async move {
+			println!(
+				"[controller] bedroom/2 <- On (a different light; the \
+				 device_id=1 watcher should ignore it)"
+			);
+			let _ = client
+				.light_set()
+				.publish("bedroom", 2u32, &LightCommand::On)
+				.await?;
+			tokio::time::sleep(Duration::from_millis(400)).await;
 
-	let monitoring_result = tokio::time::timeout(timeout_duration, async {
-		loop {
-			select! {
-				// Handle messages from wildcard subscription
-				msg_result = subscriber_all.receive() => {
-					match msg_result {
-						Some(ReceiveEvent::Message(temp_msg)) => {
-							message_count += 1;
-							println!("[ALL-SENSORS] Received from: {}", temp_msg.topic.topic_path());
-							println!("   Location: {} | Sensor: {} | Device: {}",
-								temp_msg.location, temp_msg.sensor_type, temp_msg.device_id);
-							println!("   Data: temp={}°C, humidity={:?}%, battery={:?}%\n",
-								temp_msg.payload.temperature,
-								temp_msg.payload.humidity,
-								temp_msg.payload.battery_level);
+			let sequence = [
+				LightCommand::On,
+				LightCommand::SetBrightness(60),
+				LightCommand::Off,
+			];
+			for command in sequence {
+				println!("[controller] kitchen/1 <- {command:?}");
+				let _ = client
+					.light_set()
+					.publish("kitchen", 1u32, &command)
+					.await?;
+				tokio::time::sleep(Duration::from_millis(400)).await;
+			}
+			Ok::<(), MqttClientError>(())
+		})
+	};
 
-							if message_count >= max_messages {
-								break;
-							}
-						},
-						Some(ReceiveEvent::DecodeFailed(e)) => {
-							eprintln!("Wildcard subscription decode error: {e}");
-						},
-						Some(ReceiveEvent::Lagged { missed }) => {
-							eprintln!("[ALL-SENSORS] lagged: {missed} messages dropped");
-						},
-						Some(_) => {},
-						None => {
-							println!("Wildcard subscription ended");
-							break;
-						}
-					}
-				},
-				// Handle messages from specific device subscription
-				msg_result = subscriber_specific.receive() => {
-					match msg_result {
-						Some(ReceiveEvent::Message(temp_msg)) => {
-							println!("[DEVICE-370] Specific device message: {}", temp_msg.topic.topic_path());
-							println!("   This would only trigger for device_id=370\n");
-						},
-						Some(ReceiveEvent::DecodeFailed(e)) => {
-							eprintln!("Specific subscription decode error: {e}");
-						},
-						Some(ReceiveEvent::Lagged { missed }) => {
-							eprintln!("[DEVICE-370] lagged: {missed} messages dropped");
-						},
-						Some(_) => {},
-						None => {
-							println!("Specific subscription ended");
-							break;
-						}
+	// === 5. OBSERVE (device_id=1 only) ===
+	println!("Listening for state reports from device 1...\n");
+	let mut seen = 0;
+	let expected = 3; // one per command in light 1's sequence
+
+	let observed = tokio::time::timeout(Duration::from_secs(10), async {
+		while let Some(event) = watched.receive().await {
+			match event {
+				| ReceiveEvent::Message(state) => {
+					println!(
+						"  [watch device 1] {}/{} = on:{} brightness:{}",
+						state.room,
+						state.device_id,
+						state.payload.on,
+						state.payload.brightness,
+					);
+					seen += 1;
+					if seen >= expected {
+						break;
 					}
 				}
+				| ReceiveEvent::Lagged { missed } => {
+					eprintln!("  [watch] lagged: {missed} dropped")
+				}
+				| _ => {}
 			}
 		}
-	}).await;
+	})
+	.await;
 
-	// === 7. CLEANUP ===
-	// Wait for publisher to complete
-	if let Err(e) = publisher_handle.await.unwrap_or(Ok(())) {
-		eprintln!("Publisher task error: {e}");
+	// === 6. CLEANUP ===
+	if let Err(e) = commander.await.unwrap_or(Ok(())) {
+		eprintln!("Commander task error: {e}");
+	}
+	match observed {
+		| Ok(_) => {
+			println!("\nObserved {seen} state reports from device 1")
+		}
+		| Err(_) => println!("\nDemo timeout reached"),
 	}
 
-	match monitoring_result {
-		| Ok(_) => println!("Processed {message_count} messages successfully"),
-		| Err(_) => println!("Demo timeout reached ({timeout_duration:?})"),
-	}
-
-	// Graceful connection shutdown
-	println!("\nShutting down connection...");
+	println!("Shutting down connection...");
 	connection.shutdown().await?;
+	// The light's command subscription closes with the connection, so its task
+	// ends on its own.
+	if let Err(e) = light.await.unwrap_or(Ok(())) {
+		eprintln!("Light task error: {e}");
+	}
 	println!("- Connection closed gracefully");
 
 	Ok(())
