@@ -125,8 +125,10 @@ where F: Clone
 	/// Requires an MQTT 5 connection (fails fast on v4). Same same-filter
 	/// agreement rule as [`with_no_local`](Self::with_no_local).
 	///
-	/// Inert on a shared subscription ([`shared`](Self::shared)): the broker
-	/// never delivers retained messages to shared subscriptions (spec §4.8.2).
+	/// On a shared subscription ([`shared`](Self::shared)) the broker never
+	/// *replays* retained messages (spec §4.8.2), but this flag still governs
+	/// the RETAIN bit on live forwarded messages (spec §3.8.3.1) — so it is not
+	/// inert there, unlike [`with_retain_handling`](Self::with_retain_handling).
 	pub fn with_retain_as_published(
 		mut self,
 		retain_as_published: bool,
@@ -147,7 +149,8 @@ where F: Clone
 	/// subscription).
 	///
 	/// Inert on a shared subscription ([`shared`](Self::shared)): the broker
-	/// never delivers retained messages to shared subscriptions (spec §4.8.2).
+	/// never replays retained messages to shared subscriptions at subscribe
+	/// time (spec §4.8.2), which is exactly what this setting controls.
 	pub fn with_retain_handling(
 		mut self,
 		retain_handling: crate::RetainHandling,
@@ -184,7 +187,10 @@ where F: Clone
 	/// an MQTT 5 protocol error ([MQTT-3.8.3-4]) and is rejected before any wire
 	/// traffic with
 	/// [`SubscriptionError::NoLocalOnShared`](crate::errors::SubscriptionError).
-	/// The retain knobs are inert (spec §4.8.2, above).
+	/// Retained messages are never replayed to shared subscriptions (spec
+	/// §4.8.2), so [`with_retain_handling`](Self::with_retain_handling) is inert
+	/// here; [`with_retain_as_published`](Self::with_retain_as_published) still
+	/// governs the RETAIN flag on live forwarded messages.
 	///
 	/// On a reconnect this client rejoins the group; messages that arrived while
 	/// it was down went to the surviving members — that is the point of the

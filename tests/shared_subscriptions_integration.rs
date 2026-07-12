@@ -143,14 +143,18 @@ async fn shared_group_splits_delivery() {
 			.expect("publish");
 	}
 
+	// We assert the exactly-once-across-the-group invariant, NOT that the broker
+	// balanced evenly (its distribution policy is unspecified — one member
+	// receiving all N would legitimately pass). A single shared `seen` set +
+	// `insert` returning false flags any cross-delivery to both members.
 	let mut seen = HashSet::new();
 	let deadline = Instant::now() + Duration::from_secs(6);
 	while seen.len() < N as usize && Instant::now() < deadline {
 		if let Some(seq) = try_seq!(a) {
-			assert!(seen.insert(seq), "seq {seq} delivered to BOTH members");
+			assert!(seen.insert(seq), "seq {seq} delivered to more than once");
 		}
 		if let Some(seq) = try_seq!(b) {
-			assert!(seen.insert(seq), "seq {seq} delivered to BOTH members");
+			assert!(seen.insert(seq), "seq {seq} delivered more than once");
 		}
 	}
 	assert_eq!(
@@ -428,8 +432,12 @@ async fn unsubscribe_uses_prefixed_filter() {
 
 	// Drop ONLY member 1's subscriber; keep its client + connection alive. This
 	// triggers the store-join UNSUBSCRIBE of `$share/unsubgroup/test/share/unsub`.
+	// The drop only enqueues the unsubscribe command; actor processing + the wire
+	// UNSUBSCRIBE are async, so settle generously (localhost latency is <10ms;
+	// this is the one race in the suite — if the UNSUBSCRIBE hasn't landed the
+	// broker keeps balancing ~half to the departed member and the assert fails).
 	drop(member1);
-	tokio::time::sleep(Duration::from_millis(600)).await;
+	tokio::time::sleep(Duration::from_millis(1500)).await;
 
 	const N: u64 = 10;
 	for seq in 0 .. N {

@@ -65,7 +65,10 @@ async fn connect_v5(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	shared::tracing::setup(None);
 
-	println!("Connecting three MQTT 5 clients (two workers + one observer)...");
+	println!(
+		"Connecting four MQTT 5 clients (two workers, an observer, a \
+		 producer)..."
+	);
 	let (worker1, worker1_conn) = connect_v5("share_worker1").await?;
 	let (worker2, worker2_conn) = connect_v5("share_worker2").await?;
 	let (observer, observer_conn) = connect_v5("share_observer").await?;
@@ -106,17 +109,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	loop {
 		tokio::select! {
 			_ = tokio::time::sleep_until(deadline) => break,
-			ev = w1.receive() => if let Some(ReceiveEvent::Message(m)) = ev {
-				println!("[worker 1] handled job {}", m.payload.id);
-				worker_hits += 1;
+			ev = w1.receive() => match ev {
+				Some(ReceiveEvent::Message(m)) => {
+					println!("[worker 1] handled job {}", m.payload.id);
+					worker_hits += 1;
+				}
+				None => break, // channel closed — stop rather than hot-spin
+				_ => {}
 			},
-			ev = w2.receive() => if let Some(ReceiveEvent::Message(m)) = ev {
-				println!("[worker 2] handled job {}", m.payload.id);
-				worker_hits += 1;
+			ev = w2.receive() => match ev {
+				Some(ReceiveEvent::Message(m)) => {
+					println!("[worker 2] handled job {}", m.payload.id);
+					worker_hits += 1;
+				}
+				None => break,
+				_ => {}
 			},
-			ev = obs.receive() => if let Some(ReceiveEvent::Message(m)) = ev {
-				println!("[observer] saw job {}", m.payload.id);
-				observer_hits += 1;
+			ev = obs.receive() => match ev {
+				Some(ReceiveEvent::Message(m)) => {
+					println!("[observer] saw job {}", m.payload.id);
+					observer_hits += 1;
+				}
+				None => break,
+				_ => {}
 			},
 		}
 	}
