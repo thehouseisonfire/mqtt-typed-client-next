@@ -234,6 +234,17 @@ mqtt-typed-client = { version = "0.3.0", features = ["messagepack", "cbor"] }
 
 Custom serializers can be implemented by implementing the `MessageSerializer` trait.
 
+> **Interop tip.** Talking to an existing (non-Rust) MQTT system whose payloads are
+> *bare* values — a number `21.5`, a token `ON`, a comma-separated compound like a
+> Homie color `255,0,0`, or opaque bytes? Reach for a **text/raw** serializer, not
+> JSON (which quotes strings: `"21.5"`) or bincode (which length-prefixes). A text
+> serializer is a blanket over any `Display + FromStr` type — the same machinery
+> topic parameters already use — so `String`, numbers, `bool`, and your own
+> comma-separated `Color`/`Coord` types all round-trip as bare text. Built-in
+> `TextSerializer` / `RawBytesSerializer` (plus a worked example) are planned in
+> [#8](https://github.com/holovskyi/mqtt-typed-client/issues/8); until they land it
+> is ~10 lines of `MessageSerializer`.
+
 ## Per-Topic Serializer Override
 
 By default every topic uses the client's serializer. You can override it for a
@@ -250,13 +261,16 @@ struct LegacyStatus {
 }
 ```
 
-Limitations:
+The generated typed client works for custom-serializer topics too —
+`client.legacy_status()...` publishes/subscribes as usual; the facade swaps in
+the concrete serializer internally (via `clone_with_serializer`), so you keep the
+ergonomic surface, not just the low-level API.
 
-- Using a custom serializer disables the generated `TypedClient` extension for
-  that topic (typed clients require a generic serializer parameter, while a
-  custom serializer is a concrete type).
-- Only a simple type path is accepted. For a generic serializer, declare a type
-  alias first: `type MySer = MySerializer<Foo>;` then use `serializer = MySer`.
+Limitation:
+
+- Only a simple type path is accepted for `serializer = ...`. For a generic
+  serializer, declare a type alias first: `type MySer = MySerializer<Foo>;` then
+  use `serializer = MySer`.
 
 ## Topic Pattern Matching
 

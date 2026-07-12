@@ -123,6 +123,17 @@
   `publish(..)` is unaffected. Low effort, no public API change; not tied to the
   v5+RPC launch.
 
+- [ ] **Built-in `TextSerializer` + `RawBytesSerializer` for interop** ([#8](https://github.com/holovskyi/mqtt-typed-client/issues/8))
+  A survey of real rumqttc consumers shows the dominant payload shape when talking
+  to an existing (non-Rust) MQTT system is a **bare** value — `21.5`, `ON`, a
+  comma-separated `255,0,0`, or opaque bytes — which JSON (quotes) and bincode
+  (length-prefix) do not match. Ship `TextSerializer` (blanket over `Display +
+  FromStr`, reusing the topic-param machinery) and `RawBytesSerializer` (identity
+  over `Vec<u8>`/`Bytes`), plus an example demonstrating custom formats (incl. a
+  comma-separated compound via `Display`/`FromStr`) and a short "choosing a
+  serializer" note. Additive; independent of the deferred serializer-strategy
+  review (ROADMAP_v5 §4b) and can land first.
+
 - [ ] **Property-based subscription filtering** (speculative, MQTT 5, demand unproven)
   Filter a subscription by inbound MQTT 5 **user property**, e.g.
   `client.sensor_topic().subscription().where_property("region", "eu-west").subscribe()`
