@@ -6,7 +6,7 @@ use arcstr::ArcStr;
 
 use crate::{
 	MessageSerializer, MqttClient, MqttClientError, MqttTopicSubscriber,
-	SubscriptionConfig, TopicPatternError, TopicPatternPath,
+	ShareGroup, SubscriptionConfig, TopicPatternError, TopicPatternPath,
 	structured::FromMqttMessage,
 };
 
@@ -124,6 +124,9 @@ where F: Clone
 	///
 	/// Requires an MQTT 5 connection (fails fast on v4). Same same-filter
 	/// agreement rule as [`with_no_local`](Self::with_no_local).
+	///
+	/// Inert on a shared subscription ([`shared`](Self::shared)): the broker
+	/// never delivers retained messages to shared subscriptions (spec §4.8.2).
 	pub fn with_retain_as_published(
 		mut self,
 		retain_as_published: bool,
@@ -142,12 +145,62 @@ where F: Clone
 	/// then follows this setting against the broker's session state
 	/// (`OnNewSubscribe` replays only if the session did not already hold the
 	/// subscription).
+	///
+	/// Inert on a shared subscription ([`shared`](Self::shared)): the broker
+	/// never delivers retained messages to shared subscriptions (spec §4.8.2).
 	pub fn with_retain_handling(
 		mut self,
 		retain_handling: crate::RetainHandling,
 	) -> Self {
 		self.config.subscribe_options.retain_handling = retain_handling;
 		self
+	}
+
+	/// Join a shared-subscription group (MQTT 5 `$share/<group>/…`): the broker
+	/// delivers each matching message to exactly **one** member of the group,
+	/// load-balancing across every subscriber that joined it — across any number
+	/// of clients. The MQTT-native consumer group: N worker processes each
+	/// `.shared("workers")` on the same filter, and the broker splits the load.
+	///
+	/// The group is a runtime value (deployment configuration, like a Kafka
+	/// consumer-group id), so it is parsed and validated here; pass a `&str`, a
+	/// `String`, or a pre-parsed [`ShareGroup`].
+	///
+	/// **Requires an MQTT 5 connection:** subscribing on a v4 connection with a
+	/// group set fails fast with
+	/// [`CapabilityError::RequiresV5`](crate::CapabilityError).
+	///
+	/// **The group is part of this filter's subscription identity on this
+	/// connection.** One connection carries one subscription per filter, and an
+	/// incoming message arrives on the bare topic with no marker of which group
+	/// matched — so one connection cannot hold two share flavors of one filter
+	/// without cross-delivering between groups. A divergent later subscriber is
+	/// rejected with
+	/// [`SubscriptionError::ShareGroupConflict`](crate::errors::SubscriptionError);
+	/// to run several groups (or a shared worker plus a plain observer) on one
+	/// filter, use a separate client connection for each.
+	///
+	/// **Not combinable with [`with_no_local`](Self::with_no_local)** — that is
+	/// an MQTT 5 protocol error ([MQTT-3.8.3-4]) and is rejected before any wire
+	/// traffic with
+	/// [`SubscriptionError::NoLocalOnShared`](crate::errors::SubscriptionError).
+	/// The retain knobs are inert (spec §4.8.2, above).
+	///
+	/// On a reconnect this client rejoins the group; messages that arrived while
+	/// it was down went to the surviving members — that is the point of the
+	/// feature. Queueing for an offline member is broker-defined; no promise
+	/// either way.
+	///
+	/// # Errors
+	/// Returns [`MqttClientError`] if the group name is not a valid MQTT
+	/// ShareName (empty, or containing `/`, `+`, `#`).
+	pub fn shared(
+		mut self,
+		group: impl TryInto<ShareGroup, Error: Into<MqttClientError>>,
+	) -> Result<Self, MqttClientError> {
+		self.config.subscribe_options.share_group =
+			Some(group.try_into().map_err(Into::into)?);
+		Ok(self)
 	}
 
 	/// Set the subscriber's delivery-channel capacity (buffered messages before
