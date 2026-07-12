@@ -496,23 +496,15 @@ where T: Send + Sync + 'static
 		config: SubscriptionConfig,
 		response_tx: oneshot::Sender<Result<Subscriber<T>, SubscriptionError>>,
 	) {
-		let (channel_tx, channel_rx) =
-			tokio_mpsc::channel(config.channel_capacity.get());
-		let dropped_messages = Arc::new(AtomicU64::new(0));
-		let entry = SubscriberEntry {
-			sender: channel_tx,
-			dropped_messages: Arc::clone(&dropped_messages),
-			slow_send_timeout: config.slow_send_timeout,
-			max_parked_messages: config.max_parked_messages,
-		};
 		let topic_patern_str = topic.mqtt_pattern();
 		let opts = &config.subscribe_options;
 
 		// Cross-cutting guards, at the one point EVERY subscribe path reaches
 		// (the typed path and the RPC `create_subscription` path both dispatch
-		// here), BEFORE the router or any wire call — so the rejection is a typed
-		// `SubscriptionError` on the response channel and never the actor's
-		// `SubscribeFailed` flatten (DESIGN §5.0). Order is pinned.
+		// here), BEFORE any allocation, the router, or any wire call — so the
+		// rejection is a typed `SubscriptionError` on the response channel and
+		// never the actor's `SubscribeFailed` flatten (DESIGN §5.0). Order is
+		// pinned.
 
 		// 1. `$share` in the (bound) pattern: subscribes on the wire but never
 		//    matches locally (PUBLISHes arrive on the bare topic). Checked on the
@@ -576,6 +568,17 @@ where T: Send + Sync + 'static
 				return;
 			}
 		}
+
+		// Past every guard: now allocate the subscriber's delivery channel.
+		let (channel_tx, channel_rx) =
+			tokio_mpsc::channel(config.channel_capacity.get());
+		let dropped_messages = Arc::new(AtomicU64::new(0));
+		let entry = SubscriberEntry {
+			sender: channel_tx,
+			dropped_messages: Arc::clone(&dropped_messages),
+			slow_send_timeout: config.slow_send_timeout,
+			max_parked_messages: config.max_parked_messages,
+		};
 		let (needs_subscribe, id) =
 			self.topic_router.add_subscription(topic, config.qos, entry);
 		if needs_subscribe {
@@ -1575,6 +1578,49 @@ mod tests {
 		);
 	}
 
+	// The one load-bearing string in Step 3: UNSUBSCRIBE must reuse SUBSCRIBE's
+	// wire form. The broker-side effect is not unit-observable (Step 6 broker
+	// test), so pin the join's output directly.
+	#[test]
+	fn wire_form_prefixes_shared_and_borrows_bare() {
+		let pattern = pattern_key();
+		// Shared entry -> $share/<group>/<bare>.
+		assert_eq!(
+			wire_form(Some(&share_group_opts("workers")), &pattern),
+			"$share/workers/test/topic"
+		);
+		// Non-shared options -> bare, borrowed (no alloc).
+		let plain = wire_form(Some(&no_local_opts()), &pattern);
+		assert_eq!(plain, "test/topic");
+		assert!(matches!(plain, Cow::Borrowed(_)));
+		// Missing entry (invariant breach) -> bare best-effort, borrowed.
+		let missing = wire_form(None, &pattern);
+		assert_eq!(missing, "test/topic");
+		assert!(matches!(missing, Cow::Borrowed(_)));
+	}
+
+	// The `$share` prefix is a wire concern only: a shared subscription still
+	// routes on the BARE topic (the broker strips the prefix, so PUBLISHes
+	// arrive bare). A regression that keyed the router on the wire form would
+	// drop this message.
+	#[tokio::test]
+	async fn shared_subscription_routes_on_bare_topic() {
+		use crate::ReceiveEvent;
+
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let mut subscriber =
+			subscribe_with_opts(&mut actor, share_group_opts("workers"))
+				.await
+				.expect("shared subscribe establishes");
+		send(&mut actor, "hello").await;
+		match subscriber.recv().await {
+			| Some(ReceiveEvent::Message((_topic, _meta, payload))) => {
+				assert_eq!(payload.as_str(), "hello")
+			}
+			| _ => panic!("expected the bare-topic message to be delivered"),
+		}
+	}
+
 	// The store entry persists while any subscriber remains on the pattern and
 	// is removed only when the last one leaves.
 	#[tokio::test]
@@ -1604,10 +1650,11 @@ mod tests {
 	}
 
 	// The store/router invariant can be breached only by a bug; when it is,
-	// unsubscribe must still make a best-effort bare call and complete without
-	// panicking (the `error!` is by inspection).
+	// unsubscribe must still take the best-effort bare fallback path and leave
+	// the store consistent, without panicking (the `error!` and the bare wire
+	// call are by inspection — the dead-loop client makes the wire call error).
 	#[tokio::test]
-	async fn unsubscribe_missing_store_entry_still_unsubscribes_bare() {
+	async fn unsubscribe_missing_store_entry_stays_consistent() {
 		let mut actor = make_actor::<String>();
 		let (id, _rx, _d) = add_sub(&mut actor, 10, Duration::from_secs(5), 10);
 		// Deliberately leave pattern_options empty (breach the invariant).
