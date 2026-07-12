@@ -23,6 +23,8 @@ Breaking release (behavior and API): MQTT §4.7.2/§4.7.3 conformance.
   `TopicPatternPath` now reject an empty topic or one containing the null
   character (U+0000) at construction, while accepting all other UTF-8 (spaces
   and the discouraged-but-legal U+0001..U+001F control range included).
+- `QoS::to_rumqttc_v5` — convert to `rumqttc`'s MQTT 5 QoS type (behind the
+  `rumqttc` feature).
 
 ### Changed (breaking)
 - `TopicPath::new` is now fallible: `-> Result<Self, TopicPathError>`. Untrusted
