@@ -313,6 +313,121 @@ where T: Serialize + DeserializeOwned + 'static
 	}
 }
 
+/// Text serializer for *bare* `Display`/`FromStr` payloads.
+///
+/// Serializes a value to its `Display` string and parses it back with
+/// `FromStr`, carrying the bare value on the wire (`21.5`, `ON`, `255,0,0`)
+/// rather than a framed struct. This is the shape most non-Rust MQTT systems
+/// (Home Assistant, Tasmota, Homie, Zigbee2MQTT) speak — where `JsonSerializer`
+/// would quote strings (`"21.5"`) and `BincodeSerializer` would length-prefix.
+///
+/// It reuses the exact `Display`/`FromStr` pair that topic parameters already
+/// use, so `String`, all numbers, `bool`, and any user type that formats as a
+/// delimited token (e.g. a `Color` printing `r,g,b`) round-trip as bare text.
+///
+/// `deserialize` trims surrounding whitespace before parsing, so a trailing
+/// newline appended on the wire (`b"21.5\n"`) still parses. Note the resulting
+/// asymmetry for `String` payloads: a value with leading/trailing spaces does
+/// not round-trip (`" hi "` deserializes back to `"hi"`).
+///
+/// Always available — pulls no extra dependency.
+#[derive(Clone, Default)]
+pub struct TextSerializer;
+
+impl TextSerializer {
+	/// Creates a new text serializer.
+	pub fn new() -> Self {
+		Self
+	}
+}
+
+/// Deserialization failure for [`TextSerializer`]: the payload was not UTF-8,
+/// or `FromStr` rejected the text.
+#[derive(Debug, thiserror::Error)]
+pub enum TextDeserializeError<E: std::error::Error + 'static> {
+	/// The payload bytes were not valid UTF-8.
+	#[error("payload was not valid UTF-8: {0}")]
+	Utf8(#[source] std::str::Utf8Error),
+	/// `FromStr` failed to parse the (trimmed) text payload.
+	#[error("failed to parse text payload: {0}")]
+	Parse(#[source] E),
+}
+
+impl<T> MessageSerializer<T> for TextSerializer
+where
+	T: std::fmt::Display + std::str::FromStr + 'static,
+	T::Err: std::error::Error + Send + Sync + 'static,
+{
+	type SerializeError = std::convert::Infallible;
+	type DeserializeError = TextDeserializeError<T::Err>;
+
+	fn serialize(&self, data: &T) -> Result<Vec<u8>, Self::SerializeError> {
+		Ok(data.to_string().into_bytes())
+	}
+
+	fn deserialize(&self, bytes: &[u8]) -> Result<T, Self::DeserializeError> {
+		let text =
+			std::str::from_utf8(bytes).map_err(TextDeserializeError::Utf8)?;
+		text.trim().parse().map_err(TextDeserializeError::Parse)
+	}
+}
+
+/// Identity serializer for opaque byte payloads.
+///
+/// Passes bytes through unchanged in both directions — no framing, no
+/// interpretation. Use it for tunnels, stream bridges, or any topic carrying an
+/// already-encoded blob the client should not touch. Implemented for `Vec<u8>`
+/// and [`bytes::Bytes`].
+///
+/// Always available — pulls no extra dependency.
+#[derive(Clone, Default)]
+pub struct RawBytesSerializer;
+
+impl RawBytesSerializer {
+	/// Creates a new raw-bytes serializer.
+	pub fn new() -> Self {
+		Self
+	}
+}
+
+impl MessageSerializer<Vec<u8>> for RawBytesSerializer {
+	type SerializeError = std::convert::Infallible;
+	type DeserializeError = std::convert::Infallible;
+
+	fn serialize(
+		&self,
+		data: &Vec<u8>,
+	) -> Result<Vec<u8>, Self::SerializeError> {
+		Ok(data.clone())
+	}
+
+	fn deserialize(
+		&self,
+		bytes: &[u8],
+	) -> Result<Vec<u8>, Self::DeserializeError> {
+		Ok(bytes.to_vec())
+	}
+}
+
+impl MessageSerializer<bytes::Bytes> for RawBytesSerializer {
+	type SerializeError = std::convert::Infallible;
+	type DeserializeError = std::convert::Infallible;
+
+	fn serialize(
+		&self,
+		data: &bytes::Bytes,
+	) -> Result<Vec<u8>, Self::SerializeError> {
+		Ok(data.to_vec())
+	}
+
+	fn deserialize(
+		&self,
+		bytes: &[u8],
+	) -> Result<bytes::Bytes, Self::DeserializeError> {
+		Ok(bytes::Bytes::copy_from_slice(bytes))
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	//! Round-trip tests (`serialize` → `deserialize` → equality) for the
@@ -321,17 +436,8 @@ mod tests {
 	//! here — `ProtobufSerializer` requires a `prost::Message` type, which would
 	//! need a generated/hand-written protobuf type beyond a minimal unit test.
 
-	// Helper exists only when at least one covered serializer is enabled, so a
-	// `--no-default-features` build (no serializer) does not see a dead fn.
-	#[cfg(any(
-		feature = "bincode-serializer",
-		feature = "json",
-		feature = "messagepack",
-		feature = "cbor",
-		feature = "postcard",
-		feature = "ron",
-		feature = "flexbuffers",
-	))]
+	// Generic over any serializer (not serde-specific). Always compiled: the
+	// always-on Text/RawBytes round-trip tests use it, so it is never dead.
 	fn round_trip<S, T>(serializer: &S, value: &T)
 	where
 		S: super::MessageSerializer<T>,
@@ -426,5 +532,84 @@ mod tests {
 	#[test]
 	fn flexbuffers_round_trip() {
 		round_trip(&super::FlexbuffersSerializer::new(), &serde_sample());
+	}
+
+	// --- TextSerializer / RawBytesSerializer (always-on) ---
+
+	// A user compound type carried as bare `r,g,b` text — the flagship shape
+	// (Homie color) and proof the serializer works over any `Display + FromStr`.
+	#[derive(Debug, PartialEq, Clone)]
+	struct Color {
+		r: u8,
+		g: u8,
+		b: u8,
+	}
+
+	impl std::fmt::Display for Color {
+		fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+			write!(f, "{},{},{}", self.r, self.g, self.b)
+		}
+	}
+
+	impl std::str::FromStr for Color {
+		type Err = std::num::ParseIntError;
+
+		fn from_str(s: &str) -> Result<Self, Self::Err> {
+			let mut parts = s.split(',').map(|p| p.trim().parse::<u8>());
+			let mut next = || parts.next().unwrap_or_else(|| "".parse::<u8>());
+			Ok(Color {
+				r: next()?,
+				g: next()?,
+				b: next()?,
+			})
+		}
+	}
+
+	#[test]
+	fn text_round_trip() {
+		let text = super::TextSerializer::new();
+		round_trip(&text, &21.5_f64);
+		round_trip(&text, &true);
+		round_trip(&text, &"heating".to_string());
+		round_trip(&text, &Color { r: 255, g: 0, b: 0 });
+	}
+
+	#[test]
+	fn text_trims_trailing_newline() {
+		let text = super::TextSerializer::new();
+		let value: f64 = <super::TextSerializer as super::MessageSerializer<
+			f64,
+		>>::deserialize(&text, b"21.5\n")
+		.expect("trailing newline should be trimmed before parsing");
+		assert_eq!(value, 21.5);
+	}
+
+	#[test]
+	fn text_rejects_non_utf8() {
+		let text = super::TextSerializer::new();
+		let err = <super::TextSerializer as super::MessageSerializer<f64>>::deserialize(
+			&text,
+			&[0xff, 0xfe],
+		)
+		.expect_err("invalid UTF-8 must fail");
+		assert!(matches!(err, super::TextDeserializeError::Utf8(_)));
+	}
+
+	#[test]
+	fn text_rejects_bad_parse() {
+		let text = super::TextSerializer::new();
+		let err = <super::TextSerializer as super::MessageSerializer<f64>>::deserialize(
+			&text,
+			b"not-a-number",
+		)
+		.expect_err("unparseable text must fail");
+		assert!(matches!(err, super::TextDeserializeError::Parse(_)));
+	}
+
+	#[test]
+	fn raw_bytes_round_trip() {
+		let raw = super::RawBytesSerializer::new();
+		round_trip(&raw, &vec![0u8, 1, 2, 255]);
+		round_trip(&raw, &bytes::Bytes::from_static(&[7, 8, 9]));
 	}
 }

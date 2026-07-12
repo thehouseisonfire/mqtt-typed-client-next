@@ -182,6 +182,11 @@ pub use message_serializer::PostcardSerializer;
 pub use message_serializer::ProtobufSerializer;
 #[cfg(feature = "ron")]
 pub use message_serializer::RonSerializer;
+// Interop serializers for bare text/number/byte payloads. Always available —
+// pure std + already-present deps, so they carry no feature gate.
+pub use message_serializer::{
+	RawBytesSerializer, TextDeserializeError, TextSerializer,
+};
 // Protocol-neutral QoS (from mqtt-topic-engine); conversion to the backend's
 // QoS happens internally at the rumqttc boundary.
 pub use mqtt_topic_engine::QoS;
@@ -239,8 +244,8 @@ pub mod prelude {
 	pub use crate::{
 		ClientSettings, ConnectionOptions, ConnectionState, DisconnectReason,
 		MessageSerializer, MqttClient, MqttClientConfig, MqttClientError,
-		MqttConnection, QoS, Result, SessionPolicy, SubscriptionBuilder,
-		Transport, TypedLastWill,
+		MqttConnection, QoS, RawBytesSerializer, Result, SessionPolicy,
+		SubscriptionBuilder, TextSerializer, Transport, TypedLastWill,
 	};
 }
 
