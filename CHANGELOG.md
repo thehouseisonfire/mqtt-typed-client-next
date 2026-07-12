@@ -117,6 +117,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`YourTopic::publish(&client, ..)`); now `client.your_topic().publish(..)` /
   `.subscribe()` work too, with return types bound to the concrete serializer.
   Purely additive.
+- `ServeOptions::handler_timeout(Duration)` bounds how long a single serve
+  handler invocation may run. On elapse the in-flight task is dropped and no
+  reply is published (the caller's own RPC deadline fires and it retries),
+  bounding server resources against a handler wedged on a slow-or-dead
+  dependency. Cancellation is at `.await` points, so blocking/CPU-bound handlers
+  are not interrupted. Unset by default (unbounded).
+- `ServeOptionsBuilder::sequential()` — a named alias for `concurrency_limit(1)`
+  (strictly sequential, accept-ordered service for handlers that drive a single
+  non-shareable resource).
 
 ### Changed
 
@@ -144,6 +153,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   / `DecodeFailure::new`; field access is unaffected.
 - `SubscriptionError` is now `#[non_exhaustive]` (and gains an `OptionsConflict`
   variant). Off-crate `match` statements over it must add a wildcard arm.
+- Builder count-knobs now take `usize` and panic on `0` (with a named message)
+  instead of taking `NonZeroUsize`: `ServeOptionsBuilder::concurrency_limit`,
+  `RpcOptionsBuilder::response_channel_capacity`, and
+  `SubscriptionBuilder::with_channel_capacity`. **Migration:** drop the
+  `NonZeroUsize::new(n).unwrap()` wrapper and pass the bare literal
+  (`.concurrency_limit(4)`); use `.sequential()` for the `1` case. The internal
+  fields keep the `NonZeroUsize` invariant. Also, `command_channel_capacity` and
+  `unsubscribe_channel_capacity` of `0` are now rejected at connect with
+  `ConfigurationValue` (previously a deep tokio panic after CONNACK).
 
 ## [0.3.0] - 2026-07-10
 

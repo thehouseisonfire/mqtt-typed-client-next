@@ -56,6 +56,11 @@ struct DivJob {
 	payload: Req,
 }
 
+#[mqtt_topic("rpc/serve_it/slow", response = Rep)]
+struct TimeoutJob {
+	payload: Req,
+}
+
 type Client = MqttClient<BincodeSerializer>;
 
 async fn connect(client_id: &str) -> Option<(Client, MqttConnection)> {
@@ -341,6 +346,63 @@ async fn result_reply_domain_error_round_trips() {
 			message: "division by zero".to_string(),
 		})
 	);
+
+	service.abort();
+	server_conn.shutdown().await.expect("shutdown");
+	caller_conn.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn handler_timeout_drops_slow_handler_service_survives() {
+	let Some((server, server_conn)) = connect("serve_it_slow_srv").await else {
+		return;
+	};
+	let Some((caller, caller_conn)) = connect("serve_it_slow_cli").await else {
+		return;
+	};
+
+	// handler_timeout(300ms): n == 0 wedges past it (dropped, no reply); any
+	// other n replies immediately.
+	let opts = ServeOptions::builder()
+		.handler_timeout(Duration::from_millis(300))
+		.build();
+	let service = tokio::spawn(server.timeout_job().serve_with(
+		|job: TimeoutJob| async move {
+			if job.payload.n == 0 {
+				tokio::time::sleep(Duration::from_secs(5)).await;
+			}
+			Rep { n: job.payload.n }
+		},
+		opts,
+	));
+	settle().await;
+
+	let rpc = caller.rpc().await.expect("caller");
+
+	// The slow request's handler is dropped on elapse; no reply is published, so
+	// the caller (with a deadline well past handler_timeout) times out.
+	let timed_out = rpc
+		.timeout_job()
+		.call_with(
+			&Req { n: 0 },
+			mqtt_typed_client::CallOptions::builder()
+				.timeout(Duration::from_millis(1500))
+				.build(),
+		)
+		.await;
+	assert!(
+		matches!(timed_out, Err(RequestError::Timeout { .. })),
+		"handler_timeout must drop the slow handler with no reply, got \
+		 {timed_out:?}"
+	);
+
+	// The service must still answer a following fast request.
+	let reply = rpc
+		.timeout_job()
+		.call(&Req { n: 9 })
+		.await
+		.expect("service survived the timeout");
+	assert_eq!(reply, Rep { n: 9 });
 
 	service.abort();
 	server_conn.shutdown().await.expect("shutdown");

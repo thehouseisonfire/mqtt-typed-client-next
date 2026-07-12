@@ -271,6 +271,7 @@ where
 			Arc::new(Semaphore::new(options.concurrency_limit.get()));
 		let handler = Arc::new(handler);
 		let reply_options = options.reply_options;
+		let handler_timeout = options.handler_timeout;
 		let mut responder = self;
 		let mut tasks: JoinSet<()> = JoinSet::new();
 
@@ -305,7 +306,30 @@ where
 							tasks.spawn(async move {
 								// Permit released on task end / panic (leak-safe).
 								let _permit = permit;
-								let reply = handler(message).await;
+								let reply = match handler_timeout {
+									| Some(limit) => {
+										match tokio::time::timeout(
+											limit,
+											handler(message),
+										)
+										.await
+										{
+											| Ok(reply) => reply,
+											// Elapsed: drop the task, publish no
+											// reply. Caller's RPC deadline fires.
+											| Err(_elapsed) => {
+												warn!(
+													?limit,
+													"RPC serve handler exceeded \
+													 timeout; dropping, caller \
+													 times out"
+												);
+												return;
+											}
+										}
+									}
+									| None => handler(message).await,
+								};
 								if let Err(error) = reply_address
 									.respond_with(&reply, reply_options)
 									.await

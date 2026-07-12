@@ -205,6 +205,7 @@ pub const DEFAULT_SERVE_CONCURRENCY: NonZeroUsize =
 #[derive(Clone, Debug)]
 pub struct ServeOptions {
 	pub(crate) concurrency_limit: NonZeroUsize,
+	pub(crate) handler_timeout: Option<Duration>,
 	pub(crate) reply_options: PublishOptions,
 }
 
@@ -212,6 +213,7 @@ impl Default for ServeOptions {
 	fn default() -> Self {
 		Self {
 			concurrency_limit: DEFAULT_SERVE_CONCURRENCY,
+			handler_timeout: None,
 			reply_options: PublishOptions::default(),
 		}
 	}
@@ -262,6 +264,30 @@ impl ServeOptionsBuilder {
 	/// line) that concurrent invocations would contend on.
 	pub fn sequential(self) -> Self {
 		self.concurrency_limit(1)
+	}
+
+	/// Maximum wall-clock time a single handler invocation may run. Unset by
+	/// default (handlers run unbounded). Bounds server resources against a handler
+	/// that wedges on a slow-or-dead dependency.
+	///
+	/// On elapse the in-flight task is dropped and **no reply is published** (the
+	/// library cannot synthesize a reply value of the handler's return type): the
+	/// caller's own RPC deadline ([`CallOptions::timeout`]) fires and it retries.
+	/// The service stays alive; other requests are unaffected.
+	///
+	/// **Yield-point limitation:** this cancels the handler at an `.await` point.
+	/// A handler wedged in blocking or CPU-bound work (`std::thread::sleep`, a busy
+	/// loop, blocking I/O) never yields, so it is not interrupted and keeps its
+	/// concurrency slot — the knob bounds *async-pending* handlers (slow DB, dead
+	/// device), which is the common case. Offload blocking work to
+	/// `spawn_blocking` if it must be bounded.
+	///
+	/// To return a reply on timeout instead of dropping, wrap your own
+	/// [`tokio::time::timeout`] inside the handler and return a domain
+	/// `Result::Err`.
+	pub fn handler_timeout(mut self, timeout: Duration) -> Self {
+		self.opts.handler_timeout = Some(timeout);
+		self
 	}
 
 	/// [`PublishOptions`] applied to every reply (QoS, user properties). The
