@@ -103,6 +103,13 @@ impl SubscribeOptions {
 	/// (`wire_filter`). With all-default options this equals
 	/// `Filter::new(topic, qos)`.
 	pub(crate) fn build_v5_filter(&self, topic: &str, qos: QoS) -> Filter {
+		// `no_local` on a shared subscription is an MQTT 5 protocol error
+		// [MQTT-3.8.3-4], rejected at the actor guard (DESIGN §5.2). This is a
+		// free backstop catching any future path that skirts the actor.
+		debug_assert!(
+			!(self.no_local && self.share_group.is_some()),
+			"no_local combined with a share group is a protocol error"
+		);
 		Filter {
 			path: self.wire_filter(topic).into_owned(),
 			qos: qos.to_rumqttc_v5(),

@@ -222,6 +222,25 @@ fn wire_form<'a>(
 	}
 }
 
+/// Send a subscribe rejection back to the caller, warning if the caller's
+/// oneshot is already gone. Used by every pre-router guard in `handle_subscribe`
+/// so the rejection is a typed `SubscriptionError` on the response channel — it
+/// therefore surfaces typed on BOTH the typed subscribe path and the RPC
+/// `create_subscription` path, never flattened to `SubscribeFailed` (DESIGN
+/// §5.0).
+fn send_reject<T>(
+	response_tx: oneshot::Sender<Result<Subscriber<T>, SubscriptionError>>,
+	pattern: &ArcStr,
+	err: SubscriptionError,
+) {
+	if response_tx.send(Err(err)).is_err() {
+		warn!(
+			topic = %pattern,
+			"Could not send subscribe rejection (channel full/closed)"
+		);
+	}
+}
+
 impl<T> SubscriptionManagerActor<T>
 where T: Send + Sync + 'static
 {
@@ -487,25 +506,73 @@ where T: Send + Sync + 'static
 			max_parked_messages: config.max_parked_messages,
 		};
 		let topic_patern_str = topic.mqtt_pattern();
-		// Reject-conflict: the first subscriber to a pattern establishes its
-		// canonical options; a later subscriber whose options differ is refused
-		// before the router is touched (no rollback path). The store's key set is
-		// exactly the active patterns, so `Some(..)` also means "already active".
+		let opts = &config.subscribe_options;
+
+		// Cross-cutting guards, at the one point EVERY subscribe path reaches
+		// (the typed path and the RPC `create_subscription` path both dispatch
+		// here), BEFORE the router or any wire call — so the rejection is a typed
+		// `SubscriptionError` on the response channel and never the actor's
+		// `SubscribeFailed` flatten (DESIGN §5.0). Order is pinned.
+
+		// 1. `$share` in the (bound) pattern: subscribes on the wire but never
+		//    matches locally (PUBLISHes arrive on the bare topic). Checked on the
+		//    bound `mqtt_pattern()`, so a leading `{param}` bound to `$share` is
+		//    caught too; the routing engine stays `$share`-illiterate (DESIGN §7).
+		if topic_patern_str.split('/').next() == Some("$share") {
+			send_reject(
+				response_tx,
+				&topic_patern_str,
+				SubscriptionError::SharePrefixInPattern {
+					pattern: topic_patern_str.clone(),
+				},
+			);
+			return;
+		}
+
+		// 2. `no_local` on a shared subscription: an MQTT 5 protocol error
+		//    [MQTT-3.8.3-4]; reject before any wire traffic (DESIGN §5.2).
+		if opts.no_local && opts.share_group.is_some() {
+			send_reject(
+				response_tx,
+				&topic_patern_str,
+				SubscriptionError::NoLocalOnShared {
+					pattern: topic_patern_str.clone(),
+				},
+			);
+			return;
+		}
+
+		// 3. Reject-conflict: the first subscriber to a pattern establishes its
+		//    canonical options; a later divergent subscriber is refused before
+		//    the router is touched (no rollback path). The store's key set is
+		//    exactly the active patterns, so `Some(..)` also means "already
+		//    active". The share group is compared FIRST (DESIGN §4): it is
+		//    subscription identity, not an "option", so a group mismatch gets the
+		//    dedicated `ShareGroupConflict`; only equal-group/different-knob
+		//    divergence falls through to `OptionsConflict`.
 		if let Some(established) = self.pattern_options.get(&topic_patern_str) {
-			if *established != config.subscribe_options {
-				if response_tx
-					.send(Err(SubscriptionError::OptionsConflict {
+			if established.share_group != opts.share_group {
+				send_reject(
+					response_tx,
+					&topic_patern_str,
+					SubscriptionError::ShareGroupConflict {
 						pattern: topic_patern_str.clone(),
-						requested: config.subscribe_options.clone(),
+						requested: opts.share_group.clone(),
+						established: established.share_group.clone(),
+					},
+				);
+				return;
+			}
+			if *established != *opts {
+				send_reject(
+					response_tx,
+					&topic_patern_str,
+					SubscriptionError::OptionsConflict {
+						pattern: topic_patern_str.clone(),
+						requested: opts.clone(),
 						established: established.clone(),
-					}))
-					.is_err()
-				{
-					warn!(
-						topic = %topic_patern_str,
-						"Could not send options-conflict response (channel full/closed)"
-					);
-				}
+					},
+				);
 				return;
 			}
 		}
@@ -1215,9 +1282,30 @@ mod tests {
 
 	fn share_group_opts(group: &str) -> SubscribeOptions {
 		SubscribeOptions {
-			share_group: Some(group.parse().expect("valid share group")),
+			share_group: Some(sg(group)),
 			..Default::default()
 		}
+	}
+
+	fn sg(name: &str) -> crate::client::share_group::ShareGroup {
+		name.parse().expect("valid share group")
+	}
+
+	/// Drive `handle_subscribe` for an arbitrary (possibly bound) pattern — the
+	/// `PATTERN`-hardcoded `subscribe_with_opts` cannot express `$share/…` or a
+	/// bound `{param}` (plan-critic #3).
+	async fn subscribe_pattern_with_opts(
+		actor: &mut SubscriptionManagerActor<String>,
+		pattern: TopicPatternPath,
+		opts: SubscribeOptions,
+	) -> Result<Subscriber<String>, SubscriptionError> {
+		let config = SubscriptionConfig {
+			subscribe_options: opts,
+			..Default::default()
+		};
+		let (tx, rx) = oneshot::channel();
+		actor.handle_subscribe(pattern, config, tx).await;
+		rx.await.expect("subscribe response delivered")
 	}
 
 	/// Drive `handle_subscribe` for `PATTERN` with the given options and return
@@ -1273,6 +1361,218 @@ mod tests {
 			"the rejected subscribe must not alter the established options"
 		);
 		assert_eq!(actor.pattern_options.len(), 1);
+	}
+
+	// Two different share groups on one filter/one connection cannot coexist:
+	// the broker delivers on the bare topic with no group marker, so the router
+	// would cross-deliver (DESIGN §4). The dedicated ShareGroupConflict carries
+	// both groups; the established options are untouched.
+	#[tokio::test]
+	async fn two_groups_on_one_filter_conflict() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let _s1 = subscribe_with_opts(&mut actor, share_group_opts("a"))
+			.await
+			.expect("first shared subscribe establishes");
+		let err = subscribe_with_opts(&mut actor, share_group_opts("b"))
+			.await
+			.expect_err("a divergent group must conflict");
+		assert!(matches!(
+			err,
+			SubscriptionError::ShareGroupConflict {
+				requested: Some(r),
+				established: Some(e),
+				..
+			} if r == sg("b") && e == sg("a")
+		));
+		assert_eq!(
+			actor.pattern_options.get(&pattern_key()),
+			Some(&share_group_opts("a"))
+		);
+		assert_eq!(actor.pattern_options.len(), 1);
+	}
+
+	// Plain-vs-shared on one filter is the same wire fact, both orders.
+	#[tokio::test]
+	async fn plain_vs_shared_on_one_filter_conflict() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let _s1 = subscribe_with_opts(&mut actor, SubscribeOptions::default())
+			.await
+			.expect("plain subscribe establishes");
+		let err = subscribe_with_opts(&mut actor, share_group_opts("a"))
+			.await
+			.expect_err("shared over plain must conflict");
+		assert!(matches!(
+			err,
+			SubscriptionError::ShareGroupConflict {
+				requested: Some(r),
+				established: None,
+				..
+			} if r == sg("a")
+		));
+
+		// Reverse order, fresh actor.
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let _s1 = subscribe_with_opts(&mut actor, share_group_opts("a"))
+			.await
+			.expect("shared subscribe establishes");
+		let err = subscribe_with_opts(&mut actor, SubscribeOptions::default())
+			.await
+			.expect_err("plain over shared must conflict");
+		assert!(matches!(
+			err,
+			SubscriptionError::ShareGroupConflict {
+				requested: None,
+				established: Some(e),
+				..
+			} if e == sg("a")
+		));
+	}
+
+	// Same group coexists under ONE store entry (dedup coherence, DESIGN §3.3).
+	#[tokio::test]
+	async fn same_group_coexists() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let _s1 = subscribe_with_opts(&mut actor, share_group_opts("workers"))
+			.await
+			.expect("first shared subscribe establishes");
+		let _s2 = subscribe_with_opts(&mut actor, share_group_opts("workers"))
+			.await
+			.expect("equal-group follower coexists");
+		assert_eq!(actor.pattern_options.len(), 1);
+	}
+
+	// Same group but divergent knobs is an OptionsConflict, NOT a
+	// ShareGroupConflict — the check order (group first, then whole options) is
+	// pinned.
+	#[tokio::test]
+	async fn equal_group_different_knobs_is_options_conflict() {
+		let (mut actor, _eventloop) = make_actor_v5::<String>();
+		let established = SubscribeOptions {
+			share_group: Some(sg("workers")),
+			..Default::default()
+		};
+		let divergent = SubscribeOptions {
+			share_group: Some(sg("workers")),
+			retain_handling:
+				crate::client::subscribe_options::RetainHandling::Never,
+			..Default::default()
+		};
+		let _s1 = subscribe_with_opts(&mut actor, established)
+			.await
+			.expect("first subscribe establishes");
+		let err = subscribe_with_opts(&mut actor, divergent)
+			.await
+			.expect_err("divergent knobs on the same group must conflict");
+		assert!(
+			matches!(err, SubscriptionError::OptionsConflict { .. }),
+			"same group, different knobs => OptionsConflict, got {err:?}"
+		);
+	}
+
+	// no_local + shared is an MQTT 5 protocol error; rejected before any wire
+	// call (reachable on the dead-loop actor — the guard precedes the wire).
+	#[tokio::test]
+	async fn no_local_on_shared_rejected() {
+		let mut actor = make_actor::<String>();
+		let opts = SubscribeOptions {
+			no_local: true,
+			share_group: Some(sg("workers")),
+			..Default::default()
+		};
+		let err = subscribe_with_opts(&mut actor, opts)
+			.await
+			.expect_err("no_local on a shared subscription must be rejected");
+		assert!(matches!(err, SubscriptionError::NoLocalOnShared { .. }));
+		assert!(
+			actor.pattern_options.is_empty(),
+			"a rejected subscribe must not touch the store"
+		);
+	}
+
+	// A raw `$share/…` pattern subscribes on the wire but never matches locally;
+	// reject it and point the user at `.shared(group)` (DESIGN §7).
+	#[tokio::test]
+	async fn share_prefix_pattern_rejected() {
+		let mut actor = make_actor::<String>();
+		let pattern = TopicPatternPath::try_from("$share/g/jobs/#")
+			.expect("valid literal pattern");
+		let err = subscribe_pattern_with_opts(
+			&mut actor,
+			pattern,
+			SubscribeOptions::default(),
+		)
+		.await
+		.expect_err("a raw $share pattern must be rejected");
+		assert!(matches!(
+			err,
+			SubscriptionError::SharePrefixInPattern { .. }
+		));
+	}
+
+	// A leading `{param}` bound to `$share` renders `$share` as the first
+	// segment of the bound pattern — the check is on the bound pattern, so it is
+	// caught too (critic finding #7).
+	#[tokio::test]
+	async fn bound_param_becoming_share_rejected() {
+		let mut actor = make_actor::<String>();
+		let pattern = TopicPatternPath::try_from("{head}/jobs")
+			.expect("valid pattern")
+			.bind_parameter("head", "$share")
+			.expect("binding a literal segment value is allowed");
+		let err = subscribe_pattern_with_opts(
+			&mut actor,
+			pattern,
+			SubscribeOptions::default(),
+		)
+		.await
+		.expect_err("a {param} bound to $share must be rejected");
+		assert!(matches!(
+			err,
+			SubscriptionError::SharePrefixInPattern { .. }
+		));
+	}
+
+	// DESIGN §5.0 proof: the RPC-shaped entry point (`create_subscription` on a
+	// spawned real actor) surfaces the TYPED guard error, not the actor's
+	// `SubscribeFailed` flatten. This is the exact path `responder_in` will use.
+	#[tokio::test]
+	async fn guards_cover_create_subscription_path() {
+		use rumqttc::v5::{
+			AsyncClient as AsyncClientV5, MqttOptions as MqttOptionsV5,
+		};
+		let (client, _eventloop) = AsyncClientV5::new(
+			MqttOptionsV5::new("test", "localhost", 1883),
+			10,
+		);
+		let client = BackendClient::V5(client);
+		// Keep BOTH the controller (owns shutdown_tx) and the event loop alive
+		// for the whole test, or the actor exits and races the command
+		// (plan-critic #2).
+		let (_controller, handler) = SubscriptionManagerActor::<String>::spawn(
+			client,
+			NonZeroUsize::new(10).expect("10 is non-zero"),
+			10,
+			10,
+		);
+		let pattern =
+			TopicPatternPath::try_from(PATTERN).expect("valid pattern");
+		let config = SubscriptionConfig {
+			subscribe_options: SubscribeOptions {
+				no_local: true,
+				share_group: Some(sg("workers")),
+				..Default::default()
+			},
+			..Default::default()
+		};
+		let err = handler
+			.create_subscription(pattern, config)
+			.await
+			.expect_err("no_local+shared must be rejected on the RPC path");
+		assert!(
+			matches!(err, SubscriptionError::NoLocalOnShared { .. }),
+			"the RPC path must see the typed guard error, not a flattened \
+			 SubscribeFailed, got {err:?}"
+		);
 	}
 
 	// The store entry persists while any subscriber remains on the pattern and

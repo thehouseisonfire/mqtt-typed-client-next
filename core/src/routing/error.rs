@@ -1,6 +1,7 @@
 use arcstr::ArcStr;
 use thiserror::Error;
 
+use crate::client::share_group::ShareGroup;
 use crate::client::subscribe_options::SubscribeOptions;
 
 /// Errors when sending messages through channels
@@ -47,5 +48,52 @@ pub enum SubscriptionError {
 		requested: SubscribeOptions,
 		/// The options already established by an earlier active subscriber.
 		established: SubscribeOptions,
+	},
+	/// This topic filter is already subscribed on this connection with a
+	/// different share group (or none). The broker delivers on the bare topic
+	/// with no group marker, so one connection cannot carry two flavors of one
+	/// filter without silently cross-delivering between groups. Join the other
+	/// group from a separate client connection instead.
+	///
+	/// Like [`OptionsConflict`](Self::OptionsConflict), a just-dropped
+	/// subscriber may hold the filter for a brief window (unsubscribe is
+	/// asynchronous), so this can transiently fire even when the caller
+	/// believes the filter is free.
+	#[error(
+		"share-group conflict on '{pattern}': requested {requested:?}, \
+		 established {established:?} — one connection cannot hold two share \
+		 flavors of one filter; use a separate connection"
+	)]
+	ShareGroupConflict {
+		/// The topic filter (MQTT pattern) whose share group collided.
+		pattern: ArcStr,
+		/// The share group this subscribe asked for (`None` = plain).
+		requested: Option<ShareGroup>,
+		/// The share group already established by an earlier active subscriber
+		/// (`None` = plain).
+		established: Option<ShareGroup>,
+	},
+	/// `no_local` was combined with a shared subscription — an MQTT 5 protocol
+	/// error ([MQTT-3.8.3-4]); a compliant broker would disconnect. Rejected
+	/// before any wire traffic.
+	#[error(
+		"`no_local` is not allowed on a shared subscription (filter \
+		 '{pattern}') — MQTT 5 protocol error [MQTT-3.8.3-4]"
+	)]
+	NoLocalOnShared {
+		/// The topic filter (MQTT pattern) the illegal combination was on.
+		pattern: ArcStr,
+	},
+	/// The subscribe pattern's first segment is `$share`. A raw `$share/…`
+	/// pattern subscribes on the wire but never matches locally (messages
+	/// arrive on the bare topic), silently delivering nothing — use
+	/// `.shared(group)` on the subscription builder instead.
+	#[error(
+		"pattern '{pattern}' starts with `$share`: use `.shared(group)` \
+		 instead of a raw `$share/…` pattern"
+	)]
+	SharePrefixInPattern {
+		/// The offending topic pattern.
+		pattern: ArcStr,
 	},
 }
