@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Next release is **0.2.0** — the changes below are breaking (behavior and API).
+
+### Fixed
+- **`$`-topic matching (MQTT §4.7.2).** A topic filter whose first level is a
+  wildcard (`+`/`#`, including named `{id}`/`{id:#}`) no longer matches a topic
+  name whose first level begins with `$` (the reserved `$SYS`/`$share` space). A
+  literal first level (`$SYS/#`) still matches. This is an observable behavior
+  change: a wildcard subscription that previously captured `$SYS/...` telemetry
+  no longer does. A leading-wildcard match against a `$`-topic now returns
+  `TopicMatchError::DollarTopicExclusion`.
+
+### Added
+- **Spec-accurate topic validation (MQTT §4.7.3).** `TopicPath` and
+  `TopicPatternPath` now reject an empty topic or one containing the null
+  character (U+0000) at construction, while accepting all other UTF-8 (spaces
+  and the discouraged-but-legal U+0001..U+001F control range included).
+
+### Changed (breaking)
+- `TopicPath::new` is now fallible: `-> Result<Self, TopicPathError>`. Untrusted
+  inbound topics are validated rather than routed blindly. Wrap call sites with
+  `?`/`unwrap`.
+- Added error variants: `TopicMatchError::{InvalidTopic, DollarTopicExclusion}`
+  and `TopicPatternError::NullChar` (`TopicMatchError` / `TopicPatternError` are
+  not `#[non_exhaustive]`, so exhaustive `match`es must add arms).
+
+### Removed (breaking)
+- Deleted `error::limits` (`MAX_TOPIC_DEPTH`, `MAX_SEGMENT_LENGTH`,
+  `MAX_TOPIC_LENGTH`) and `error::validation` (`validate_topic_path`,
+  `validate_pattern_for_subscription`). They were unused, and their limits and
+  ASCII-only rule contradicted MQTT §4.7.3. If you relied on the constants,
+  inline your own; the validators were no-ops on well-formed input.
+- Dropped the now-orphaned `TopicMatcherError::{EmptyTopicPath, InvalidUtf8}`
+  and `invalid_utf8()`.
+
 ## [0.1.2] - 2026-07-10
 
 ### Added
