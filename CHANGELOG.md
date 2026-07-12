@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Typed RPC services: `serve(handler)`.** An RPC endpoint declared with
+  `response = Reply` gains `client.your_rpc().serve(handler)` — it replaces the
+  hand-written `responder()` + `receive()` + `match` + `respond` loop with a
+  handler that receives the decoded request (owned) and returns the reply; the
+  library drives the loop, publishes the reply, and echoes correlation. Domain
+  errors stay in the reply type (`response = Result<T, E>` → the handler returns
+  the `Result`); there is no second error channel. Requests are handled with
+  bounded concurrency (default 32, each on its own task so a panicking handler
+  never kills the service); tune it with `serve_with(handler, ServeOptions)` —
+  `concurrency_limit(1)` for a handler that drives a single non-shareable
+  resource (a serial port, one device). The returned future is `'static`, so
+  `tokio::spawn(client.your_rpc().serve(handler))` just works; dropping it aborts
+  in-flight handlers. The pull `responder()`/`receive()`/`respond()` API is
+  unchanged and remains the escape hatch for per-request v5 metadata. New public
+  types: `ServeOptions`, `ServeOptionsBuilder`, `ReplyAddress`,
+  `RpcRequest::into_parts`. See `examples/011_rpc_request_response.rs`.
+
+- **Horizontally-scaled RPC services: `serve_shared(group, handler)`.** Combines
+  `serve` with MQTT 5 shared subscriptions (`$share`): the broker load-balances
+  requests across every member of the group, so running N **processes/replicas**
+  scales one typed RPC service — no gateway, no correlation code. **MQTT 5 only**
+  (fails fast with `CapabilityError::RequiresV5` on v4). This is not a work
+  queue: a failed or panicking handler does not redeliver to another member
+  (reliability comes from the caller timing out and retrying), and cross-member
+  ordering is not provided. One responder per client + topic — scale across
+  separate connections/processes, never two serves on one connection. Also
+  available as `responder_shared(group)` for the pull API, and the `serve*` /
+  `responder_shared` family on the static (`YourRpc::serve(&client, ..)`) layer.
+  See `examples/015_rpc_serve_shared.rs`.
+
 - **MQTT 5 shared subscriptions (`$share`).** The subscription builder gains
   `.shared(group)`: the broker load-balances the topic filter across a group,
   delivering each message to exactly one member instead of to every subscriber —

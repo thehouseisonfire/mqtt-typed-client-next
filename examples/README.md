@@ -30,6 +30,7 @@ Jump directly to any example:
 - **[012_mqtt5_properties.rs]** - MQTT 5 PUBLISH Properties
 - **[013_subscribe_options.rs]** - MQTT 5 Subscribe Options (No Local)
 - **[014_shared_subscriptions.rs]** - MQTT 5 Shared Subscriptions (`$share`)
+- **[015_rpc_serve_shared.rs]** - Scaled typed RPC service (`serve_shared`)
 - **[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 - **[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers
 
@@ -297,6 +298,26 @@ cargo run --example 010_connection_state
 
 **Topic pattern:** `jobs/queue`
 
+### <a id="015_rpc_serve_sharedrs---scaled-typed-rpc-service"></a>**[015_rpc_serve_shared.rs]** - Scaled typed RPC service (`serve_shared`)
+**What it demonstrates:**
+- `client.your_rpc().serve(handler)`: an RPC endpoint as a service — the handler
+  returns the reply, the library drives the loop and publishes it
+- `serve_shared(group, handler)`: two worker instances (separate connections)
+  in one group, the broker splitting a batch of requests across them
+- A handler reaching shared state (a device registry) with the standard
+  clone-into-closure-then-into-`async move` shape
+
+**Key concepts:**
+- MQTT 5 only; scale by running N **processes/replicas**, not two serves on one
+  connection
+- Not a work queue: a failed handler does not redeliver to another member;
+  reliability is the caller's timeout + retry, and cross-member ordering is not
+  provided
+- Bounded concurrency by default (32); `ServeOptions::concurrency_limit(1)` for
+  a handler bound to a single non-shareable resource
+
+**Topic pattern:** `devices/{device_id}/rpc/read_temp`
+
 ### <a id="100_all_serializers_demors---complete-serializer-test-suite"></a>**[100_all_serializers_demo.rs]** - Complete Serializer Test Suite
 **What it demonstrates:**
 - Full publish/subscribe cycle testing for all 8 available serializers
@@ -509,5 +530,6 @@ here. Must be a full absolute GitHub URL (no link transform on docs.rs).
 [012_mqtt5_properties.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/012_mqtt5_properties.rs
 [013_subscribe_options.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/013_subscribe_options.rs
 [014_shared_subscriptions.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/014_shared_subscriptions.rs
+[015_rpc_serve_shared.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/015_rpc_serve_shared.rs
 [100_all_serializers_demo.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/100_all_serializers_demo.rs
 [102_multi_serializer_macro.rs]: https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/102_multi_serializer_macro.rs

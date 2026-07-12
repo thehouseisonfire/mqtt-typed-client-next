@@ -165,7 +165,7 @@ exposed via `Mqtt5Meta` on the received message.
 
 ### Typed request/response (RPC)
 
-Declare a reply type once and get a typed `call` / `responder` pair — the v5
+Declare a reply type once and get a typed `call` / `serve` pair — the v5
 `response_topic` + `correlation_data` plumbing is handled for you:
 
 ```rust,ignore
@@ -176,18 +176,20 @@ struct GetTemp { device_id: String, payload: TempQuery }
 let rpc = client.rpc().await?;
 let reply: TempReply = rpc.get_temp().call("sensor-42", &query).await?;
 
-// responder
-let mut responder = client.get_temp().responder().await?;
-while let Some(ReceiveEvent::Message(req)) = responder.receive().await {
-    req.respond(&TempReply { value: 21.5 }).await?;
-}
+// server: `serve` runs the loop and publishes the reply — the handler just
+// returns it (a pull `responder()` / `receive()` API is also available)
+client.get_temp().serve(|req: GetTemp| async move {
+    TempReply { value: read_sensor(&req.device_id).await }
+}).await?;
 ```
 
 Remote application errors are the reply type's own concern —
 `response = Result<Reply, MyError>` — distinct from `RequestError` (timeout /
-transport / decode). See `examples/011_rpc_request_response.rs`. More v5
-(subscribe options, shared subscriptions) is tracked in
-[docs/ROADMAP_v5.md](docs/ROADMAP_v5.md).
+transport / decode). Scale a service across N instances by running each with
+`serve_shared("group", handler)` — MQTT 5 shared subscriptions load-balance
+requests across the group (requires a v5 connection). See
+`examples/011_rpc_request_response.rs` and `examples/015_rpc_serve_shared.rs`.
+More v5 is tracked in [docs/ROADMAP_v5.md](docs/ROADMAP_v5.md).
 
 ## Examples
 
@@ -203,6 +205,7 @@ See [examples/](https://github.com/holovskyi/mqtt-typed-client/tree/main/example
 - `007_custom_patterns.rs` - Custom topic patterns
 - `008_modular_example.rs` - Modular application structure
 - `011_rpc_request_response.rs` - Typed request/response (RPC) over MQTT 5
+- `015_rpc_serve_shared.rs` - Scaled typed RPC service (`serve_shared`)
 - `102_multi_serializer_macro.rs` - Per-topic custom serializers
 
 Run examples:

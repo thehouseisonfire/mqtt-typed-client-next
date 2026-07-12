@@ -13,15 +13,18 @@
 //!
 //! RPC is **MQTT 5 only** — the connection URL sets `protocol=5`.
 //!
-//! Both sides run in one process: a server task hosts the two responders, and
+//! Both sides run in one process: two server tasks host the responders, and
 //! the main task is the caller. The facade is the headline surface:
-//! `rpc.get_temp().call(..)` mirrors `client.get_temp().publish(..)`.
+//! `rpc.get_temp().call(..)` mirrors `client.get_temp().publish(..)`, and
+//! `client.get_temp().serve(handler)` turns a whole `responder()` + `receive()`
+//! + `match` + `respond` loop into a handler that just returns the reply.
 
 mod shared;
 
 use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, ReceiveEvent};
+use mqtt_typed_client::{BincodeSerializer, MqttClient, MqttClientError};
 use mqtt_typed_client_macros::mqtt_topic;
+use tokio::task::JoinHandle;
 
 // ---- GetTemp: parameterized request, plain reply -------------------------
 
@@ -64,45 +67,46 @@ struct Divide {
 	payload: DivRequest,
 }
 
-/// Host both responders. Each `responder()` opens its own subscription; the loop
-/// is the library's normal `receive()` idiom.
-async fn serve(client: MqttClient<BincodeSerializer>) {
-	let mut temps = client
-		.get_temp()
-		.responder()
-		.await
-		.expect("get_temp responder");
-	let mut divides =
-		client.divide().responder().await.expect("divide responder");
-
-	loop {
-		tokio::select! {
-			Some(event) = temps.receive() => {
-				if let ReceiveEvent::Message(request) = event {
-					// `request` derefs to `GetTemp`: `device_id` + `payload`.
-					println!(
-						"  [server] get_temp for '{}' in {}",
-						request.device_id, request.payload.unit
-					);
-					let reply = TempReply { value: 21.5, unit: request.payload.unit.clone() };
-					let _ = request.respond(&reply).await;
-				}
+/// Host both endpoints as services. `serve(handler)` replaces the manual
+/// `responder()` + `receive()` + `match` + `respond` loop: the handler receives
+/// the decoded request (owned — `GetTemp` / `Divide`, not an `RpcRequest`) and
+/// returns the reply; the library drives the loop, publishes the reply, and
+/// echoes correlation. The `serve` future is `'static`, so each spawns directly.
+fn spawn_services(
+	client: MqttClient<BincodeSerializer>,
+) -> [JoinHandle<Result<(), MqttClientError>>; 2] {
+	let temps =
+		tokio::spawn(client.get_temp().serve(|request: GetTemp| async move {
+			println!(
+				"  [server] get_temp for '{}' in {}",
+				request.device_id, request.payload.unit
+			);
+			TempReply {
+				value: 21.5,
+				unit: request.payload.unit,
 			}
-			Some(event) = divides.receive() => {
-				if let ReceiveEvent::Message(request) = event {
-					let DivRequest { numerator, denominator } = request.payload;
-					let reply = if denominator == 0.0 {
-						Err(DivError { message: "division by zero".to_string() })
-					} else {
-						Ok(numerator / denominator)
-					};
-					println!("  [server] divide {numerator} / {denominator} -> {reply:?}");
-					let _ = request.respond(&reply).await;
-				}
-			}
-			else => break,
-		}
-	}
+		}));
+	let divides =
+		tokio::spawn(client.divide().serve(|request: Divide| async move {
+			let DivRequest {
+				numerator,
+				denominator,
+			} = request.payload;
+			// The handler returns `Result<f64, DivError>` because `response =`
+			// declared it — the domain error is just the return value.
+			let reply = if denominator == 0.0 {
+				Err(DivError {
+					message: "division by zero".to_string(),
+				})
+			} else {
+				Ok(numerator / denominator)
+			};
+			println!(
+				"  [server] divide {numerator} / {denominator} -> {reply:?}"
+			);
+			reply
+		}));
+	[temps, divides]
 }
 
 #[tokio::main]
@@ -122,8 +126,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 			})?;
 	println!("- Connected\n");
 
-	// Server task hosts the responders.
-	let server = tokio::spawn(serve(client.clone()));
+	// Server tasks host the endpoints as services.
+	let services = spawn_services(client.clone());
 
 	// Set this client up as an RPC requester (one shared response topic + a
 	// reply-dispatch task). Clone the handle to share it across tasks.
@@ -168,7 +172,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		| Err(e) => println!("[client] divide 1/0 -> Err({})", e.message),
 	}
 
-	server.abort();
+	for service in services {
+		service.abort();
+	}
 	connection.shutdown().await?;
 	println!("\n- Goodbye!");
 	Ok(())
