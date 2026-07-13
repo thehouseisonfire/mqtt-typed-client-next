@@ -2,8 +2,16 @@
 
 *Design doc for the flagship feature of the v5 launch (ROADMAP_v5.md §3c).
 Internal working doc; `docs/` is excluded from the published package, so
-internal module paths are referenced freely. Status: DESIGN, nothing
-implemented.*
+internal module paths are referenced freely.*
+
+*Status: IMPLEMENTED / as shipped. The design below records the decisions and
+their rationale; every section has been reconciled with the shipped code
+(`core/src/client/rpc/`, `macros/src/`). Where the first-draft plan deferred a
+feature that later shipped — `serve`/`serve_with`, shared-subscription
+responder groups (`serve_shared`), and handler-execution timeout — the
+relevant section now says so. Sections still written in the proposing
+("we will…") voice are kept as the historical design record; the file:line
+references point at the real code so any drift is checkable.*
 
 ## 0. Summary of decisions
 
@@ -109,7 +117,7 @@ example uses, rather than inventing a callback registration style:
 let mut responder = client.get_temp().responder().await?;
 
 while let Some(event) = responder.receive().await {
-	if let RpcEvent::Request(request) = event {
+	if let ReceiveEvent::Message(request) = event {
 		// `request.device_id`, `request.payload` etc. via Deref to `GetTemp`
 		// (topic params parsed, payload deserialized -- the normal
 		// `FromMqttMessage` path).
@@ -123,9 +131,10 @@ while let Some(event) = responder.receive().await {
 ```
 
 A `serve(|req| async { .. })` convenience wrapper (auto-spawned handler per
-request) is a natural follow-up but is NOT in the first release (§8): the
-receive loop is this library's established idiom and the primitive the wrapper
-would be built on.
+request) SHIPPED on top of this loop (§7, §8): the receive loop is the
+primitive it is built on, and `serve` adds bounded concurrency (a `Semaphore` +
+`JoinSet`) plus an optional per-request handler timeout. Example 011 uses
+`client.get_temp().serve(handler)`.
 
 ### What each side does on the wire
 
@@ -252,12 +261,14 @@ This mild asymmetry (caller via `rpc.get_temp()`, responder via
 topic, a responder does not, and forcing the server through `client.rpc()`
 would open a response-topic subscription it never uses.
 
-New generated names (`call`, `call_with`, `responder`) follow the existing
-`publish` / `publish_with` / `get_publisher` naming rhythm. All core types
-below (`MqttRpcCaller`, `MqttRpcResponder`, `RpcEvent`, `RpcRequest`,
-`CallOptions`, `RpcOptions`, `RequestError`) are NEW, proposed to live in
-`core/src/client/rpc/` (`caller.rs`, `responder.rs`, `options.rs`,
-`error.rs`), exported from `mqtt_typed_client_core` like their peers.
+New generated names (`call`, `call_with`, `responder`, plus the `serve` /
+`serve_with` and shared-subscription `responder_shared` / `serve_shared` /
+`serve_shared_with` families that shipped alongside — §8) follow the existing
+`publish` / `publish_with` / `get_publisher` naming rhythm. The core types live
+in `core/src/client/rpc/` (`caller.rs`, `responder.rs`, `options.rs`,
+`error.rs`), exported from `mqtt_typed_client_core` like their peers:
+`MqttRpcCaller`, `MqttRpcResponder`, `RpcEvent`, `RpcRequest`, `ReplyAddress`,
+`PendingReply`, `CallOptions`, `RpcOptions`, `ServeOptions`, `RequestError`.
 
 ## 3. Correlation registry and the caller handle
 
@@ -310,9 +321,11 @@ MQTT 5 pattern and is what `correlation_data` exists for.
   it to, since two processes could reuse a client_id briefly across restarts
   while replies are in flight. Instead: 64-bit entropy from
   `std::collections::hash_map::RandomState` (hashing a fresh `RandomState` is
-  the standard no-new-dependency entropy source) combined with a process-wide
-  `AtomicU64` counter, hex-encoded. No `uuid`/`rand` dependency; if we ever
-  want prettier ids, `uuid` v4 is an acceptable swap.
+  the standard no-new-dependency entropy source) combined with the process id
+  and a process-wide `AtomicU64` counter, hex-encoded
+  (`{entropy:016x}{pid:x}{sequence:x}`, `caller.rs:308-317`). No `uuid`/`rand`
+  dependency; if we ever want prettier ids, `uuid` v4 is an acceptable swap.
+  (See §11a for why this is not a secret.)
 - Routing: the response topic is a concrete topic (no wildcards), so the
   existing trie routes it like any subscription. The caller consumes the
   crate-internal raw layer
@@ -345,13 +358,14 @@ surface.
   unique response topic, so the token only needs uniqueness within one caller;
   a monotone counter gives that plus never-reused tokens for the lifetime of
   the caller (no ABA with late replies). No randomness needed at call time.
-- Registry: `Mutex<HashMap<u64, oneshot::Sender<ReplyPayload>>>`
-  (`std::sync::Mutex`; every critical section is an insert/remove, never held
-  across `.await`). `ReplyPayload` carries the raw `Bytes` payload plus
-  `Arc<MessageMeta>`; deserialization happens on the awaiting caller side,
-  where the concrete response type is known. This keeps the registry fully
-  type-erased: one registry serves every RPC endpoint type on the client, and
-  different endpoints with different response types coexist.
+- Registry: `Arc<Mutex<HashMap<u64, oneshot::Sender<Arc<Bytes>>>>>`
+  (`caller.rs:51`; `std::sync::Mutex`, every critical section is an
+  insert/remove, never held across `.await`). The sender carries only the raw
+  payload `Bytes` (as `Arc<Bytes>`) — no `MessageMeta` is forwarded to the
+  caller. Deserialization happens on the awaiting caller side, where the
+  concrete response type is known. This keeps the registry fully type-erased:
+  one registry serves every RPC endpoint type on the client, and different
+  endpoints with different response types coexist.
 - Dispatch task (spawned by `client.rpc()`): loop over the raw subscriber;
   for each message, read `meta.v5.correlation_data`, parse the 8 bytes,
   `remove()` the sender, `send()` the payload. Replies with a missing,
@@ -494,7 +508,7 @@ Responder-side events reuse the shipped `ReceiveEvent` vocabulary:
 ```rust
 pub type RpcEvent<T, PayloadT, ReplyT, F> = ReceiveEvent<
 	RpcRequest<T, ReplyT, F>,                                    // Message ->
-	DecodeFailure<<F as MessageSerializer<PayloadT>>::DeserializeError>,
+	MessageConversionError<<F as MessageSerializer<PayloadT>>::DeserializeError>,
 >;
 ```
 
@@ -550,31 +564,51 @@ fails cleanly rather than mis-routing.
 - **Responder concurrency:** the receive loop is sequential by default (the
   library's normal subscriber model); a user opts into parallelism by
   `tokio::spawn`-ing per request, which works because `RpcRequest` is owned
-  and `Send`. The future `serve` helper (§8) would package exactly that.
+  and `Send`. The `serve` / `serve_with` helper (§8) packages exactly that,
+  with bounded concurrency via a `Semaphore` + `JoinSet`
+  (`responder.rs:251-369`).
 
 ## 8. Open questions / deferred
 
-- **`serve(handler)` convenience** (auto-spawn per request): deferred; the
-  receive loop is the primitive and the library's established idiom.
+*(Several items below shipped after the first draft; they are marked
+**IMPLEMENTED** and kept here so the deferral rationale and the eventual
+resolution stay together.)*
+
+- **`serve(handler)` convenience** (auto-spawn per request): **IMPLEMENTED**
+  (`responder.rs:251` `serve`, `:261` `serve_with`). The receive loop remains
+  the primitive; `serve` layers a `Semaphore`-bounded `JoinSet` (default
+  concurrency 32) with per-request panic containment on top.
 - **Pattern-override entry points:** plain topics have `get_publisher_to` /
   `with_pattern`; the RPC surface has no `call_to` / responder-with-pattern
   analogue. Intentionally omitted in v1.
 - **Streaming / multi-response RPC:** deferred; needs a different correlation
   lifecycle (entry not removed on first reply) and a stream-typed return.
-- **Server-side execution timeout / request expiry:** deferred; `CallOptions`
-  can later set `message_expiry` on the request so stale requests die at the
-  broker, but the semantics need their own note.
+- **Server-side execution timeout:** **IMPLEMENTED** as
+  `ServeOptions::handler_timeout` (`options.rs:218,298`), enforced via
+  `tokio::time::timeout` inside `serve_with` (`responder.rs:274,309-330`). The
+  broker-side variant — `message_expiry` on the request so stale requests die
+  at the broker before a handler ever runs — is still deferred and needs its
+  own note.
 - **Reply status codes via `user_properties`:** deferred; `response =
   Result<T, E>` covers typed remote errors without wire conventions.
-- **QoS defaults:** ship with request and reply at QoS 1 (at-least-once fits
-  "I expect an answer"; QoS 0 requests silently vanish, QoS 2 buys little
-  since callers must be idempotent-tolerant under timeout-retry anyway).
-  Overridable per call (`CallOptions::qos`) and per responder
-  (`respond_with`). Not deferred, but flagged since it is a judgment call.
-- **Load-balanced responder groups:** natural synergy with shared
-  subscriptions (`$share`, ROADMAP §3d): a responder group is
-  `$share/workers/devices/+/rpc/get_temp`. Deferred until §3d lands; the
-  responder API needs no change for it.
+- **QoS defaults:** the *request* defaults to QoS 1 (`CallOptions` default
+  `QoS::AtLeastOnce`, `options.rs:124`; at-least-once fits "I expect an answer",
+  QoS 0 requests silently vanish, QoS 2 buys little since callers must tolerate
+  timeout-retry anyway), and the caller's response-topic subscription defaults
+  to QoS 1 too (`RpcOptions::response_qos`, `options.rs:48`). The *reply
+  publish* is NOT pinned to QoS 1: `respond` publishes with a default
+  `PublishOptions` whose `qos` is `None` (`publish_options.rs:26`), so it
+  inherits the publisher's default QoS unless the responder sets it explicitly
+  via `respond_with`. Request QoS is overridable per call (`CallOptions::qos`).
+  Flagged since it is a judgment call.
+- **Load-balanced responder groups:** **IMPLEMENTED** on top of shared
+  subscriptions (`$share`): a responder group subscribes to
+  `$share/workers/devices/+/rpc/get_temp`. This did require new API, contrary to
+  the original "no change needed" guess — a `*_shared` method family was added:
+  `MqttRpcResponder::new_shared` (`responder.rs:92`), `ShareGroup`, and the
+  generated `responder_shared` / `serve_shared` / `serve_shared_with`
+  (`codegen.rs:602-668`, facade `codegen_typed_client.rs:226-258`). See
+  `examples/015_rpc_serve_shared.rs`.
 
 ## 9. Implementation map (for the eventual plan, not part of this design's scope)
 
@@ -589,15 +623,19 @@ fails cleanly rather than mis-routing.
   `Punctuated<syn::Expr, Comma>` grammar with a custom `syn::parse::Parse`
   impl (`LitStr` pattern, then flag idents or `ident = <value>`; `response =`
   and `serializer =` values parsed as full `syn::Type`); `analysis.rs`
-  untouched; `codegen.rs`: generate the static `call`/`call_with`/`responder`
-  (reusing `get_publisher_method_params` / `get_topic_format_and_args`) and
-  suppress the plain publish/subscribe surface when `response =` is present
-  unless re-enabled by the flags (§2);
-  `codegen_typed_client.rs`: the facade -- `responder()` on `GetTempClient<F>`
-  plus a `GetTempRpcExt` ext trait for `MqttRpcCaller<F>` yielding
-  `GetTempCaller<F>` (mirrors the existing `GetTempExt` / `client.get_temp()`).
-- Example `01x_rpc.rs` (requester + responder in one binary, the ping-pong
-  shape of `001`).
+  untouched; `codegen.rs`: generate the static
+  `call`/`call_with`/`responder` — and the `responder_shared` / `serve` /
+  `serve_with` / `serve_shared` / `serve_shared_with` methods that shipped
+  alongside (`codegen.rs:585-668`) — (reusing `get_publisher_method_params` /
+  `get_topic_format_and_args`) and suppress the plain publish/subscribe surface
+  when `response =` is present unless re-enabled by the flags (§2);
+  `codegen_typed_client.rs`: the facade -- `responder()` (and `serve*`) on
+  `GetTempClient<F>` plus a `GetTempRpcExt` ext trait for `MqttRpcCaller<F>`
+  yielding `GetTempCaller<F>` (mirrors the existing `GetTempExt` /
+  `client.get_temp()`).
+- Examples: `examples/011_rpc_request_response.rs` (requester + responder in one
+  binary, the ping-pong shape of `001`) and `examples/015_rpc_serve_shared.rs`
+  (shared-subscription worker group).
 
 ## 10. Interop and serializer neutrality
 
@@ -655,3 +693,100 @@ serializer" guide) is a library-wide decision deferred to the very end and
 tracked in `ROADMAP_v5.md` §4b, not an RPC concern; RPC just inherits whatever
 serializer the topic uses. (An earlier draft named `wincode` as a successor
 default; that was rejected — stay on bincode.)
+
+## 11. Security and reliability model (as shipped)
+
+Consolidates the trust and failure-behavior notes previously scattered across
+§3 and §10 into one authoritative statement, verified against the shipped code
+(`core/src/client/rpc/caller.rs`, `async_client.rs`,
+`routing/subscription_manager.rs`).
+
+### 11a. Reply-topic integrity: trust the broker's ACLs
+
+**The correlation layer provides addressing, NOT authentication.** Neither of
+the two v5 primitives is a capability token:
+
+- The **response topic** is `rpc/reply/{instance_id}`. `instance_id` carries
+  64-bit entropy (`RandomState` + PID + process counter, hex-encoded,
+  `caller.rs:308-317`), so it is not trivially enumerable *blind* — but it is
+  emphatically NOT a secret. It travels in plaintext in every request's
+  `response_topic` property, and leaks through broker logs, packet capture, and
+  shared-subscription diagnostics.
+- The **correlation token** is a monotone `AtomicU64` starting at 0
+  (`caller.rs:150-163`), serialized as 8 big-endian bytes. It is trivially
+  guessable by design — uniqueness within a caller is all it needs, because the
+  unique response topic already separates callers (§3, §4).
+
+**Consequence — the spoofed-reply vector.** Any principal that can (a) learn a
+caller's response topic and (b) obtain publish rights on it can inject a forged
+reply with a guessed token; if that payload happens to decode as the declared
+response type, the caller accepts it as genuine. There is no signature, nonce,
+or sender check on the reply path. **Reply-topic integrity therefore rests
+entirely on broker ACLs:** deployments that care must restrict publish rights on
+the `rpc/reply/*` namespace (or a custom `response_topic_prefix`) to trusted
+principals. This is a deliberate consequence of the "no `rand`/`uuid`
+dependency" decision (§3); swapping the token for an unguessable random value
+(uuid v4 / a CSPRNG) would harden (b) against blind guessing but not (a) topic
+disclosure, and is an acceptable future swap if a threat model demands it.
+
+**What the design DOES defend against**, independent of ACLs:
+
+- **Hostile/malformed peer `response_topic` (responder side).** `respond`
+  publishes via `client.get_publisher::<Reply>(&response_topic)`
+  (`responder.rs:463-476`), which applies the standard wildcard/empty-topic
+  validation, so a crafted reply topic fails cleanly at one validation point
+  rather than mis-routing.
+- **Non-RPC traffic on the request topic.** A publish lacking
+  `response_topic`/`correlation_data` is skipped with a `warn!`
+  (`responder.rs:150-159`), so a stray publisher cannot drive a phantom handler
+  invocation.
+- **Registry poisoning by malformed tokens.** Replies with a missing,
+  malformed (≠ 8 bytes), or unknown token are dropped with a `debug!`
+  (`caller.rs:242-302`); an unknown token is the expected benign late-reply
+  case and cannot mis-deliver, since tokens are monotone and never reused
+  within a caller.
+
+Interop note: the token layout is a *private* convention — a foreign responder
+echoes `correlation_data` verbatim and never parses it (§10), so none of the
+above weakens or depends on cross-language behavior.
+
+### 11b. Behavior across reconnects
+
+RPC state spans two independent layers, and only the wire layer is disturbed by
+a reconnect:
+
+- **Wire layer (SUBSCRIBE packets).** rumqttc does NOT re-subscribe on its own.
+  Our event loop does: on `CONNACK` with `session_present=false` it calls
+  `subscription_manager.resubscribe_all()` (`async_client.rs:229-246`), which
+  replays every active pattern — including the response topic — via
+  `handle_resubscribe_all` (`subscription_manager.rs:642-690`). With
+  `session_present=true` it replays nothing and relies on the broker. The
+  default `SessionPolicy::CleanPerConnection` yields `session_present=false`, so
+  by default our manual re-SUBSCRIBE is the path that runs;
+  `SessionPolicy::Resume`/`ResumeFor` (v5) hand the job to the broker instead.
+- **In-memory layer (`TopicRouter` + the caller's `Subscriber` channel + the
+  dispatch task).** Survives reconnects untouched.
+
+**Therefore a transient disconnect does NOT tear down a caller.** The dispatch
+loop's `Subscriber::recv()` returns `None` — the only path that drains the
+registry and wakes every pending call with `CallerClosed`
+(`caller.rs:283-292`) — solely on *full* connection teardown: a broker
+DISCONNECT, an explicit `shutdown()`, or `MaxErrorsExceeded` (10 consecutive
+poll errors, `async_client.rs:316-344`). A transient drop-and-reconnect leaves
+the channel alive and `recv()` simply parked. The observable effects:
+
+- **In-flight calls during the gap** fail on their own `Timeout`
+  (`caller.rs:210-227`), NOT `CallerClosed`. The request message is not
+  retracted (MQTT has no unsend), so the responder may still execute — same
+  caveat as any timeout (§4).
+- **Calls issued after the reconnect** work normally once `resubscribe_all` has
+  re-established the response-topic SUBSCRIBE; the caller handle, registry, and
+  dispatch task are the same instances as before the drop.
+- **A `Lagged` on the response channel** (backpressure, not disconnect) drops
+  those replies (`caller.rs:268-272`); their callers surface it as `Timeout`.
+
+Failure surface worth flagging (unchanged from §3): if the broker *rejects* the
+response-topic SUBSCRIBE on (re)connect — e.g. an ACL that forbids
+`rpc/reply/*` — there is no direct diagnostic on the caller; every call simply
+times out, and the only signal is the connection-level `SubAckObserved`
+`warn!`. Until Track B correlation lands there is no better surface.
