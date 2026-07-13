@@ -275,14 +275,15 @@ source-level; otherwise → local buffer→grace→drop).
 0. **Neutralize the internal wire types** (prerequisite; mechanical; independently
    shippable). `PublishPropsWire`, `build_v5_filter`, send-side properties → mirror
    the neutral `Mqtt5Meta`. Move the v4-capability check off the rumqttc type.
-1′. **Prototype the deferred-ack consumer half on rumqttc** (parallelizable; does
-   NOT wait on the trait extraction or on mqtt5). Build the no-drop delivery mode
-   (block/backpressure instead of `buffer→grace→drop`) + the `AckToken` surface on
-   top of rumqttc's existing `set_manual_acks`, and validate the §4a
-   connection-wide-window semantics. This de-risks the API shape before mqtt5's
-   verified token lands (that token is gated on the maintainer's TLA+ model — slow,
-   §9). Caveat: robust at-least-once wants the -next fork's session/collision fixes
-   (see RUMQTTC_NEXT_AUDIT), so treat upstream-rumqttc as prototype-only for this.
+1′. **~~Prototype the deferred-ack consumer half on rumqttc~~ — DEFERRED
+   (2026-07-13).** Plan reviewed and kept in §5a, but implementation is shelved:
+   robust at-least-once is prototype-grade only on upstream rumqttc (§5a), so this
+   would be a sizeable feature + refactor whose production form belongs to the
+   -next fork / mqtt5 anyway. Its only unique value is early API-shape de-risking,
+   which the maintainer's own TLA+ model also provides. **Decision: wait for the
+   -next fork's verified manual acks / mqtt5's verified `AckToken` and build
+   deferred ack directly against that,** rather than build a throwaway on upstream
+   now. Revisit only if we need a working example ahead of upstream.
 1. **Prototype the mqtt5 event-loop adapter** (§6 #1) — validate that
    `poll() -> BackendEvent` is the right LCD before freezing the trait.
 2. **Extract `MqttBackend`/`MqttEventSource`/`MqttBackendFactory`**, rumqttc as the
@@ -291,6 +292,12 @@ source-level; otherwise → local buffer→grace→drop).
 4. **no_std runtime abstraction** — much later, separate (§7).
 
 ## 5a. Deferred-ack consumer-half plan (rumqttc prototype — step 1′)
+
+> **STATUS: DEFERRED (2026-07-13).** This plan is recorded for when we build
+> deferred ack for real, but the rumqttc prototype is shelved — we will build it
+> directly against the -next fork / mqtt5 verified token instead of a throwaway on
+> upstream (see §5 step 1′). The analysis, corrections, and open decision below
+> remain the reference for that future work.
 
 Analysis + adversarial review done 2026-07-13 (Fable 5 proposal → Opus critic).
 The core mechanism is **verified sound against rumqttc 0.25.1**; the corrections
