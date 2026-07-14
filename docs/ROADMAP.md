@@ -40,14 +40,30 @@
   **additive third `BackendClient` arm** on the 0.4 foundation, filling the reserved
   `AckNotice` / `PublishReceipt::Tracked` / `SubscriptionGranted` slots — **no semver break**.
   Blocked on the fork reaching crates.io (see PLAN_0.4.md §"Ack track"); fallback ladder
-  own-publish ≫ mqtt5.
+  own-publish ≫ mqtt5. User-visible payoff beyond the acks themselves: this track is
+  also what enables **end-to-end backpressure** (deferring the inbound ack so a slow
+  consumer stops dropping messages under QoS ≥ 1 — see the backpressure item below and
+  the `SubscriptionConfig` rustdoc) and a **direct RPC reply-topic-rejection diagnostic**
+  (surfacing *which* SUBSCRIBE the broker refused, instead of the current
+  every-call-times-out symptom documented on `MqttClient::rpc`).
 
 ## Performance & Optimization
 
 - [ ] **Smart protocol compression support**  
   Implement adaptive compression based on message type and size. Use compositional approach separating serialization and compression layers for maximum flexibility.
 
-- [ ] **Advanced backpressure handling is planned for future releases**
+- [ ] **End-to-end backpressure (deferred inbound ack)** (backend-gated — the ack track)
+  Per-subscription backpressure today is buffer → grace → **local drop**
+  (`SubscriptionConfig`, `subscription_manager.rs`), and the drop happens *after*
+  the backend has already acked the message to the broker — so under QoS ≥ 1 a
+  drop silently weakens at-least-once *delivery to the application* (the broker
+  considers the message delivered and will not resend). The proper fix is to
+  defer the inbound ack until the application consumes, turning a local drop into
+  true end-to-end backpressure: the broker holds the message instead of the
+  client dropping it. This needs the tracked-notice backend from the ack track
+  above (a `DeferredAck` token), so it is backend-gated — not doable on upstream
+  rumqttc's auto-ack. Until it lands, the local-drop-vs-QoS semantics are
+  documented on the `SubscriptionConfig` rustdoc.
 
 - [ ] **Deserialize-once for identically-typed subscribers** (low priority)
   When N subscribers match the *same concrete topic* with the *same* payload
@@ -151,3 +167,52 @@
 
 - [ ] **Consider using other low-level MQTT libraries**  
   Explore alternatives to rumqttc for different use cases.
+
+## RPC Hardening & Safety
+
+*Non-launch-blocking follow-ups on the shipped RPC surface (`DESIGN_RPC.md`).
+None is a bug; each closes a footgun/diagnostic gap where the "type-safe, no
+surprises" story does not yet cover a common mistake. The two proper fixes for
+the ack-related symptoms are backend-gated (the ack track above); the three
+below are self-contained and not.*
+
+- [ ] **Unguessable RPC correlation token** (RPC hardening, no new dep)
+  The reply-correlation token is a per-caller monotone `AtomicU64` from 0
+  (`caller.rs:150-163`), 8 BE bytes on the wire — trivially guessable *by design*
+  (uniqueness within a caller is all it needs; the unique response topic
+  separates callers). Combined with a non-secret response topic, a principal with
+  publish rights on `rpc/reply/*` can inject a forged reply that, if it decodes as
+  the response type, is accepted (`DESIGN_RPC §11a`). Harden the *blind-guessing*
+  half of that vector by seeding the token from the std `RandomState` entropy
+  source **already used for `instance_id`** (`caller.rs:308-317`) instead of a
+  counter — **no `rand`/`uuid` dependency** (verified absent from the tree; the
+  `RandomState` source rides `std`). Does not fix topic disclosure — only
+  unguessability; reply-topic integrity ultimately still rests on broker ACLs.
+  Small, self-contained.
+
+- [ ] **Guard against accidental broadcast responders** (RPC safety / DX)
+  Two plain `responder()` / `serve()` on the same request topic both receive
+  every request (normal MQTT fan-out), both run the handler (duplicated work,
+  possibly duplicated side effects), and both reply — the caller silently keeps
+  the first reply and drops the second (`caller.rs:253-266`). The load-balanced
+  intent is `responder_shared` / `serve_shared` (`$share`), but nothing steers a
+  user there. Minimum: loud rustdoc on `responder()`/`serve()` ("multiple
+  instances on one topic broadcast; for a worker pool use the `*_shared` family").
+  Stronger (design TBD): a `debug!`/runtime hint, since the footgun is invisible
+  at compile time — the macro generates both surfaces identically. This is the one
+  place the library's "type-safe, no footguns" story does not cover a common
+  mistake.
+
+- [ ] **RPC idempotency key for at-least-once execution** (RPC reliability, 0.5 design)
+  A request defaults to QoS 1 and is not retracted on timeout (MQTT has no
+  unsend), so a caller that times out and retries can make the handler run ≥ 1
+  times, possibly concurrently (`DESIGN_RPC §4`). The correlation token does
+  **not** identify "the same logical request across retries" — a retry is a fresh
+  `call` with a fresh token — so the library cannot dedup on its own. Proposed:
+  (a) let the caller attach a stable idempotency key via `CallOptions` (v5 user
+  property); (b) surface it on `RpcRequest`; (c) optional dedup (LRU + TTL) inside
+  `serve`. Additive, no wire change. Pair with a user-facing note that RPC over
+  MQTT is at-least-once *execution* on retry (today only in `DESIGN_RPC §4`).
+  Full exactly-once stays out of scope (application-level state). Optional
+  companion knob: `CallOptions::message_expiry` (v5) to bound staleness
+  broker-side (`DESIGN_RPC §8`).

@@ -72,6 +72,21 @@ type TopicRouterType<T> = TopicRouter<SubscriberEntry<T>>;
 ///    messages are dropped (never reordered). Every drop increments a
 ///    per-subscriber counter exposed via `dropped_messages()`.
 ///
+/// **Interaction with QoS (important).** This drop is *local* and happens
+/// **after** the backend has already acknowledged the message to the broker at
+/// the protocol layer. So for a `QoS::AtLeastOnce` / `ExactlyOnce` subscription
+/// a drop here silently weakens the end-to-end guarantee: the broker considers
+/// the message delivered (it saw the PUBACK) and will not resend, yet the
+/// application never observes it. Backpressure therefore trades at-least-once
+/// *delivery to the application* for per-subscriber isolation and bounded
+/// memory — a deliberate choice so one slow consumer cannot stall the
+/// connection or exhaust memory, but one that a `QoS::AtLeastOnce` caller must
+/// be aware of. Watch `dropped_messages()` and size `channel_capacity` for the
+/// consumer's real throughput when this matters. True end-to-end backpressure
+/// (deferring the ack until the application consumes, so the broker holds the
+/// message instead of the client dropping it) is gated on the
+/// pluggable-backend / ack-correlation work tracked as roadmap "Track B".
+///
 /// This type is `#[non_exhaustive]`: further subscription options land
 /// additively. Construct it via [`SubscriptionConfig::default`] and adjust
 /// fields, or use the builder methods on the subscription builder.

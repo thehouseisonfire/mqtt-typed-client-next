@@ -434,6 +434,18 @@ where F: Default + Clone + Send + Sync + 'static
 	/// [`CapabilityError::RequiresV5`](crate::CapabilityError) on a v4 connection.
 	/// `Clone` the returned handle to share it; calling `rpc()` again opens a
 	/// second subscription and dispatch task.
+	///
+	/// # Diagnosing "every call times out"
+	///
+	/// All calls on this caller share one response-topic subscription
+	/// (`rpc/reply/{instance_id}`, or the prefix you set via [`RpcOptions`]). If
+	/// the broker *rejects* that SUBSCRIBE — most often a broker ACL that forbids
+	/// the `rpc/reply/*` namespace — there is no direct error here; instead **every**
+	/// call subsequently times out. The only signal is the connection-level
+	/// `SubAckObserved` `warn!`. So if all RPC calls start timing out at once,
+	/// check the broker ACLs on the reply topic (and that log line) before
+	/// suspecting the responder. Addressable per-subscription ack correlation,
+	/// which would surface this rejection directly, is roadmap "Track B".
 	pub async fn rpc(&self) -> Result<MqttRpcCaller<F>, MqttClientError> {
 		self.rpc_with(RpcOptions::default()).await
 	}
