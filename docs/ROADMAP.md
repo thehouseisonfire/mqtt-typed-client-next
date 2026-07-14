@@ -176,7 +176,7 @@ surprises" story does not yet cover a common mistake. The two proper fixes for
 the ack-related symptoms are backend-gated (the ack track above); the three
 below are self-contained and not.*
 
-- [ ] **Unguessable RPC correlation token** (RPC hardening, no new dep)
+- [ ] **Unguessable RPC correlation token** (RPC hardening, no new dep, [#10](https://github.com/holovskyi/mqtt-typed-client/issues/10))
   The reply-correlation token is a per-caller monotone `AtomicU64` from 0
   (`caller.rs:150-163`), 8 BE bytes on the wire — trivially guessable *by design*
   (uniqueness within a caller is all it needs; the unique response topic
@@ -190,7 +190,7 @@ below are self-contained and not.*
   unguessability; reply-topic integrity ultimately still rests on broker ACLs.
   Small, self-contained.
 
-- [ ] **Guard against accidental broadcast responders** (RPC safety / DX)
+- [ ] **Guard against accidental broadcast responders** (RPC safety / DX, [#11](https://github.com/holovskyi/mqtt-typed-client/issues/11))
   Two plain `responder()` / `serve()` on the same request topic both receive
   every request (normal MQTT fan-out), both run the handler (duplicated work,
   possibly duplicated side effects), and both reply — the caller silently keeps
