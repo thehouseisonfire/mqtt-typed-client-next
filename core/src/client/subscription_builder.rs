@@ -10,7 +10,20 @@ use crate::{
 	structured::FromMqttMessage,
 };
 
-/// Immutable builder for configuring MQTT subscriptions
+/// Immutable builder for configuring MQTT subscriptions.
+///
+/// # Overlapping subscriptions on one client
+///
+/// On a single connection, avoid holding a broad pattern and a narrower one that
+/// overlaps it at the same time (for example a wildcard `home/+/light/+/state`
+/// plus a filtered `home/+/light/1/state`). The broker delivers one copy per
+/// matching filter, and the router fans each copy to every matching subscriber,
+/// so a message matching both patterns is delivered to each subscriber more than
+/// once. Subscribing to the *identical* pattern twice is fine (the subscribers
+/// share one broker filter); it is the *overlap* that duplicates. Put a broad
+/// observer on a separate connection, or deduplicate downstream. MQTT 5
+/// subscription identifiers can remove this on v5 connections; tracked in
+/// [issue #9](https://github.com/holovskyi/mqtt-typed-client/issues/9).
 #[derive(Debug)]
 pub struct SubscriptionBuilder<MessageType, F: Clone> {
 	client: MqttClient<F>,
