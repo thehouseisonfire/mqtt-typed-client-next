@@ -490,14 +490,58 @@ mod tests {
 	use rumqttc::{AsyncClient, MqttOptions};
 
 	use super::{
-		BackendClient, BackendEvent, Filter, RetainForwardRule,
-		build_publish_properties, build_v5_filter, retain_forward_rule,
+		BackendClient, BackendEvent, BackendPollError, Filter,
+		RetainForwardRule, build_publish_properties, build_v5_filter,
+		retain_forward_rule,
 	};
-	use crate::client::error::{CapabilityError, MqttClientError};
+	use crate::client::error::{
+		CapabilityError, ConnectReasonCode, ConnectionEstablishmentError,
+		MqttClientError,
+	};
 	use crate::client::publish_options::{PublishOptions, PublishPropsWire};
 	use crate::client::subscribe_options::{RetainHandling, SubscribeOptions};
 	use crate::message_meta::PayloadFormat;
 	use crate::routing::grant::SubReasonCode;
+
+	/// The reason a broker refused the connection must survive the poll-error
+	/// path. `BackendPollError` exists solely to keep the protocol-typed error
+	/// alive this far; flattening it into an opaque `BackendError` anywhere in
+	/// between would silently degrade `BrokerRejected` to `Network`, which no
+	/// other test would catch.
+	#[test]
+	fn connection_refused_reason_code_survives_into_establishment_error() {
+		let v4 =
+			BackendPollError::V4(rumqttc::ConnectionError::ConnectionRefused(
+				rumqttc::ConnectReturnCode::NotAuthorized,
+			));
+		assert!(matches!(
+			v4.into_establishment_error(),
+			ConnectionEstablishmentError::BrokerRejected {
+				code: ConnectReasonCode::NotAuthorized
+			}
+		));
+
+		let v5 = BackendPollError::V5(
+			rumqttc::v5::ConnectionError::ConnectionRefused(
+				rumqttc::v5::mqttbytes::v5::ConnectReturnCode::Banned,
+			),
+		);
+		assert!(matches!(
+			v5.into_establishment_error(),
+			ConnectionEstablishmentError::BrokerRejected {
+				code: ConnectReasonCode::Banned
+			}
+		));
+
+		// Anything that is not a refusal stays a network error — the mapping must
+		// not over-claim a broker rejection.
+		let other =
+			BackendPollError::V4(rumqttc::ConnectionError::RequestsDone);
+		assert!(matches!(
+			other.into_establishment_error(),
+			ConnectionEstablishmentError::Network(_)
+		));
+	}
 
 	/// A v4 client paired with its event loop. The loop is never polled but MUST
 	/// be kept alive by the caller: it owns the request-channel receiver, so
