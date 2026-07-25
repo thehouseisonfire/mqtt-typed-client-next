@@ -7,7 +7,7 @@
 //! the backend's wire types live here.
 //!
 //! One deliberate exception, documented where it is defined:
-//! [`BackendPollError`](crate::client::protocol::BackendPollError) carries the
+//! [`BackendPollError`](self::rumqttc::protocol::BackendPollError) carries the
 //! backend's protocol-typed connection error across the facade so that
 //! `establish_connection` can recover the broker's CONNACK reason code instead
 //! of flattening it into an opaque `BackendError`.
@@ -16,7 +16,23 @@
 //! behind a macro or a shared generic would bake in the assumption that the
 //! backends are alike, which is exactly what this abstraction exists to test.
 
+mod api;
+mod event;
 pub(crate) mod rumqttc;
+
+pub(crate) use self::api::{MqttBackend, MqttBackendFactory, MqttEventSource};
+pub(crate) use self::event::{BackendEvent, DisconnectInitiator};
+
+/// The backend this build selected. Exactly one, resolved at compile time —
+/// `MqttClient` is NOT generic over it (that would thread a type parameter
+/// through publisher, subscriber, RPC and the macros for no gain under the
+/// one-backend-per-build rule).
+pub(crate) type ActiveBackend = self::rumqttc::protocol::RumqttcFactory;
+/// The connected-client half of [`ActiveBackend`], as held by `MqttClient`,
+/// the publishers, the connection handle and the routing actor.
+pub(crate) type ActiveClient = <ActiveBackend as MqttBackendFactory>::Client;
+/// The event-loop half of [`ActiveBackend`], owned by the run task.
+pub(crate) type ActiveEvents = <ActiveBackend as MqttBackendFactory>::Events;
 
 /// The rustls stack the active backend is built against, re-exported so a
 /// caller can build a `ClientConfig` for `Transport::Tls(..)` without a

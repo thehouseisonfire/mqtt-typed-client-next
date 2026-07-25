@@ -7,14 +7,14 @@ use tokio::time;
 use tracing::{debug, error, info, warn};
 
 use super::config::MqttClientConfig;
-use super::connection_options::ProtocolVersion;
 use super::error::MqttClientError;
-use super::protocol::{
-	BackendClient, BackendEvent, BackendEventLoop, DisconnectInitiator,
-};
 use super::publisher::MqttPublisher;
 use super::rpc::{MqttRpcCaller, RpcOptions};
 use super::subscriber::MqttSubscriber;
+use crate::backend::{
+	ActiveBackend, ActiveClient, ActiveEvents, BackendEvent,
+	DisconnectInitiator, MqttBackend, MqttBackendFactory, MqttEventSource,
+};
 use crate::client::error::ConnectionEstablishmentError;
 use crate::connection::MqttConnection;
 use crate::connection_state::{ConnectionState, DisconnectReason};
@@ -29,7 +29,7 @@ use crate::topic::{TopicError, TopicPatternPath};
 /// Connection lifecycle is managed separately via `MqttConnection`.
 #[derive(Clone, Debug)]
 pub struct MqttClient<F> {
-	client: BackendClient,
+	client: ActiveClient,
 	subscription_manager_handler: SubscriptionManagerHandler<Bytes>,
 	serializer: F,
 	/// Seed handle for the connection-state watch channel. This handle is NEVER
@@ -45,7 +45,7 @@ pub struct MqttClient<F> {
 /// `session_present` flag from its CONNACK (used to seed the initial
 /// `ConnectionState::Connected`).
 struct Established {
-	event_loop: BackendEventLoop,
+	event_loop: ActiveEvents,
 	session_present: bool,
 }
 
@@ -94,24 +94,11 @@ where F: Default + Clone + Send + Sync + 'static
 				)));
 			}
 		}
-		// Single facade -> backend conversion point (validates instead of
-		// inheriting rumqttc's assert-panics). The protocol chosen at connect
-		// selects the v4 or v5 backend stack; both ship in the one crate.
-		let capacity = config.settings.event_loop_capacity;
-		let (client, new_event_loop) = match config.connection.protocol {
-			| ProtocolVersion::V4 => {
-				let options = config.connection.to_backend_v4()?;
-				let (client, event_loop) =
-					rumqttc::AsyncClient::new(options, capacity);
-				(BackendClient::V4(client), BackendEventLoop::V4(event_loop))
-			}
-			| ProtocolVersion::V5 => {
-				let options = config.connection.to_backend_v5()?;
-				let (client, event_loop) =
-					rumqttc::v5::AsyncClient::new(options, capacity);
-				(BackendClient::V5(client), BackendEventLoop::V5(event_loop))
-			}
-		};
+		// Single construction point for the active backend.
+		let (client, new_event_loop) = ActiveBackend::connect(
+			&config.connection,
+			config.settings.event_loop_capacity,
+		)?;
 
 		let timeout_millis = config.settings.connection_timeout_millis;
 		let connection_timeout = Duration::from_millis(timeout_millis);
@@ -157,7 +144,7 @@ where F: Default + Clone + Send + Sync + 'static
 	}
 
 	async fn establish_connection(
-		mut event_loop: BackendEventLoop,
+		mut event_loop: ActiveEvents,
 	) -> Result<Established, ConnectionEstablishmentError> {
 		loop {
 			match event_loop.poll().await {
@@ -169,7 +156,7 @@ where F: Default + Clone + Send + Sync + 'static
 					});
 				}
 				// A v5 broker DISCONNECT during the handshake surfaces as a
-				// normalized `Disconnected` (see `BackendEventLoop::poll`); fail
+				// normalized `Disconnected` (see the backend's `poll`); fail
 				// fast with its reason code instead of looping until timeout.
 				| Ok(BackendEvent::Disconnected {
 					initiator: DisconnectInitiator::Broker,
@@ -190,7 +177,7 @@ where F: Default + Clone + Send + Sync + 'static
 				// recovers the CONNACK reason code (v4/v5) instead of losing it.
 				| Err(poll_err) => {
 					debug!(error = %poll_err, "MQTT connection error during bootstrap phase");
-					return Err(poll_err.into_establishment_error());
+					return Err(poll_err.into());
 				}
 			}
 		}
@@ -199,7 +186,7 @@ where F: Default + Clone + Send + Sync + 'static
 	/// Main event loop that processes MQTT messages and handles graceful shutdown
 	/// The loop terminates naturally when receiving a Disconnect packet (Incoming or Outgoing)
 	async fn run(
-		mut event_loop: BackendEventLoop,
+		mut event_loop: ActiveEvents,
 		subscription_manager: SubscriptionManagerHandler<Bytes>,
 		state_tx: watch::Sender<ConnectionState>,
 	) {

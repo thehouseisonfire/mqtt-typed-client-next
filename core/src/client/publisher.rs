@@ -5,16 +5,16 @@ use bytes::Bytes;
 use mqtt_topic_engine::QoS;
 
 use super::error::MqttClientError;
-use super::protocol::BackendClient;
 use super::publish_options::{PublishOptions, PublishPropsWire};
 use super::receipt::{PublishOutcome, PublishReceipt};
+use crate::backend::{ActiveClient, MqttBackend};
 use crate::message_serializer::MessageSerializer;
 
 /// Typed MQTT publisher for a specific topic.
 ///
 /// Created via `MqttClient::get_publisher()`. Supports QoS and retain configuration.
 pub struct MqttPublisher<T, F> {
-	client: BackendClient,
+	client: ActiveClient,
 	topic: ArcStr,
 	qos: QoS,
 	retain: bool,
@@ -27,7 +27,7 @@ where F: MessageSerializer<T>
 {
 	/// Internal constructor. Use MqttClient::get_publisher() instead.
 	pub(crate) fn new(
-		client: BackendClient,
+		client: ActiveClient,
 		serializer: F,
 		topic: impl Into<ArcStr>,
 	) -> Self {

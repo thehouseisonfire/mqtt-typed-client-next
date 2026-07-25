@@ -11,8 +11,6 @@ pub mod connection_options;
 /// Client error types
 pub mod error;
 pub mod last_will;
-/// Runtime protocol-backend abstraction over the v4/v5 rumqttc stacks
-pub(crate) mod protocol;
 /// Per-publish options (QoS, retain, MQTT 5 properties)
 pub mod publish_options;
 /// Typed MQTT publishers

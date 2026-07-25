@@ -1,9 +1,10 @@
-//! Runtime backend abstraction over the two upstream `rumqttc` protocol stacks.
+//! The upstream `rumqttc` backend: a runtime enum over the crate's two protocol
+//! stacks.
 //!
-//! Both MQTT 3.1.1 (`rumqttc`) and MQTT 5 (`rumqttc::v5`) ship in the one crate,
-//! so the protocol is a plain runtime enum chosen at connect — no cargo gate, no
-//! diamond dependency. The rest of the client talks to [`BackendClient`] /
-//! [`BackendEvent`] and never sees a `rumqttc` type directly.
+//! Both MQTT 3.1.1 (`::rumqttc`) and MQTT 5 (`::rumqttc::v5`) ship in the one
+//! crate, so the protocol is a plain runtime enum chosen at connect — no cargo
+//! gate, no diamond dependency. This module implements the
+//! [`MqttBackend`]/[`MqttEventSource`]/[`MqttBackendFactory`] seam for it.
 
 use std::time::Duration;
 
@@ -14,11 +15,16 @@ use rumqttc::v5::mqttbytes::v5::{
 };
 use tracing::warn;
 
-use super::error::{
+use crate::backend::{
+	BackendEvent, DisconnectInitiator, MqttBackend, MqttBackendFactory,
+	MqttEventSource,
+};
+use crate::client::connection_options::{ConnectionOptions, ProtocolVersion};
+use crate::client::error::{
 	CapabilityError, ConnectionEstablishmentError, MqttClientError,
 };
-use super::publish_options::{PublishPropsNeutral, PublishPropsWire};
-use super::subscribe_options::{RetainHandling, SubscribeOptions};
+use crate::client::publish_options::{PublishPropsNeutral, PublishPropsWire};
+use crate::client::subscribe_options::{RetainHandling, SubscribeOptions};
 use crate::connection_state::DisconnectReasonCode;
 use crate::message_meta::{Mqtt5Meta, RawMeta};
 use crate::routing::grant::SubReasonCode;
@@ -50,62 +56,6 @@ pub(crate) enum BackendEventLoop {
 	V5(rumqttc::v5::EventLoop),
 }
 
-/// Who initiated a terminating disconnect. Any protocol-specific detail (the v5
-/// reason code) rides [`BackendEvent::Disconnected`], not this enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DisconnectInitiator {
-	/// The broker sent a DISCONNECT.
-	Broker,
-	/// We sent a DISCONNECT (via `MqttConnection::shutdown`).
-	Client,
-}
-
-/// A protocol-neutral event yielded by [`BackendEventLoop::poll`].
-///
-/// `from_v4`/`from_v5` are pure normalizers — they construct this and never log
-/// or touch shared state, which keeps them unit-testable.
-///
-/// The `Message` variant is larger than the rest (it carries the v5 metadata
-/// inline), but exactly one `BackendEvent` exists at a time — it is returned by
-/// value from `poll` and immediately consumed in `run`, never collected — so the
-/// size disparity the lint guards against does not apply, and boxing would add a
-/// per-message allocation on the hot path.
-#[allow(clippy::large_enum_variant)]
-pub(crate) enum BackendEvent {
-	/// A CONNACK carrying a success code (bootstrap or reconnect).
-	Connected {
-		/// Broker resumed a prior session rather than starting clean.
-		session_present: bool,
-	},
-	/// An inbound application message.
-	Message {
-		topic: String,
-		payload: Bytes,
-		meta: RawMeta,
-	},
-	/// The connection is terminating. `reason_code` is `Some` only for a v5
-	/// broker DISCONNECT that carried a reason code.
-	Disconnected {
-		initiator: DisconnectInitiator,
-		reason_code: Option<DisconnectReasonCode>,
-	},
-	/// A poll that made progress but needs no further handling (ping, ack, a
-	/// non-success CONNACK on the Ok path — impossible today, see below — or a
-	/// dropped non-UTF-8 v5 message).
-	Progress,
-	/// A SUBACK was observed. `failures` holds the reason code for each filter
-	/// the broker REJECTED (granted filters are dropped by the normalizer — a
-	/// grant is not a notice), so an empty list means every filter was granted.
-	///
-	/// Internal-only (§3a): the SUBACK is not correlatable to the `subscribe()`
-	/// that triggered it in 0.4, so this drives a `run`-loop `warn!` rather than
-	/// any public per-subscriber event. QoS downgrades are NOT surfaced — that
-	/// needs the requested QoS, which only correlation (Track B) can supply.
-	SubAckObserved { failures: Vec<SubReasonCode> },
-	// RESERVED (Track B): `AckNotice(..)` lands here additively with the
-	// tracked-notice backend.
-}
-
 /// A poll error that PRESERVES the protocol-typed connection error, so
 /// `establish_connection` can recover a broker-rejection reason code instead of
 /// flattening it into an opaque `BackendError` (see PLAN_0.4 B2).
@@ -114,19 +64,13 @@ pub(crate) enum BackendPollError {
 	V5(rumqttc::v5::ConnectionError),
 }
 
-impl BackendPollError {
-	/// Classify the poll error into an establishment error, recovering the
-	/// broker reason code on the `ConnectionRefused` path.
-	pub(crate) fn into_establishment_error(
-		self,
-	) -> ConnectionEstablishmentError {
-		match self {
-			| BackendPollError::V4(e) => {
-				ConnectionEstablishmentError::from_backend(e)
-			}
-			| BackendPollError::V5(e) => {
-				ConnectionEstablishmentError::from_backend_v5(e)
-			}
+impl From<BackendPollError> for ConnectionEstablishmentError {
+	/// Classify the poll error, recovering the broker reason code on the
+	/// `ConnectionRefused` path.
+	fn from(err: BackendPollError) -> Self {
+		match err {
+			| BackendPollError::V4(e) => Self::from_backend(e),
+			| BackendPollError::V5(e) => Self::from_backend_v5(e),
 		}
 	}
 }
@@ -140,13 +84,15 @@ impl std::fmt::Display for BackendPollError {
 	}
 }
 
-impl BackendClient {
+impl MqttBackend for BackendClient {
+	type Error = MqttClientError;
+
 	/// Whether the negotiated protocol is MQTT 5.
 	///
 	/// Gates v5-only features (typed RPC) at their setup point with a typed
 	/// [`CapabilityError::RequiresV5`], rather than letting them fail obscurely
 	/// on the first v5 property hitting the v4 arm of `publish_raw`.
-	pub(crate) fn is_v5(&self) -> bool {
+	fn is_v5(&self) -> bool {
 		matches!(self, BackendClient::V5(_))
 	}
 
@@ -156,7 +102,7 @@ impl BackendClient {
 	/// block. On a v4 connection a publish that carries any MQTT 5 property is
 	/// rejected with a typed [`CapabilityError`] — never silently dropped; the
 	/// v5 arm forwards the properties when present.
-	pub(crate) async fn publish_raw(
+	async fn publish_raw(
 		&self,
 		topic: &str,
 		payload: Bytes,
@@ -206,7 +152,7 @@ impl BackendClient {
 	/// option is a hard capability error, never a silent drop — the unbypassable
 	/// backstop mirroring `publish_raw`; every subscribe path (initial,
 	/// qos-raise, resubscribe) flows through here.
-	pub(crate) async fn subscribe_raw(
+	async fn subscribe_raw(
 		&self,
 		topic: &str,
 		qos: QoS,
@@ -235,10 +181,7 @@ impl BackendClient {
 		}
 	}
 
-	pub(crate) async fn unsubscribe(
-		&self,
-		topic: &str,
-	) -> Result<(), MqttClientError> {
+	async fn unsubscribe(&self, topic: &str) -> Result<(), MqttClientError> {
 		match self {
 			| BackendClient::V4(client) => client
 				.unsubscribe(topic)
@@ -251,7 +194,7 @@ impl BackendClient {
 		}
 	}
 
-	pub(crate) async fn disconnect(&self) -> Result<(), MqttClientError> {
+	async fn disconnect(&self) -> Result<(), MqttClientError> {
 		match self {
 			| BackendClient::V4(client) => client
 				.disconnect()
@@ -265,10 +208,10 @@ impl BackendClient {
 	}
 }
 
-impl BackendEventLoop {
-	pub(crate) async fn poll(
-		&mut self,
-	) -> Result<BackendEvent, BackendPollError> {
+impl MqttEventSource for BackendEventLoop {
+	type Error = BackendPollError;
+
+	async fn poll(&mut self) -> Result<BackendEvent, BackendPollError> {
 		match self {
 			| BackendEventLoop::V4(event_loop) => event_loop
 				.poll()
@@ -481,6 +424,40 @@ fn build_publish_properties(props: PublishPropsNeutral) -> PublishProperties {
 	}
 }
 
+/// Constructs the `rumqttc` client/event-loop pair. The single place either
+/// protocol stack is instantiated.
+pub(crate) struct RumqttcFactory;
+
+impl MqttBackendFactory for RumqttcFactory {
+	type Client = BackendClient;
+	type Events = BackendEventLoop;
+
+	fn connect(
+		options: &ConnectionOptions,
+		capacity: usize,
+	) -> Result<(Self::Client, Self::Events), MqttClientError> {
+		// The facade -> backend conversion validates instead of inheriting
+		// rumqttc's assert-panics. The protocol chosen at connect selects the v4
+		// or v5 stack; both ship in the one crate.
+		Ok(match options.protocol {
+			| ProtocolVersion::V4 => {
+				let (client, event_loop) = ::rumqttc::AsyncClient::new(
+					options.to_backend_v4()?,
+					capacity,
+				);
+				(BackendClient::V4(client), BackendEventLoop::V4(event_loop))
+			}
+			| ProtocolVersion::V5 => {
+				let (client, event_loop) = ::rumqttc::v5::AsyncClient::new(
+					options.to_backend_v5()?,
+					capacity,
+				);
+				(BackendClient::V5(client), BackendEventLoop::V5(event_loop))
+			}
+		})
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use std::time::Duration;
@@ -490,7 +467,7 @@ mod tests {
 	use rumqttc::{AsyncClient, MqttOptions};
 
 	use super::{
-		BackendClient, BackendEvent, BackendPollError, Filter,
+		BackendClient, BackendEvent, BackendPollError, Filter, MqttBackend,
 		RetainForwardRule, build_publish_properties, build_v5_filter,
 		retain_forward_rule,
 	};
@@ -515,7 +492,7 @@ mod tests {
 				rumqttc::ConnectReturnCode::NotAuthorized,
 			));
 		assert!(matches!(
-			v4.into_establishment_error(),
+			ConnectionEstablishmentError::from(v4),
 			ConnectionEstablishmentError::BrokerRejected {
 				code: ConnectReasonCode::NotAuthorized
 			}
@@ -527,7 +504,7 @@ mod tests {
 			),
 		);
 		assert!(matches!(
-			v5.into_establishment_error(),
+			ConnectionEstablishmentError::from(v5),
 			ConnectionEstablishmentError::BrokerRejected {
 				code: ConnectReasonCode::Banned
 			}
@@ -538,7 +515,7 @@ mod tests {
 		let other =
 			BackendPollError::V4(rumqttc::ConnectionError::RequestsDone);
 		assert!(matches!(
-			other.into_establishment_error(),
+			ConnectionEstablishmentError::from(other),
 			ConnectionEstablishmentError::Network(_)
 		));
 	}

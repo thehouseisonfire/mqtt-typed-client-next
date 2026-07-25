@@ -31,7 +31,7 @@ use tracing::{debug, error, info, warn};
 
 use super::error::{SendError, SubscriptionError};
 use super::subscriber::Subscriber;
-use crate::client::protocol::BackendClient;
+use crate::backend::{ActiveClient, MqttBackend};
 use crate::client::subscribe_options::SubscribeOptions;
 use crate::message_meta::{MessageMeta, RawMeta};
 use crate::topic::{
@@ -193,7 +193,7 @@ pub struct SubscriptionManagerActor<T> {
 	/// LRU cache for TopicPath instances to avoid repeated parsing of topic strings.
 	/// Used in single-threaded actor context - no synchronization needed here.
 	topic_path_cache: LruCache<ArcStr, Arc<TopicPath>>,
-	client: BackendClient,
+	client: ActiveClient,
 	command_rx: Receiver<Command<T>>,
 	unsubscribe_tx: Sender<SubscriptionId>,
 	unsubscribe_rx: Receiver<SubscriptionId>,
@@ -260,7 +260,7 @@ impl<T> SubscriptionManagerActor<T>
 where T: Send + Sync + 'static
 {
 	pub fn spawn(
-		client: BackendClient,
+		client: ActiveClient,
 		topic_path_cache_capacity: NonZeroUsize,
 		command_channel_capacity: usize,
 		unsubscribe_channel_capacity: usize,
@@ -942,6 +942,9 @@ mod tests {
 	use rumqttc::{AsyncClient, MqttOptions};
 
 	use super::*;
+	// Commit H parametrizes these over the active backend; until then the tests
+	// name the concrete one.
+	use crate::backend::rumqttc::protocol::BackendClient as ConcreteBackendClient;
 
 	const PATTERN: &str = "test/topic";
 
@@ -952,7 +955,7 @@ mod tests {
 	fn make_actor<T: Send + Sync + 'static>() -> SubscriptionManagerActor<T> {
 		let (client, _eventloop) =
 			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
-		let client = BackendClient::V4(client);
+		let client = ConcreteBackendClient::V4(client);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -981,7 +984,7 @@ mod tests {
 	-> (SubscriptionManagerActor<T>, rumqttc::EventLoop) {
 		let (client, eventloop) =
 			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
-		let client = BackendClient::V4(client);
+		let client = ConcreteBackendClient::V4(client);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1018,7 +1021,7 @@ mod tests {
 			MqttOptionsV5::new("test", "localhost", 1883),
 			10,
 		);
-		let client = BackendClient::V5(client);
+		let client = ConcreteBackendClient::V5(client);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1052,7 +1055,7 @@ mod tests {
 	) {
 		let (client, _eventloop) =
 			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
-		let client = BackendClient::V4(client);
+		let client = ConcreteBackendClient::V4(client);
 		let (command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1609,7 +1612,7 @@ mod tests {
 			MqttOptionsV5::new("test", "localhost", 1883),
 			10,
 		);
-		let client = BackendClient::V5(client);
+		let client = ConcreteBackendClient::V5(client);
 		// Keep BOTH the controller (owns shutdown_tx) and the event loop alive
 		// for the whole test, or the actor exits and races the command
 		// (plan-critic #2).
