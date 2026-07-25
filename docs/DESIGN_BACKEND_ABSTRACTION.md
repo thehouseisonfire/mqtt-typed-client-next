@@ -53,20 +53,45 @@ is to generalize it to a **compile-time trait over N crates**.
 
 **rumqttc that leaks — public (breaking):**
 
-- `lib.rs:199` `pub use rumqttc::tokio_rustls::rustls;`
+- `lib.rs:204` `pub use rumqttc::tokio_rustls::rustls;`
 - `connection_options.rs:105` `RustlsClientConfig(Arc<rumqttc::…rustls::ClientConfig>)`.
-- `connection_options.rs:649` `backend` module (`unstable-backend-api`) — semver-exempt.
+- `connection_options.rs:650` `backend` module (`unstable-backend-api`) — semver-exempt.
 
-**rumqttc that leaks — internal (`pub(crate)`, must neutralize first):**
+Both rumqttc families pin `tokio-rustls ^0.26.0`, so `rustls::ClientConfig` is the
+**same type** in either build and the public `From` impls do not diverge per
+backend (verified 2026-07-25). What *is* per-crate, and so must become
+backend-conditional, is the plumbing: `rumqttc::TlsConfiguration` and
+`rumqttc::Transport` (`connection_options.rs:539,635`).
 
-- **Worst:** `publish_options.rs:16` `PublishPropsWire.v5 = rumqttc::v5::…PublishProperties`.
-  The "wire" form handed across the facade IS a rumqttc type. v4-capability check
-  keys off `props != PublishProperties::default()` (publish_options.rs:91).
-- `subscribe_options.rs:36` `build_v5_filter -> rumqttc::v5::…Filter`; `RetainHandling::to_rumqttc`.
-- `message_meta.rs:114` `Mqtt5Meta::from_v5_properties(...)` — but `Mqtt5Meta` itself
-  (message_meta.rs:92) is a **neutral** struct; it is the template for the send side.
-- `routing/grant.rs:97` reason-code conversions; `connection_state.rs:181`
-  `DisconnectReasonCode::from_v5`; `error.rs` `from_v4`/`from_v5`/`from_backend`.
+**rumqttc that leaks — internal (`pub(crate)`):**
+
+Step 0 is **already done** (measured 2026-07-25, superseding the earlier "worst
+leak" framing): `publish_options.rs` and `subscribe_options.rs` contain **zero**
+`rumqttc` references, and both wire builders — `build_v5_filter`
+(`protocol.rs:447`) and `build_publish_properties` (`:471`) — already live inside
+the facade. `PublishPropsNeutral`, `SubscribeOptions`, `RetainHandling`,
+`RawMeta`, `Mqtt5Meta` and `BackendEvent` are all neutral today. What remains:
+
+| File | refs | Nature |
+|---|---|---|
+| `client/protocol.rs` | 38 | the facade itself (incl. ~290 lines of tests) |
+| `client/connection_options.rs` | 41 | `to_backend_v4/v5`, rustls, tweak hook, escape hatch — the hardest file |
+| `client/error.rs` | 17 | `from_v4`/`from_v5`/`from_backend*` |
+| `routing/grant.rs` | 6 | `SubReasonCode::from_v4/from_v5` |
+| `routing/subscription_manager.rs` | 6 | tests only; 5 `BackendClient` construction sites |
+| `client/async_client.rs` | 4 | construction choke point `:101-114` |
+| `connection_state.rs` | 3 | `DisconnectReasonCode::from_v5` |
+| `message_meta.rs` | 2 | `Mqtt5Meta::from_v5_properties` |
+| `lib.rs` | 2 | the public rustls re-export above |
+| `client.rs` | 1 | doc comment |
+
+Plus `mqtt-topic-engine/src/qos.rs` behind the engine's own `rumqttc` feature.
+
+**One deliberate exception to "no rumqttc type crosses the facade":**
+`BackendPollError` (`protocol.rs:112-115`) carries rumqttc error types into
+`async_client.rs` on purpose, so `establish_connection` can recover the broker
+reason code instead of flattening it. The accurate claim is that no rumqttc type
+crosses the facade *in a neutral position*.
 
 ## 2. Proposed backend trait surface
 
@@ -74,11 +99,13 @@ MSRV 1.85 / edition 2024 → native `async fn` in traits (RPITIT). No `async-tra
 (it boxes → allocates → blocks no_std).
 
 ```rust
-// NEW neutral wire types (replace the rumqttc-typed internals — §5 step 0):
+// Neutral wire types — these already exist (§5 step 0 is complete):
 pub struct PublishWire { pub qos: QoS, pub retain: bool, pub v5: Option<PublishPropsNeutral> }
 pub struct SubscribeWire { pub qos: QoS, pub options: SubscribeOptions }
 
-pub trait MqttBackend: Clone + Send + Sync + 'static {
+pub trait MqttBackend: Clone + core::fmt::Debug + Send + Sync + 'static {
+    // `Debug` is load-bearing, not decoration: `BackendClient` is a field in four
+    // types, three of which `derive(Debug)` (protocol.rs:29-32).
     type Error: core::error::Error + Send + Sync + 'static;
 
     async fn publish(&self, topic: &str, payload: Bytes, wire: PublishWire)
@@ -87,7 +114,8 @@ pub trait MqttBackend: Clone + Send + Sync + 'static {
     async fn unsubscribe(&self, topic: &str) -> Result<(), Self::Error>;
     async fn disconnect(&self) -> Result<(), Self::Error>;
 
-    fn protocol(&self) -> ProtocolVersion;   // replaces is_v5(); decision #1
+    fn protocol(&self) -> ProtocolVersion;   // decision #1
+    fn capabilities(&self) -> Capabilities;  // replaces is_v5(); §4b tier 1 ∘ tier 2
 }
 
 pub trait MqttEventSource: Send + 'static {
@@ -453,9 +481,10 @@ trait extraction; decide when the deferred-ack consumer half is actually built.
 
 ## 5. Sequencing
 
-0. **Neutralize the internal wire types** (prerequisite; mechanical; independently
-   shippable). `PublishPropsWire`, `build_v5_filter`, send-side properties → mirror
-   the neutral `Mqtt5Meta`. Move the v4-capability check off the rumqttc type.
+0. **~~Neutralize the internal wire types~~ — ALREADY DONE (measured 2026-07-25).**
+   `PublishPropsWire` is now the neutral `PublishPropsNeutral`, `build_v5_filter` and
+   the send-side property builder live inside `protocol.rs`, and the v4-capability
+   check no longer keys off a rumqttc type. Not a step to schedule. See §1.
 1′. **~~Prototype the deferred-ack consumer half on rumqttc~~ — DROPPED, its
    purpose is served (2026-07-24).** It was deferred on 2026-07-13 pending verified
    upstream primitives; both have since landed — mqtt5 0.38.0 shipped the
@@ -590,8 +619,9 @@ handler that drops tokens is a bug you can see.
    into a channel to synthesize `BackendEvent`s AND be able to SUPPRESS the
    library's own backoff loop. → make the run-loop's reconnect a backend-provided
    policy (or a capability a self-reconnecting backend opts out of).
-2. **Neutralize wire types first** — a trait cannot even be spelled while
-   `PublishPropsWire.v5` is a rumqttc struct (step 0).
+2. ~~**Neutralize wire types first**~~ — **resolved**, step 0 is complete: the wire
+   form is the neutral `PublishPropsNeutral` and the trait can be spelled today.
+   The residual coupling is `BackendPollError` (§1), which is deliberate.
 3. **Capabilities are non-monotonic** — see §4 table; a single ack bit gates the
    wrong things.
 4. **TLS is backend-coupled → breaking.** `RustlsClientConfig` wraps rumqttc's
