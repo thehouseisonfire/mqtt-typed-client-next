@@ -96,8 +96,8 @@ mod codegen_typed_client;
 mod lib_test;
 mod naming;
 
-use mqtt_typed_client_core::topic::CacheStrategy;
-use mqtt_typed_client_core::topic::topic_pattern_path::TopicPatternPath;
+use mqtt_topic_engine::CacheStrategy;
+use mqtt_topic_engine::topic_pattern_path::TopicPatternPath;
 use proc_macro::TokenStream;
 use syn::{LitStr, parse_macro_input};
 

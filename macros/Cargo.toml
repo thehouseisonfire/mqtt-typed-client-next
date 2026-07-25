@@ -18,7 +18,11 @@ proc-macro = true
 proc-macro2 = "1.0.95"
 quote = "1.0.40"
 syn = "2.0.103"
-mqtt-typed-client-core = { path = "../core", version = "0.3.0" }
+# NOT mqtt-typed-client-core: that edge would drag a backend into the proc-macro
+# host graph, where a mutually-exclusive backend feature cannot be selected. The
+# only compile-time types this crate needs from core are engine re-exports, so it
+# depends on the engine directly. Core stays a dev-dependency for the tests.
+mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
 
 [dev-dependencies]
 tokio = "1.45.1"

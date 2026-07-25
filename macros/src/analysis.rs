@@ -4,7 +4,7 @@
 //! validating that they are compatible and extracting all necessary information
 //! for code generation.
 
-use mqtt_typed_client_core::topic::topic_pattern_path::TopicPatternPath;
+use mqtt_topic_engine::topic_pattern_path::TopicPatternPath;
 use syn::{Data, DataStruct, Fields};
 
 /// Field names the macro fills automatically. They are never treated as topic
