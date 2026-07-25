@@ -74,6 +74,11 @@
   `rumqttc-v5-next` 0.34.0-alpha has `AckMode::Manual` + `ManualAck` with runtime-validated
   ack ids. Drop semantics are settled: **ack-on-drop**, matching upstream mqtt5 — a leaked
   Receive-Maximum slot deadlocks the whole connection, which is worse than one lost message.
+  **Availability is per-connection, not per-backend** (2026-07-25): the primitive existing on a
+  backend does not mean it is usable on a given connection. mqtt5 hard-errors at connect unless
+  the session is persistent with a non-zero receive maximum (both v5-only properties), and on
+  the fork the mechanism works on v3.1.1 but *unbounded* — v4 has no client-declared window. The
+  narrowing model is `DESIGN_BACKEND_ABSTRACTION.md` §4b.
 
 - [ ] **Deserialize-once for identically-typed subscribers** (low priority)
   When N subscribers match the *same concrete topic* with the *same* payload

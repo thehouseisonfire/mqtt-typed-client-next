@@ -11,7 +11,13 @@ runtime choice). Today the library is built on `rumqttc`; its gaps (chiefly
 ack correlation) block future features. Targets:
 
 - `backend-rumqttc` — current stack (MQTT v3.1.1 + v5), default.
-- `backend-mqtt5` — full-featured v5 stack with outbound-ack correlation.
+- `backend-rumqttc-next` — the `rumqttc-*-next` fork (v3.1.1 + v5); adds outbound-ack
+  correlation and validated manual acks. **First non-default impl** (§5).
+- `backend-mqtt5` — full-featured stack with outbound-ack correlation and
+  TLA+-checked deferred inbound ack. v5 **and** v3.1.1 (since 0.12.0,
+  2025-12-07) — but its v3.1.1 has zero integration tests and the conformance
+  suite is v5-only, so treat v4-on-mqtt5 as unproven
+  (`research/MQTT5_CRATE_EVALUATION_2026.md:45-48`).
 - (far future) a `no_std` backend — separate effort, see §7.
 
 **Maintainer decisions locked (2026-07-12):**
@@ -152,8 +158,29 @@ ack axes:
 
 | Capability | rumqttc (upstream) | rumqttc-next fork | mqtt5 |
 |---|---|---|---|
-| Outbound-ack correlation (future resolves on PUBACK for a specific publish) | ❌ | ✅ (`*_tracked` + `notice`) | ✅ |
-| **Deferred inbound ack** (defer PUBACK/PUBREC until the handler durably completes) | ⚠ `set_manual_acks` — raw primitive, no validation | ✅ `AckMode::Manual` + `ManualAck`; **runtime-validated** (rejects invalid/duplicate ack ids) | ✅ **shipped 0.38.0** — move-only `AckToken`, compile-time single-use, TLA+-checked |
+| Outbound-ack correlation (future resolves on PUBACK for a specific publish) | ❌ | ✅ (`*_tracked` + `notice`) — **v4 AND v5** † | ✅ |
+| **Deferred inbound ack** (defer PUBACK/PUBREC until the handler durably completes) | ⚠ `set_manual_acks` — raw primitive, no validation | ✅ `AckMode::Manual` + `ManualAck`; **runtime-validated** (rejects invalid/duplicate ack ids) — **v4 AND v5**, but see ‡ | ✅ **shipped 0.38.0** — move-only `AckToken`, compile-time single-use, TLA+-checked; **v5 only in practice** ‡‡ |
+
+† Verified 2026-07-25 against the fork's `main`: `publish_tracked` / `try_publish_tracked`
+(`rumqttc-v4/src/client.rs:953,1050`), `subscribe_tracked` / `unsubscribe_tracked`
+(`:1158,:1353`), and `rumqttc-v4/src/notice.rs` all exist in the **v4** crate.
+So this axis is **protocol-independent** — the correlation is client-side packet-id
+bookkeeping, not a v5 property. What v5 adds is the *reason code* on the ack, so on
+v4 the outcome degrades in payload, not in existence.
+
+‡ `AckMode::{Automatic,Manual}` + `set_ack_mode` are in `rumqttc-v4/src/lib.rs:126,1103`
+and `manual_ack`/`ManualAck` in `rumqttc-v4/src/client.rs:1082`. The *mechanism* works
+on v3.1.1 — but v4 has **no client-declared Receive Maximum** (no `receive_max` anywhere
+in the v4 crate), so withholding acks there gives at-least-once processing **without a
+bounded window**: nothing throttles the broker, and outstanding messages grow unbounded.
+Same backend, same axis, materially different safety properties per protocol. §5a
+correction #2 (the hard local backstop cap) is therefore **mandatory, not optional**, on v4.
+
+‡‡ mqtt5's `validate_deferred_ack` (`crates/mqtt5/src/types.rs:56-82`) requires
+`clean_start=false` ∧ `session_expiry_interval > 0` ∧ `receive_maximum > 0`. The latter
+two are v5-only CONNECT properties, so deferred ack is unreachable on a v3.1.1
+connection there. Note the gate does **not** inspect `protocol_version` — see §4b for
+why that makes our own pre-check necessary rather than redundant.
 
 The three-way split matters for §5a: "deferred ack is prototype-grade off
 upstream rumqttc" is true only of **upstream**. The fork validates ack ids at
@@ -178,6 +205,12 @@ backend-agnostic; it is *not* an mqtt5-only axis. The rumqttc prototype that
 would have de-risked the shape is moot: mqtt5 0.38.0 shipped the shape, so we now
 **adopt a proven API instead of inventing one** (see §5 step 1′).
 
+**Backend-agnostic ≠ unconditionally available (2026-07-25).** "All three implement
+the axis" is a tier-1 statement only. Whether the capability is usable on a given
+*connection* depends on that connection's options and, on some backends, its protocol
+— the footnotes above are three different answers to the same question. That is the
+subject of **§4b**.
+
 Model each axis as its own marker sub-trait; gate each ack-dependent API on its
 own axis:
 
@@ -195,10 +228,19 @@ pub trait DeferredAck: MqttBackend {
     type AckToken: Send;   // consumed by value: fn ack(self) / fn nack?(self)
 }
 
-// API appears only when the SELECTED backend implements the axis:
+// API is NAMEABLE only when the SELECTED backend implements the axis:
 impl<F> MqttClient<F> where ActiveBackend: OutboundAckCorrelation { /* pub fn … */ }
 impl<F> MqttClient<F> where ActiveBackend: DeferredAck            { /* pub fn … */ }
 ```
+
+**⚠ The `where`-bound is necessary but NOT sufficient — corrected 2026-07-25.** It
+answers "can this *build* name the API at all", which is a strictly weaker question
+than "is the capability available on *this connection*". mqtt5 implements the
+`DeferredAck` axis, yet the capability is unavailable on a v3.1.1 connection, and on
+a v5 connection configured with a clean session (table footnote ‡‡). So a bare
+`pub fn subscribe_deferred(..)` minted by this bound would be a method that exists
+and then fails. The bound stays; what hangs off it must be fallible or live behind a
+fallible handle. See **§4b**.
 
 Rationale for the token (maintainer's, and we agree): a `ack(&self, packet_id)`
 is unsafe — nothing stops a double-ack (a second PUBACK on the wire), an ack of a
@@ -221,7 +263,13 @@ non-zero receive maximum), and `reject(reason)` is at-least-once per
 Because `ActiveBackend` is a fixed concrete type, `where ActiveBackend: …` is
 resolved at compile time: on a backend lacking the axis, the method **does not
 exist**; calling it is a crisp trait-bound error naming the missing capability.
-Single source of truth = the backend type; no parallel feature to drift.
+
+**~~Single source of truth = the backend type; no parallel feature to drift.~~ —
+REFUTED 2026-07-25.** The backend type is a *necessary* condition, not the whole
+truth. Availability is determined by `(backend, connection options, CONNACK facts,
+session epoch)`; the backend type fixes only the first. The "no parallel source to
+drift" goal survives, but it is served by making the other three narrow a single
+`Capabilities` value (§4b) rather than by pretending the backend type decides alone.
 
 **Friendly guard** (belt + suspenders): add opt-in features that make intent
 explicit and drive docs, with a `compile_error!` that names the fix:
@@ -293,6 +341,116 @@ window and no ack — there the only lever remains our local bounded-drop channe
 so backpressure guarantees are **QoS-conditional** (`QoS≥1` → Receive-Maximum
 source-level; otherwise → local buffer→grace→drop).
 
+**`receive_maximum` must become a first-class `ConnectionOptions` field
+(2026-07-25).** Today it is reachable only through `backend_tweak`
+(`connection_options.rs:386-393`, `unstable-backend-api`, semver-exempt). That was
+defensible while it was a tuning knob. It is now a **gate**: mqtt5 refuses the
+connection outright when it is zero or absent, and on our side it is the only thing
+bounding a deferred-ack connection. A gate reachable solely through a semver-exempt
+escape hatch is untenable. Adding the field is **not breaking** — `ConnectionOptions`
+already has a `pub(crate)` field (`connection_options.rs:201`), so external
+struct-literal construction is impossible today.
+
+**Direction matters, and it cuts the problem down (verified against MQTT-5
+§3.1.2.11.3 / §3.2.2.3.1).** The Receive Maximum *we* send in CONNECT is the limit the
+**server must respect when sending to us** — it is not something the broker
+negotiates down. The Receive Maximum in CONNACK bounds **our outbound** publishes
+instead. Deferred inbound ack holds slots in the client-declared window, so **a broker
+cannot shrink the window deferred-ack depends on.** What a broker *can* still do:
+report `session_present = 0`, or override Session Expiry Interval in CONNACK
+(§3.2.2.3.2). Both degrade the **durability claim** (at-least-once across a
+reconnect), not the **mechanism**. This is why §4b builds two narrowing tiers now and
+defers the third.
+
+## 4b. Capability model: a narrowing lattice, not a compile-time fact
+
+**Decision (2026-07-25), after an adversarial design pass.** `capability =
+f(backend)` is false (§4). So is the first correction, `f(backend × protocol)` —
+protocol version is a *proxy* for the real precondition, not the precondition.
+mqtt5 gates deferred ack on `clean_start=false ∧ session_expiry>0 ∧
+receive_maximum>0`; v5 is merely what makes two of those *expressible*. A gate
+keyed on "is v5" would admit a v5 connection with `SessionPolicy::CleanPerConnection`
+— exactly the broken configuration the gate exists to reject.
+
+**The predicate ranges over the whole `ConnectionOptions` value, not over its
+`protocol` field.** We already spell predicates this way; generalize the existing
+precedent rather than inventing one:
+
+- `SessionPolicy::ResumeFor` → `CapabilityError::RequiresV5`
+  (`connection_options.rs:407-415`) — keys on the *session value*.
+- `SubscribeOptions::requires_v5()` = `*self != Self::default()`
+  (`subscribe_options.rs:67-69`), enforced at `async_client.rs:416-419`.
+
+### The lattice
+
+Availability narrows monotonically through tiers; each tier can only *remove*:
+
+| Tier | Decided at | Evidence | Enforcement |
+|---|---|---|---|
+| 1 — backend | compile time | `type ActiveBackend` + marker sub-traits (§4) | trait-bound error; API not nameable |
+| 2 — requested | connect time | the whole `ConnectionOptions` value | typed error at the CONNECT choke point (`async_client.rs:101-114`) |
+| 3 — negotiated | CONNACK, and again on every reconnect | `session_present`, server-overridden session expiry | **deferred** — see below |
+
+**We build tiers 1 and 2 now. Tier 3 is a documented debt with an additive slot.**
+Justification is the direction finding in §4a: because the inbound window cannot be
+negotiated down, tier-3 failures degrade the *durability claim*, not the *mechanism*
+— the mechanism is safe on tier-2 evidence alone. Building declared-requirement
+policy ("warn vs fail on session loss") before a concrete consumer needs it is
+speculative. What we do now: surface the negotiated facts on
+`ConnectionState::Connected` (additive — the variant is `#[non_exhaustive]`,
+`connection_state.rs:21-25`) and state plainly in the docs that a lost session voids
+at-least-once. `run()` already emits `Connected { session_present: false }` after a
+reconnect (`async_client.rs:243-256`); today that silently voids the guarantee.
+
+### Shape
+
+`Capabilities` is a **value**, not a type parameter — decision #2 (no `B` on
+`MqttClient`) is untouched, and no viral generic appears:
+
+```rust
+MqttBackend::static_capabilities() -> Capabilities   // tier 1
+Capabilities::narrow_for(&ConnectionOptions)          // tier 2
+// tier 3 slot: narrow_for_connack(&ConnAckFacts)     // deferred
+```
+
+Rules that fall out, and that we commit to:
+
+1. **`Capabilities` REPLACES `is_v5()`** (`protocol.rs:149`, `async_client.rs:584`) —
+   it does not sit beside it. A second ad-hoc protocol bool is precisely how the two
+   sources drift apart.
+2. **Protocol dependence is declared per `(backend, axis)`, as data.** It is not
+   uniform: on the fork, outbound-ack correlation is protocol-independent while
+   deferred ack is protocol-*sensitive* (bounded on v5, unbounded on v4); on mqtt5,
+   deferred ack is v5-only in practice. A single per-backend `supports_deferred_ack:
+   bool` cannot express this.
+3. **Errors name the unmet precondition, not the version.** Extend `CapabilityError`
+   (additive — `#[non_exhaustive]`, `error.rs:125`) with a reason:
+   `RequiresPersistentSession`, `RequiresNonZeroReceiveMaximum`, `SessionNotResumed`,
+   `UnsupportedByBackend`. Keep `RequiresV5` as-is for compatibility.
+4. **Reject at CONNECT, never at first message.**
+5. **Do not rely on the backend's own gate.** mqtt5 *does* hard-error rather than
+   silently degrade — `validate_deferred_ack()?` is the first statement of
+   `connect_internal` (`crates/mqtt5/src/client/inner.rs:486`) — but it returns
+   `MqttError::Configuration(String)`, a stringly-typed variant we cannot
+   pattern-match into our typed error. And its gate does **not** check
+   `protocol_version`, so a v3.1.1 connection carrying those v5 properties passes
+   validation while the properties never reach the wire. Our own tier-2 check is
+   therefore both a better error and a genuine safety net.
+
+**Rejected:** typestate on `ConnectionOptions` (its `session` and `protocol` fields
+are `pub` and assigned in-tree — `connection_options.rs:196-198`, and e.g. `:783`,
+`:805` — so no typestate is enforceable without a hard break of shipped 0.3 API);
+`MqttClient<F, Caps>` (viral parameter that decision #2 forbids, and the transition
+into the capable state is fallible anyway); documentation alone (the failure mode is
+a silent connection-wide deadlock, §5a correction #1).
+
+**Ergonomic follow-on, additive and optional:** a fallible sub-handle
+(`client.deferred_ack()? -> DeferredClient<F>`) minted from the narrowed value, so
+the capability check happens once at acquisition and the handle *is* the proof
+object. Keeps capability methods off the main `MqttClient` surface, where v4 users
+would otherwise see them in docs and not be able to use them. Not required for the
+trait extraction; decide when the deferred-ack consumer half is actually built.
+
 ## 5. Sequencing
 
 0. **Neutralize the internal wire types** (prerequisite; mechanical; independently
@@ -308,12 +466,38 @@ source-level; otherwise → local buffer→grace→drop).
    (its four mandatory corrections are about **our** routing layer and still
    apply — the upstream token does not fix slot leaks on our malformed-topic /
    zero-match / handler-panic paths).
-1. **Prototype the mqtt5 event-loop adapter** (§6 #1) — validate that
-   `poll() -> BackendEvent` is the right LCD before freezing the trait.
-2. **Extract `MqttBackend`/`MqttEventSource`/`MqttBackendFactory`**, rumqttc as the
-   sole impl, no behavior change.
+**Reordered 2026-07-25 — `rumqttc-next` first, mqtt5 after.** The original order put
+the mqtt5 event-loop prototype before the extraction (maintainer decision #3, so the
+trait shape would not be frozen around a single backend). We keep the *intent* and
+change the *route*:
+
+1. **Extract `MqttBackend`/`MqttEventSource`/`MqttBackendFactory` with TWO impls
+   from the start** — `backend-rumqttc` (upstream) and `backend-rumqttc-next` — plus
+   the tier-1/tier-2 capability machinery (§4b). No behaviour change on the default
+   backend.
+2. **Prototype the mqtt5 event-loop adapter** (§6 #1) — validate that
+   `poll() -> BackendEvent` is the right LCD.
 3. **Add `backend-mqtt5` impl + capability markers** (§4).
 4. **no_std runtime abstraction** — much later, separate (§7).
+
+**Why this pair first.** It splits the two axes of difficulty instead of taking both
+at once. The event-loop axis — where all the mqtt5 risk lives — is *flat* across the
+pair: both are poll-loop stacks, `MqttEventSource::poll()` is trivial for both,
+reconnect stays ours. The capability axis is where they genuinely *differ* (§4
+table), which is exactly the machinery that needs exercising. And the pair spans four
+combinations — {upstream, fork} × {v4, v5} — with materially different properties in
+each, so the narrowing lattice gets a real workout **without touching mqtt5**. The
+port is also de-risked: the whole workspace was ported to the fork and the suite ran
+green against a live broker on 2026-07-25 (§10).
+
+**Standing condition, carried over from decision #3.** Do NOT freeze the shape of
+`MqttEventSource` or the reconnect seam around this pair. mqtt5 owns its own
+reconnect/backoff/session-restore (§6 #1), so **reconnect must be designed as a
+backend-provided policy from the start**, not as the current hardwired assumption
+that the library owns the loop. This is the one thing the dropped mqtt5-first
+ordering was protecting, and it stays protected by construction rather than by
+sequencing. What remains genuinely unexercised until step 2 is event-loop ownership —
+a known, accepted debt.
 
 ## 5a. Deferred-ack consumer-half plan (rumqttc prototype — step 1′)
 
@@ -348,7 +532,10 @@ stays automatic even in manual mode (`incoming_pub` is recorded regardless;
   `set_manual_acks`; v5-only `receive_maximum` (window-size lever, §4a);
   per-subscription `DeliveryMode {BufferGraceDrop, DeferredAck}`, gated so
   `DeferredAck` on an `Auto` connection is a typed error (mirror the `requires_v5`
-  gate at `async_client.rs`).
+  gate at `async_client.rs`). **Widened 2026-07-25:** the `Auto` connection is only
+  ONE unmet precondition. The full tier-2 set also includes clean session, zero/absent
+  session expiry, zero/absent receive maximum, and (per backend) the protocol — see
+  §4b, which generalizes this single check into the narrowing mechanism.
 - Threading: `RawMeta` gains `pkid` (`protocol.rs` from_v4/from_v5, free —
   `pub(crate)`); `MessageType` tuple → named `RoutedMessage{topic,meta,payload,
   ack:Option<AckToken>}` (internal churn, NOT public-breaking — the tuple is never
@@ -418,10 +605,17 @@ handler that drops tokens is a bug you can see.
 6. **`0`/panic handling is rumqttc-specific.** `to_backend_v4`/`v5` validate to
    avoid rumqttc assert-panics (connection_options.rs:395,510); each backend has
    its own panic surface → validation must go per-backend.
-7. **Protocol-as-runtime → protocol-as-backend-detail (decision #1).** Today
-   `ProtocolVersion` is a runtime field in `ConnectionOptions`. For a v5-only
-   backend (mqtt5) a v4 request must become a compile error or a documented no-op.
-   Changes `ConnectionOptions` semantics — see open question 1.
+7. **~~Protocol-as-runtime → protocol-as-backend-detail~~ — REFRAMED 2026-07-25.**
+   The old framing ("for a v5-only backend a v4 request must become a compile error
+   or a no-op") rests on two errors. First, **mqtt5 is not v5-only** — it has spoken
+   v3.1.1 since 0.12.0 (§Goal), so the premise is factually wrong; what is true is
+   that its v4 path is untested and deferred ack is unreachable there. Second, the
+   question itself is the wrong one: protocol is not a backend *detail*, it is a
+   **narrowing input** to the capability lattice (§4b). `ProtocolVersion` stays a
+   runtime field — that decision is **confirmed, not threatened**. The real question
+   is which capabilities survive a given connection, and the answer is a tier-2 typed
+   error at CONNECT. Concretely for mqtt5 + a v4 request: reject at connect while its
+   v3.1.1 path is unproven, rather than silently speaking an untested protocol.
 
 ## 7. no_std considerations
 
@@ -444,11 +638,14 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
 
 ## 8. Open questions for the maintainer
 
-1. **Protocol-as-runtime vs compile-time (from decision #1).** With the trait
-   absorbing protocol, does the user still pick v4/v5 at runtime via
-   `ConnectionOptions` (rumqttc backend serving both), or does protocol become a
-   compile-time property of the chosen backend? What does a v4 request do on a
-   v5-only backend — compile error, runtime error, or documented no-op?
+1. **~~Protocol-as-runtime vs compile-time~~ — RESOLVED OURSELVES 2026-07-25, no
+   longer a question for him.** Protocol stays a **runtime** field in
+   `ConnectionOptions`; it is a narrowing input, not a compile-time backend property
+   (§4b, §6 #7). A capability unavailable on the requested protocol is a **typed
+   error at CONNECT**, not a compile error and never a silent no-op. Making it a
+   compile error would require typestate on `ConnectionOptions`, whose `session` and
+   `protocol` fields are public and assigned in-tree — a hard break of shipped 0.3
+   API that still would not cover broker-side revocation.
 2. **Self-reconnecting backend policy (highest leverage).** Suppress the library's
    `run()` reconnect entirely for mqtt5 and adopt the backend's, or force backends
    into the "library owns reconnect" model (which mqtt5 fights)?
@@ -460,7 +657,17 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
    breaking for custom-TLS users), or invest in a fully neutral TLS config (larger,
    lossy against backend-specific TLS features)?
 
-## 9. mqtt5 integration strategy (audited against v0.37.1 source, 2026-07-11; ack story updated for 0.38.0)
+## 9. mqtt5 integration strategy (audited against v0.37.1 source, 2026-07-11; ack story + protocol coverage updated for 0.38.0)
+
+**Protocol correction (2026-07-25):** earlier drafts of this doc called mqtt5 a
+"v5-only backend". That is wrong — v3.1.1 landed in 0.12.0 (2025-12-07) for client,
+broker and CLI, with cross-protocol interop; the client knob is
+`ConnectOptions::with_protocol_version(ProtocolVersion::V311)`
+(`crates/mqtt5/src/types.rs:144`, default `V5`). The crates.io blurb still says
+"Complete MQTT v5.0 platform", which is what the old claim came from. What remains
+true: that path has zero integration tests and the conformance suite is v5-only, and
+deferred ack is unreachable on it (§4 footnote ‡‡) — so v4-on-mqtt5 is *unproven*,
+not *absent*.
 
 Two source-level audits of `mqtt5` (LabOverWire/mqtt-lib) settle how a first
 `backend-mqtt5` gets built. Version churns fast (0.35.1 → 0.37.1 in 4 days;
@@ -528,6 +735,17 @@ design reply on `#110` 2026-07-13; resolved with the 0.38.0 release.)
    maximum). Rejected messages are at-least-once per [MQTT-4.3.3-9] → reject and
    delivery callbacks must be idempotent. The TLA+ model he gated it on is
    committed at `specs/tla/deferred-ack/`.
+   **Gate behaviour verified 2026-07-25 — it hard-errors, it does not degrade:**
+   `validate_deferred_ack()` (`crates/mqtt5/src/types.rs:56-82`) returns
+   `MqttError::Configuration` for each unmet precondition, and it is the **first
+   statement** of `connect_internal` (`crates/mqtt5/src/client/inner.rs:486`), so a
+   misconfigured connection fails at connect rather than silently reverting to
+   auto-ack. Two consequences for our adapter: (a) the error is **stringly-typed**
+   (`Configuration(String)`), so no reason can be pattern-matched out of it — our own
+   tier-2 check (§4b) is what produces a typed `CapabilityError`; (b) the gate does
+   **not** inspect `protocol_version`, so a v3.1.1 connection carrying those v5
+   properties passes validation while the properties never reach the wire. Our
+   pre-check is a genuine safety net, not duplication.
 
 **Net (revised 2026-07-24):** the ack story landed *better* than asked — a
 type-enforced single-use token with a machine-checked model — while both
@@ -609,6 +827,24 @@ persistent session that at-least-once depends on; `EventLoopDiagnostics`.
 Feature names map ~1:1 to ours (`websocket`, `use-rustls`, `use-native-tls`,
 `proxy`, `use-rustls-no-provider`); one difference: `use-rustls` now means
 `use-rustls-aws-lc`, with an explicit `use-rustls-ring` alternative.
+
+**Both ack axes exist in the v4 crate too — verified 2026-07-25 against the fork's
+`main`.** `publish_tracked`/`try_publish_tracked` (`rumqttc-v4/src/client.rs:953,1050`),
+`subscribe_tracked`/`unsubscribe_tracked` (`:1158,:1353`), `manual_ack`/`ManualAck`
+(`:1082`), `AckMode::{Automatic,Manual}` + `set_ack_mode`
+(`rumqttc-v4/src/lib.rs:126,1103`), and a full `rumqttc-v4/src/notice.rs`. This makes
+the pair the intended capability testbed (§5): four combinations, {upstream, fork} ×
+{v4, v5}, with genuinely different properties.
+
+**But the two axes behave differently across protocols, and that asymmetry is the
+whole point of §4b:**
+- *Outbound-ack correlation* is **protocol-independent** — client-side packet-id
+  bookkeeping, no v5 property involved. v5 only enriches the outcome with a reason code.
+- *Deferred inbound ack* is **protocol-sensitive**: the withholding mechanism works on
+  v3.1.1, but there is **no `receive_max` anywhere in the v4 crate** — v4 has no
+  client-declared window — so on v4 it yields at-least-once processing with **no bound
+  on outstanding messages**. §5a correction #2 (hard local backstop cap) is mandatory
+  there, not merely prudent.
 
 **Release-shape caveat:** `0.34.0-alpha` is a pre-release. Depending on it from a
 published release pulls an alpha into every downstream, so `backend-rumqttc-next`
