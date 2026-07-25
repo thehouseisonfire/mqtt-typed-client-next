@@ -39,8 +39,13 @@
   (`v5/client.rs:113-125,268-279`), same as v4 — so this cannot ride upstream. Lands as an
   **additive third `BackendClient` arm** on the 0.4 foundation, filling the reserved
   `AckNotice` / `PublishReceipt::Tracked` / `SubscriptionGranted` slots — **no semver break**.
-  Blocked on the fork reaching crates.io (see PLAN_0.4.md §"Ack track"); fallback ladder
-  own-publish ≫ mqtt5. User-visible payoff beyond the acks themselves: this track is
+  ~~Blocked on the fork reaching crates.io~~ — **UNBLOCKED 2026-07-20**: `rumqttc-next`
+  / `rumqttc-v4-next` ship `0.34.0-alpha` (plus stable `0.33.3`) on crates.io, carrying
+  the tracked-notice API (`*_tracked` + the `notice` module). We ported the workspace onto
+  the alpha on a local eval branch 2026-07-25 and the whole suite is green (see
+  DESIGN_BACKEND_ABSTRACTION §10 for the structure recon + the breaking-change list).
+  Remaining gate is only that 0.34 is still a pre-release, so it must arrive as an opt-in
+  `backend-rumqttc-next` feature, never the default. User-visible payoff beyond the acks themselves: this track is
   also what enables **end-to-end backpressure** (deferring the inbound ack so a slow
   consumer stops dropping messages under QoS ≥ 1 — see the backpressure item below and
   the `SubscriptionConfig` rustdoc) and a **direct RPC reply-topic-rejection diagnostic**
@@ -64,6 +69,11 @@
   above (a `DeferredAck` token), so it is backend-gated — not doable on upstream
   rumqttc's auto-ack. Until it lands, the local-drop-vs-QoS semantics are
   documented on the `SubscriptionConfig` rustdoc.
+  **Both candidate backends now ship the primitive** (2026-07-24/25): `mqtt5` 0.38.0 has a
+  TLA+-checked move-only `AckToken` (`with_deferred_ack` + `subscribe_with_ack`), and
+  `rumqttc-v5-next` 0.34.0-alpha has `AckMode::Manual` + `ManualAck` with runtime-validated
+  ack ids. Drop semantics are settled: **ack-on-drop**, matching upstream mqtt5 — a leaked
+  Receive-Maximum slot deadlocks the whole connection, which is worse than one lost message.
 
 - [ ] **Deserialize-once for identically-typed subscribers** (low priority)
   When N subscribers match the *same concrete topic* with the *same* payload
