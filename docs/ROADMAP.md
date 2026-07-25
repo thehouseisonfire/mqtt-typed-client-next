@@ -45,7 +45,15 @@
   the alpha on a local eval branch 2026-07-25 and the whole suite is green (see
   DESIGN_BACKEND_ABSTRACTION §10 for the structure recon + the breaking-change list).
   Remaining gate is only that 0.34 is still a pre-release, so it must arrive as an opt-in
-  `backend-rumqttc-next` feature, never the default. User-visible payoff beyond the acks themselves: this track is
+  `backend-rumqttc-next` feature, never the default. **Two further gates found 2026-07-25
+  while planning the extraction:** the fork requires Rust **1.89** against our declared
+  1.85.1 (Cargo has no per-feature MSRV, so the MSRV CI job builds the default backend
+  only), and `macros` must stop depending on `core` first or the mutually-exclusive
+  backend features cannot resolve at all. **The "additive third `BackendClient` arm"
+  framing above is superseded**: the enum becomes the `MqttBackend` trait, and the fork
+  becomes a separate feature-gated impl rather than a third variant. Working plan, with
+  the full commit sequence and the verified constraints, is `PLAN_BACKEND_TRAIT.md`
+  (revision 3). User-visible payoff beyond the acks themselves: this track is
   also what enables **end-to-end backpressure** (deferring the inbound ack so a slow
   consumer stops dropping messages under QoS ≥ 1 — see the backpressure item below and
   the `SubscriptionConfig` rustdoc) and a **direct RPC reply-topic-rejection diagnostic**
