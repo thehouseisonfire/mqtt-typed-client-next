@@ -37,7 +37,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::client::async_client::MqttClient;
-use crate::client::error::{CapabilityError, MqttClientError};
+use crate::client::error::MqttClientError;
 use crate::client::rpc::error::RequestError;
 use crate::client::rpc::options::RpcOptions;
 use crate::message_meta::MessageMeta;
@@ -98,12 +98,12 @@ impl<F> MqttRpcCaller<F> {
 		client: MqttClient<F>,
 		options: RpcOptions,
 	) -> Result<Self, MqttClientError> {
-		if !client.is_v5() {
-			return Err(CapabilityError::RequiresV5 {
-				feature: "typed RPC (request/response)",
-			}
-			.into());
-		}
+		// Typed RPC rides the v5 publish properties (response topic +
+		// correlation data), so that is the axis to consult.
+		client
+			.capabilities()
+			.publish_properties
+			.check("typed RPC (request/response)")?;
 		validate_response_topic_prefix(&options.response_topic_prefix)?;
 
 		let response_topic = format!(

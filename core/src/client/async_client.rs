@@ -12,7 +12,7 @@ use super::publisher::MqttPublisher;
 use super::rpc::{MqttRpcCaller, RpcOptions};
 use super::subscriber::MqttSubscriber;
 use crate::backend::{
-	ActiveBackend, ActiveClient, ActiveEvents, BackendEvent,
+	ActiveBackend, ActiveClient, ActiveEvents, BackendEvent, Capabilities,
 	DisconnectInitiator, MqttBackend, MqttBackendFactory, MqttEventSource,
 };
 use crate::client::error::ConnectionEstablishmentError;
@@ -30,6 +30,11 @@ use crate::topic::{TopicError, TopicPatternPath};
 #[derive(Clone, Debug)]
 pub struct MqttClient<F> {
 	client: ActiveClient,
+	/// What this connection can do: the backend's tier-1 answer narrowed by the
+	/// requested options (DESIGN §4b). Computed once at connect — a second,
+	/// ad-hoc protocol bool alongside it is exactly how two sources of truth
+	/// drift apart.
+	capabilities: Capabilities,
 	subscription_manager_handler: SubscriptionManagerHandler<Bytes>,
 	serializer: F,
 	/// Seed handle for the connection-state watch channel. This handle is NEVER
@@ -99,6 +104,8 @@ where F: Default + Clone + Send + Sync + 'static
 			&config.connection,
 			config.settings.event_loop_capacity,
 		)?;
+		let capabilities =
+			ActiveClient::static_capabilities().narrow_for(&config.connection);
 
 		let timeout_millis = config.settings.connection_timeout_millis;
 		let connection_timeout = Duration::from_millis(timeout_millis);
@@ -134,6 +141,7 @@ where F: Default + Clone + Send + Sync + 'static
 		});
 		let fresh_client = Self {
 			client: client.clone(),
+			capabilities,
 			subscription_manager_handler: handler.clone(),
 			serializer: F::default(),
 			state_rx,
@@ -400,11 +408,10 @@ where F: Default + Clone + Send + Sync + 'static
 		// user can match on, rather than the actor-flattened `SubscribeFailed`
 		// the deeper `subscribe_raw` backstop would surface. Mirrors the RPC
 		// setup gate.
-		if config.subscribe_options.requires_v5() && !self.is_v5() {
-			return Err(crate::errors::CapabilityError::RequiresV5 {
-				feature: config.subscribe_options.requires_v5_feature(),
-			}
-			.into());
+		if config.subscribe_options.requires_v5() {
+			self.capabilities
+				.for_subscribe(&config.subscribe_options)
+				.check(config.subscribe_options.requires_v5_feature())?;
 		}
 		let subscriber = self
 			.subscription_manager_handler
@@ -541,6 +548,8 @@ impl<F> MqttClient<F> {
 	{
 		MqttClient {
 			client: self.client.clone(),
+			// Same connection, so the same capabilities.
+			capabilities: self.capabilities,
 			subscription_manager_handler: self
 				.subscription_manager_handler
 				.clone(),
@@ -563,13 +572,11 @@ impl<F> MqttClient<F> {
 		self.state_rx.clone()
 	}
 
-	/// Whether the negotiated protocol is MQTT 5.
-	///
-	/// Used by v5-only features (typed RPC) to fail fast at setup with
-	/// [`CapabilityError::RequiresV5`](crate::CapabilityError) instead of
-	/// erroring obscurely on the first v5 property later.
-	pub(crate) fn is_v5(&self) -> bool {
-		self.client.is_v5()
+	/// What this connection can do. Used by feature setup paths to fail fast
+	/// with a typed [`CapabilityError`](crate::CapabilityError) naming the unmet
+	/// precondition, instead of erroring obscurely on the first wire operation.
+	pub(crate) fn capabilities(&self) -> Capabilities {
+		self.capabilities
 	}
 
 	/// The raw subscription-manager handle backing typed subscriptions.

@@ -24,7 +24,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, warn};
 
 use crate::client::async_client::MqttClient;
-use crate::client::error::{CapabilityError, MqttClientError};
+use crate::client::error::MqttClientError;
 use crate::client::publish_options::PublishOptions;
 use crate::client::receipt::PublishReceipt;
 use crate::client::rpc::options::ServeOptions;
@@ -107,12 +107,12 @@ where F: Clone
 		topic: impl TryInto<TopicPatternPath, Error: Into<MqttClientError>>,
 		config: SubscriptionConfig,
 	) -> Result<Self, MqttClientError> {
-		if !client.is_v5() {
-			return Err(CapabilityError::RequiresV5 {
-				feature: "typed RPC (request/response)",
-			}
-			.into());
-		}
+		// Typed RPC rides the v5 publish properties (response topic +
+		// correlation data), so that is the axis to consult.
+		client
+			.capabilities()
+			.publish_properties
+			.check("typed RPC (request/response)")?;
 		let topic_pattern = topic.try_into().map_err(Into::into)?;
 		let subscriber = client
 			.subscription_handler()

@@ -10,7 +10,7 @@ use std::future::Future;
 use bytes::Bytes;
 use mqtt_topic_engine::QoS;
 
-use super::BackendEvent;
+use super::{BackendEvent, Capabilities};
 use crate::client::{
 	connection_options::ConnectionOptions,
 	error::{ConnectionEstablishmentError, MqttClientError},
@@ -64,11 +64,13 @@ pub(crate) trait MqttBackend:
 		&self,
 	) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
-	/// Whether the negotiated protocol is MQTT 5.
+	/// Tier 1 of the capability lattice: what this backend can do at all,
+	/// before any connection is requested. An associated function, not a
+	/// method — it is a property of the build, not of a connected client.
 	///
-	/// Superseded by the capability lattice in the next commit; kept for now so
-	/// the trait extraction and the capability change stay separable.
-	fn is_v5(&self) -> bool;
+	/// Tier 2 ([`Capabilities::narrow_for`]) removes whatever the requested
+	/// `ConnectionOptions` cannot support.
+	fn static_capabilities() -> Capabilities;
 }
 
 /// The event-loop half, owned and polled by the run task.

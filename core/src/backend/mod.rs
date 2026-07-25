@@ -17,10 +17,12 @@
 //! backends are alike, which is exactly what this abstraction exists to test.
 
 mod api;
+mod capabilities;
 mod event;
 pub(crate) mod rumqttc;
 
 pub(crate) use self::api::{MqttBackend, MqttBackendFactory, MqttEventSource};
+pub(crate) use self::capabilities::{Capabilities, Support, UnsupportedReason};
 pub(crate) use self::event::{BackendEvent, DisconnectInitiator};
 
 /// The backend this build selected. Exactly one, resolved at compile time —

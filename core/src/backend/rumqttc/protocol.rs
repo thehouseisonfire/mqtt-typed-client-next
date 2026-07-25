@@ -16,8 +16,8 @@ use rumqttc::v5::mqttbytes::v5::{
 use tracing::warn;
 
 use crate::backend::{
-	BackendEvent, DisconnectInitiator, MqttBackend, MqttBackendFactory,
-	MqttEventSource,
+	BackendEvent, Capabilities, DisconnectInitiator, MqttBackend,
+	MqttBackendFactory, MqttEventSource, Support, UnsupportedReason,
 };
 use crate::client::connection_options::{ConnectionOptions, ProtocolVersion};
 use crate::client::error::{
@@ -87,13 +87,21 @@ impl std::fmt::Display for BackendPollError {
 impl MqttBackend for BackendClient {
 	type Error = MqttClientError;
 
-	/// Whether the negotiated protocol is MQTT 5.
+	/// Upstream rumqttc ships both protocol stacks in the one crate, so every
+	/// MQTT 5 wire axis is reachable at tier 1; which one the connection
+	/// actually gets is a tier-2 question (`protocol` is a field of
+	/// `ConnectionOptions`).
 	///
-	/// Gates v5-only features (typed RPC) at their setup point with a typed
-	/// [`CapabilityError::RequiresV5`], rather than letting them fail obscurely
-	/// on the first v5 property hitting the v4 arm of `publish_raw`.
-	fn is_v5(&self) -> bool {
-		matches!(self, BackendClient::V5(_))
+	/// Neither ack axis exists here: upstream exposes no ack correlation and no
+	/// manual acknowledgement. That absence is the difference the fork backend
+	/// is meant to expose.
+	fn static_capabilities() -> Capabilities {
+		Capabilities {
+			publish_properties: Support::Supported,
+			subscribe_options: Support::Supported,
+			shared_subscriptions: Support::Supported,
+			..Capabilities::none(UnsupportedReason::NotImplementedByBackend)
+		}
 	}
 
 	/// Publish raw bytes to a concrete topic.
