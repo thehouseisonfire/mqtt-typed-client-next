@@ -116,6 +116,11 @@ where F: MessageSerializer<T>
 	/// Enqueue an already-serialized payload with the given wire options and
 	/// return its receipt. In 0.4 the enqueue result is the whole outcome
 	/// (`Success`); Track B threads a real ack through here.
+	// The `map_err` below is a no-op while the active backend's error type IS
+	// `MqttClientError`, which is what clippy objects to. It is load-bearing for
+	// any backend whose error type merely converts into it, i.e. the whole point
+	// of the `MqttBackend::Error: Into<MqttClientError>` bound.
+	#[allow(clippy::useless_conversion)]
 	async fn publish_wire(
 		&self,
 		payload: Vec<u8>,
@@ -123,7 +128,8 @@ where F: MessageSerializer<T>
 	) -> Result<PublishReceipt, MqttClientError> {
 		self.client
 			.publish_raw(self.topic.as_str(), Bytes::from(payload), wire)
-			.await?;
+			.await
+			.map_err(Into::<MqttClientError>::into)?;
 		Ok(PublishReceipt::immediate(PublishOutcome::success()))
 	}
 
@@ -142,6 +148,8 @@ where F: MessageSerializer<T>
 	///
 	/// Sends an empty payload with retain=true to remove any retained message.
 	/// Uses the same QoS level as configured for this publisher.
+	// See `publish_wire` for why the conversion stays.
+	#[allow(clippy::useless_conversion)]
 	pub async fn clear_retained(&self) -> Result<(), MqttClientError> {
 		self.client
 			.publish_raw(
@@ -150,5 +158,6 @@ where F: MessageSerializer<T>
 				PublishPropsWire::plain(self.qos, true),
 			)
 			.await
+			.map_err(Into::<MqttClientError>::into)
 	}
 }

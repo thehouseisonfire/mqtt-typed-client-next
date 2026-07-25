@@ -32,7 +32,8 @@ ack correlation) block future features. Targets:
 
 ## 1. Current coupling (the seam already exists)
 
-`core/src/client/protocol.rs` is already a deliberate backend facade built for
+`core/src/backend/rumqttc/protocol.rs` (formerly `client/protocol.rs`) is
+already a deliberate backend facade built for
 the v4/v5 split. It is a **runtime enum over two stacks in one crate**; the task
 is to generalize it to a **compile-time trait over N crates**.
 
@@ -74,7 +75,7 @@ the facade. `PublishPropsNeutral`, `SubscribeOptions`, `RetainHandling`,
 
 | File | refs | Nature |
 |---|---|---|
-| `client/protocol.rs` | 38 | the facade itself (incl. ~290 lines of tests) |
+| `client/protocol.rs` | 38 | the facade itself (incl. ~290 lines of tests) — now `backend/rumqttc/protocol.rs` |
 | `client/connection_options.rs` | 41 | `to_backend_v4/v5`, rustls, tweak hook, escape hatch — the hardest file |
 | `client/error.rs` | 17 | `from_v4`/`from_v5`/`from_backend*` |
 | `routing/grant.rs` | 6 | `SubReasonCode::from_v4/from_v5` |
@@ -105,8 +106,8 @@ pub struct SubscribeWire { pub qos: QoS, pub options: SubscribeOptions }
 
 pub trait MqttBackend: Clone + core::fmt::Debug + Send + Sync + 'static {
     // `Debug` is load-bearing, not decoration: `BackendClient` is a field in four
-    // types, three of which `derive(Debug)` (protocol.rs:29-32).
-    type Error: core::error::Error + Send + Sync + 'static;
+    // types, three of which `derive(Debug)`.
+    type Error: core::error::Error + Into<MqttClientError> + Send + Sync + 'static;
 
     async fn publish(&self, topic: &str, payload: Bytes, wire: PublishWire)
         -> Result<PublishHandle, Self::Error>;
@@ -114,22 +115,36 @@ pub trait MqttBackend: Clone + core::fmt::Debug + Send + Sync + 'static {
     async fn unsubscribe(&self, topic: &str) -> Result<(), Self::Error>;
     async fn disconnect(&self) -> Result<(), Self::Error>;
 
-    fn protocol(&self) -> ProtocolVersion;   // decision #1
-    fn capabilities(&self) -> Capabilities;  // replaces is_v5(); §4b tier 1 ∘ tier 2
+    fn static_capabilities() -> Capabilities;   // replaces is_v5(); §4b tier 1
 }
 
 pub trait MqttEventSource: Send + 'static {
-    type Error: Into<ConnectionEstablishmentError> + Send;
+    type Error: core::error::Error + Into<ConnectionEstablishmentError> + Send;
     async fn poll(&mut self) -> Result<BackendEvent, Self::Error>;
 }
-
-pub trait MqttBackendFactory {
-    type Client: MqttBackend;
-    type Events: MqttEventSource;
-    fn connect(opts: &ConnectionOptions, capacity: usize)
-        -> Result<(Self::Client, Self::Events), MqttClientError>;
-}
 ```
+
+**As implemented (2026-07-25), with three deliberate divergences from the sketch
+above — recorded here so the next step does not rediscover them:**
+
+1. **No `protocol(&self)`.** Decision #1 asked for it; nothing consumes it, and
+   the capability lattice covers every gate `is_v5` used to. Declaring it would
+   have frozen a second source of protocol truth beside `Capabilities`.
+   Consequence to keep in view: the backend has no way to report what it
+   actually *negotiated*, which is what tier 3 exists to fix.
+2. **`static_capabilities()` is an associated function, not a method.** Tier 1
+   is a property of the build. Upstream rumqttc picks its protocol at runtime,
+   so its tier-1 answer is "both stacks are reachable" and the actual version is
+   settled at tier 2 — `protocol` is a field of `ConnectionOptions`.
+3. **`publish` returns `Result<(), Self::Error>`, NOT `PublishHandle`, and
+   `BackendEvent::Message` carries no ack token.** So the two ack axes the
+   lattice declares (`outbound_ack_correlation`, `deferred_inbound_ack`) are
+   presently **unconsumable**: a backend cannot differ on them without the
+   signatures changing first. This is accepted debt, not an oversight — the
+   shape of an ack handle is exactly what §5 step 2 (the mqtt5 adapter) exists
+   to settle, and freezing it around rumqttc now is what decision #3 forbids.
+   The axes stay declared because they are the vocabulary that change will be
+   expressed in.
 
 `PublishHandle` generalizes today's immediate `PublishReceipt` (receipt.rs) so an
 ack-capable backend can hand back a real ack-future (see §4).
@@ -841,7 +856,7 @@ throwaway evaluation branch, **not** for the real migration (there the paths
 should be spelled honestly, or better, hidden behind the backend trait).
 
 **Signatures are where the real work is** — and Step 0 already paid for it: every
-backend call lives in `core/src/client/protocol.rs` (publish `:177`, subscribe
+backend call lives in `core/src/backend/rumqttc/protocol.rs` (publish `:177`, subscribe
 `:224`, subscribe_many `:231`, unsubscribe `:244`/`:248`, disconnect `:257`/`:261`).
 Known breaks vs upstream: `publish<T, P>(topic, payload, options: PublishOptions)`
 replaces `publish(topic, qos, retain, payload)`; `subscribe` is generic over

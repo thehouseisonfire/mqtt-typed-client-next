@@ -68,6 +68,17 @@ impl SubscribeOptions {
 		*self != Self::default()
 	}
 
+	/// Whether any per-`Filter` option (everything except the share group) is
+	/// non-default. Separate from [`requires_v5`](Self::requires_v5) because the
+	/// two travel on different capability axes: a backend can support shared
+	/// subscriptions and not the per-filter knobs, or the reverse.
+	pub(crate) fn uses_filter_options(&self) -> bool {
+		Self {
+			share_group: None,
+			..self.clone()
+		} != Self::default()
+	}
+
 	/// The `CapabilityError::RequiresV5` feature label for these options, so a
 	/// v4 rejection names the specific culprit (`$share` vs the plain per-filter
 	/// knobs). Only meaningful when `requires_v5()` is true.

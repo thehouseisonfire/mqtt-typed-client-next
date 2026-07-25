@@ -81,15 +81,9 @@ pub enum CapabilityError {
 	/// The feature needs the broker to keep session state across connections;
 	/// the requested [`SessionPolicy`](crate::client::SessionPolicy) discards it.
 	#[error(
-		"`{feature}` requires a persistent session (SessionPolicy::Resume or 		 ResumeFor)"
+		"`{feature}` requires a persistent session (SessionPolicy::Resume)"
 	)]
 	RequiresPersistentSession {
-		/// The feature that was requested
-		feature: &'static str,
-	},
-	/// The feature needs a non-zero inbound Receive Maximum to bound its window.
-	#[error("`{feature}` requires a non-zero inbound Receive Maximum")]
-	RequiresNonZeroReceiveMaximum {
 		/// The feature that was requested
 		feature: &'static str,
 	},

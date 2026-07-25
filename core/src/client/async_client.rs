@@ -181,8 +181,9 @@ where F: Default + Clone + Send + Sync + 'static
 					debug!("Bootstrap phase event");
 				}
 				// A broker rejection arrives as a poll error carrying the
-				// protocol-typed connection error; `into_establishment_error`
-				// recovers the CONNACK reason code (v4/v5) instead of losing it.
+				// protocol-typed connection error; the `From<BackendPollError>`
+				// impl recovers the CONNACK reason code (v4/v5) instead of
+				// losing it.
 				| Err(poll_err) => {
 					debug!(error = %poll_err, "MQTT connection error during bootstrap phase");
 					return Err(poll_err.into());
@@ -408,11 +409,8 @@ where F: Default + Clone + Send + Sync + 'static
 		// user can match on, rather than the actor-flattened `SubscribeFailed`
 		// the deeper `subscribe_raw` backstop would surface. Mirrors the RPC
 		// setup gate.
-		if config.subscribe_options.requires_v5() {
-			self.capabilities
-				.for_subscribe(&config.subscribe_options)
-				.check(config.subscribe_options.requires_v5_feature())?;
-		}
+		self.capabilities
+			.check_subscribe(&config.subscribe_options)?;
 		let subscriber = self
 			.subscription_manager_handler
 			.create_subscription(topic_pattern, config)

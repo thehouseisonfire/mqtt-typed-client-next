@@ -153,7 +153,7 @@ detection — one derive serves both.
 ### 3.2 The choke points
 
 **Backstop (the unbypassable one), mirroring `publish_raw`:** the v4 arm of
-`BackendClient::subscribe_raw` (core/src/client/protocol.rs) rejects instead
+`BackendClient::subscribe_raw` (core/src/backend/rumqttc/protocol.rs) rejects instead
 of ignoring:
 
 ```rust
@@ -407,7 +407,7 @@ exists where a settable option can be silently dropped.
      trips the predicate (subscribe-side analogue of
      `each_v5_field_alone_trips_capability_predicate`).
    - v4 guards: backstop in the v4 arm of `BackendClient::subscribe_raw`
-     (`core/src/client/protocol.rs`), replacing the "nothing to reject yet"
+     (`core/src/backend/rumqttc/protocol.rs`), replacing the "nothing to reject yet"
      note; typed pre-check in `MqttClient::subscribe_with_config`
      (`core/src/client/async_client.rs`). Unit test in protocol.rs using the
      existing `v4_client()` helper: non-default options →

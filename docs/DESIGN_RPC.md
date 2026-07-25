@@ -442,7 +442,7 @@ and draining the registry, waking each pending oneshot with `CallerClosed`.
   `CapabilityError::RequiresV5 { feature: "typed RPC (request/response)" }`
   on a v4 connection, the same typed error `publish_with` already produces
   for v5 props on v4 (`BackendClient::publish_raw` in
-  `core/src/client/protocol.rs`) and `SessionPolicy::ResumeFor` produces at
+  `core/src/backend/rumqttc/protocol.rs`) and `SessionPolicy::ResumeFor` produces at
   config time. Checking at `rpc()` / `responder()` construction needs a
   trivial internal `BackendClient::is_v5()` (match on the existing V4/V5
   enum variants). Erroring at setup rather than first call is strictly

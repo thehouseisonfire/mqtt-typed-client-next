@@ -77,11 +77,6 @@ pub(crate) enum UnsupportedReason {
 	RequiresV5,
 	/// The feature needs the broker to keep session state across connections.
 	RequiresPersistentSession,
-	/// The feature needs a non-zero inbound Receive Maximum to bound its window.
-	///
-	/// Unconstructed until a backend exposes the inbound window as a knob.
-	#[allow(dead_code)]
-	RequiresNonZeroReceiveMaximum,
 	/// The active backend does not implement it at all.
 	NotImplementedByBackend,
 }
@@ -140,9 +135,6 @@ impl UnsupportedReason {
 			| Self::RequiresPersistentSession => {
 				CapabilityError::RequiresPersistentSession { feature }
 			}
-			| Self::RequiresNonZeroReceiveMaximum => {
-				CapabilityError::RequiresNonZeroReceiveMaximum { feature }
-			}
 			| Self::NotImplementedByBackend => {
 				CapabilityError::UnsupportedByBackend { feature }
 			}
@@ -172,8 +164,16 @@ impl Capabilities {
 	/// message is only redelivered if the session survives.
 	pub(crate) fn narrow_for(self, options: &ConnectionOptions) -> Self {
 		let is_v5 = options.protocol == ProtocolVersion::V5;
-		let persistent =
-			!matches!(options.session, SessionPolicy::CleanPerConnection);
+		// Not `!= CleanPerConnection`: `ResumeFor(ZERO)` lowers to a session
+		// expiry of 0, which tells the broker to discard the session at
+		// disconnect — indistinguishable from a clean session for redelivery,
+		// and so not evidence of durability. The lowering rounds any non-zero
+		// duration up to one second, so non-zero is exactly the boundary.
+		let persistent = match options.session {
+			| SessionPolicy::CleanPerConnection => false,
+			| SessionPolicy::Resume => true,
+			| SessionPolicy::ResumeFor(d) => !d.is_zero(),
+		};
 		let v5 = UnsupportedReason::RequiresV5;
 
 		Self {
@@ -188,25 +188,36 @@ impl Capabilities {
 		}
 	}
 
-	/// The axis governing a subscribe request.
+	/// Reject a subscribe request that needs an axis this connection lacks.
 	///
-	/// One `Support` verdict is not enough here: `$share` and the per-filter
-	/// options are separately absent on other backends, and the error message
-	/// distinguishes them. Consulting whichever axis the request actually uses
-	/// keeps both the verdict and the message honest.
-	pub(crate) fn for_subscribe(self, options: &SubscribeOptions) -> Support {
+	/// Both axes, not one: `$share` and the per-filter options are separately
+	/// absent on other backends, and a request can carry both at once. Picking
+	/// a single axis would let `$share` + `retain_handling` through on a backend
+	/// that supports shared subscriptions but not the per-filter knobs, and
+	/// would name the wrong feature when it did reject.
+	pub(crate) fn check_subscribe(
+		self,
+		options: &SubscribeOptions,
+	) -> Result<(), CapabilityError> {
 		if options.share_group.is_some() {
 			self.shared_subscriptions
-		} else {
-			self.subscribe_options
+				.check("MQTT 5 shared subscriptions ($share)")?;
 		}
+		if options.uses_filter_options() {
+			self.subscribe_options.check("MQTT 5 subscribe options")?;
+		}
+		Ok(())
 	}
 }
 
 #[cfg(test)]
 mod tests {
+	use std::time::Duration;
+
 	use super::*;
-	use crate::client::share_group::ShareGroup;
+	use crate::client::{
+		share_group::ShareGroup, subscribe_options::RetainHandling,
+	};
 
 	fn all_supported() -> Capabilities {
 		Capabilities {
@@ -311,30 +322,89 @@ mod tests {
 		));
 	}
 
-	/// A shared subscription must be judged by the shared-subscription axis, not
-	/// by the per-filter-options axis — otherwise a backend that supports one
-	/// and not the other reports the wrong verdict and the wrong message.
+	/// A request that needs both axes must be judged by both. Picking one would
+	/// let `$share` + a per-filter option through on a backend that supports
+	/// shared subscriptions but not the per-filter knobs.
 	#[test]
-	fn subscribe_dispatch_picks_the_axis_the_request_uses() {
-		let caps = Capabilities {
-			shared_subscriptions: Support::Unsupported {
+	fn subscribe_checks_every_axis_the_request_uses() {
+		let no_filter_options = Capabilities {
+			subscribe_options: Support::Unsupported {
 				reason: UnsupportedReason::NotImplementedByBackend,
 			},
 			..all_supported()
 		};
 
-		let plain = SubscribeOptions::default();
-		assert_eq!(caps.for_subscribe(&plain), Support::Supported);
-
 		let shared = SubscribeOptions {
 			share_group: Some(ShareGroup::try_from("g").unwrap()),
 			..SubscribeOptions::default()
 		};
-		assert_eq!(
-			caps.for_subscribe(&shared),
-			Support::Unsupported {
-				reason: UnsupportedReason::NotImplementedByBackend
+		// $share alone is fine on this backend.
+		assert!(no_filter_options.check_subscribe(&shared).is_ok());
+
+		// $share PLUS a per-filter option is not, and the message names the
+		// axis that is actually missing.
+		let shared_and_filtered = SubscribeOptions {
+			retain_handling: RetainHandling::Never,
+			..shared.clone()
+		};
+		assert!(matches!(
+			no_filter_options
+				.check_subscribe(&shared_and_filtered)
+				.unwrap_err(),
+			CapabilityError::UnsupportedByBackend {
+				feature: "MQTT 5 subscribe options"
 			}
+		));
+	}
+
+	/// The share-group axis is consulted for a shared subscription even when the
+	/// per-filter options are all default.
+	#[test]
+	fn subscribe_rejects_share_on_a_backend_without_it() {
+		let no_share = Capabilities {
+			shared_subscriptions: Support::Unsupported {
+				reason: UnsupportedReason::NotImplementedByBackend,
+			},
+			..all_supported()
+		};
+		assert!(
+			no_share
+				.check_subscribe(&SubscribeOptions::default())
+				.is_ok()
+		);
+		assert!(matches!(
+			no_share
+				.check_subscribe(&SubscribeOptions {
+					share_group: Some(ShareGroup::try_from("g").unwrap()),
+					..SubscribeOptions::default()
+				})
+				.unwrap_err(),
+			CapabilityError::UnsupportedByBackend {
+				feature: "MQTT 5 shared subscriptions ($share)"
+			}
+		));
+	}
+
+	/// `ResumeFor(ZERO)` lowers to a session expiry of 0, which discards the
+	/// session at disconnect. Treating it as persistent would report a durable
+	/// ack over a connection that cannot redeliver.
+	#[test]
+	fn resume_for_zero_is_not_a_persistent_session() {
+		let mut opts = options(ProtocolVersion::V5);
+
+		opts.session = SessionPolicy::ResumeFor(Duration::ZERO);
+		assert_eq!(
+			all_supported().narrow_for(&opts).deferred_inbound_ack,
+			Support::Unsupported {
+				reason: UnsupportedReason::RequiresPersistentSession
+			}
+		);
+
+		// Any non-zero duration rounds up to at least one second on the wire.
+		opts.session = SessionPolicy::ResumeFor(Duration::from_nanos(1));
+		assert_eq!(
+			all_supported().narrow_for(&opts).deferred_inbound_ack,
+			Support::Supported
 		);
 	}
 

@@ -84,8 +84,8 @@ pub(crate) trait MqttEventSource: Send + 'static {
 	/// [`MqttClientError`] — a separate target on purpose, because
 	/// `establish_connection` recovers the broker's CONNACK reason code from
 	/// this error and flattening the two paths into one would lose it.
-	type Error: Into<ConnectionEstablishmentError>
-		+ std::fmt::Display
+	type Error: std::error::Error
+		+ Into<ConnectionEstablishmentError>
 		+ Send
 		+ 'static;
 

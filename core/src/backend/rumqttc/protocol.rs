@@ -59,6 +59,7 @@ pub(crate) enum BackendEventLoop {
 /// A poll error that PRESERVES the protocol-typed connection error, so
 /// `establish_connection` can recover a broker-rejection reason code instead of
 /// flattening it into an opaque `BackendError` (see PLAN_0.4 B2).
+#[derive(Debug)]
 pub(crate) enum BackendPollError {
 	V4(rumqttc::ConnectionError),
 	V5(rumqttc::v5::ConnectionError),
@@ -71,6 +72,15 @@ impl From<BackendPollError> for ConnectionEstablishmentError {
 		match err {
 			| BackendPollError::V4(e) => Self::from_backend(e),
 			| BackendPollError::V5(e) => Self::from_backend_v5(e),
+		}
+	}
+}
+
+impl std::error::Error for BackendPollError {
+	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+		match self {
+			| BackendPollError::V4(e) => Some(e),
+			| BackendPollError::V5(e) => Some(e),
 		}
 	}
 }
@@ -304,7 +314,8 @@ impl BackendEvent {
 			}
 			// Everything else (ping, acks, and — impossibly — a non-success
 			// CONNACK on the Ok path) is progress. A real rejection arrives as a
-			// poll `Err(ConnectionRefused)`, handled by `into_establishment_error`.
+			// poll `Err(ConnectionRefused)`, handled by the `From<BackendPollError>`
+			// impl above.
 			| _ => BackendEvent::Progress,
 		}
 	}
@@ -494,7 +505,7 @@ mod tests {
 	/// between would silently degrade `BrokerRejected` to `Network`, which no
 	/// other test would catch.
 	#[test]
-	fn connection_refused_reason_code_survives_into_establishment_error() {
+	fn connection_refused_reason_code_survives_the_establishment_mapping() {
 		let v4 =
 			BackendPollError::V4(rumqttc::ConnectionError::ConnectionRefused(
 				rumqttc::ConnectReturnCode::NotAuthorized,
