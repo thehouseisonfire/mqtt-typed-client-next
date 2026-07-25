@@ -34,8 +34,6 @@ pub mod subscription_builder;
 // Re-export commonly used types for convenience
 pub use async_client::MqttClient;
 pub use config::{ClientSettings, MqttClientConfig};
-#[cfg(feature = "unstable-backend-api")]
-pub use connection_options::backend;
 pub use connection_options::{
 	ConnectionOptions, Credentials, ProtocolVersion, RustlsClientConfig,
 	SessionPolicy, TlsConfig, Transport,

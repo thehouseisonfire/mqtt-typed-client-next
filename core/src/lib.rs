@@ -121,6 +121,10 @@
 #![warn(missing_docs)]
 
 // Core modules
+/// Backend-specific code. Everything that names a backend crate's types lives
+/// here; the rest of the crate works in neutral facade types.
+#[cfg_attr(not(feature = "unstable-backend-api"), doc(hidden))]
+pub mod backend;
 pub mod client;
 pub mod connection;
 pub mod connection_state;
@@ -133,10 +137,13 @@ pub mod topic;
 
 // === Core Public API ===
 // Main client types
-// SEMVER-EXEMPT raw backend access (escape hatch)
-#[cfg(feature = "unstable-backend-api")]
-pub use client::backend;
 // Typed request/response (RPC)
+// The backend's rustls stack, so a `rustls::ClientConfig` for
+// `Transport::Tls(..)` can be built without a version-matched rustls
+// dependency of your own. The rustls major version tracks the backend's TLS
+// stack (documented semver-coupled exception).
+#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+pub use backend::rustls;
 pub use client::{
 	CallOptions, CallOptionsBuilder, MqttRpcCaller, MqttRpcResponder,
 	PendingReply, ReplyAddress, RequestError, RpcEvent, RpcOptions,
@@ -196,12 +203,6 @@ pub use routing::{
 	ReceiveEvent, SubReasonCode, SubscriptionConfig, SubscriptionGrant,
 	SubscriptionLoss,
 };
-// The backend's rustls stack, so a `rustls::ClientConfig` for
-// `Transport::Tls(..)` can be built without a version-matched rustls
-// dependency of your own. The rustls major version tracks the backend's TLS
-// stack (documented semver-coupled exception).
-#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
-pub use rumqttc::tokio_rustls::rustls;
 // Structured subscribers (macro support)
 pub use structured::{
 	FromMqttMessage, MessageConversionError, MqttTopicSubscriber,
