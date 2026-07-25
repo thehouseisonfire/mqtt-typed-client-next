@@ -140,13 +140,26 @@ issues #108/#109/#110 (`LabOverWire/mqtt-lib#110`) — the inbound axis is now
 `DeferredAck` built on an owned consume-once token, not a free-form `ack(id)`.
 See "Deferred inbound ack" below and §4a (connection-wide backpressure).
 
+**SHIPPED upstream 2026-07-24 (mqtt5 0.38.0).** The token is no longer planned —
+it exists, and close to the shape below: `ConnectOptions::with_deferred_ack(true)`
+opts a connection in (auto-ack stays the default), `subscribe_with_ack(topic,
+options, |publish, token|)` opts a subscription in, and the callback receives a
+move-only `AckToken` with `ack()` / `reject(reason)`. Machine-checked in
+`specs/tla/deferred-ack/`. Consequences are folded through §4/§5a/§8/§9 below.
+
 **Capabilities are multi-axis; there is NO `mqtt5 ⊇ rumqttc`.** Two independent
 ack axes:
 
-| Capability | rumqttc | mqtt5 |
-|---|---|---|
-| Outbound-ack correlation (future resolves on PUBACK for a specific publish) | ❌ (needs the -next fork) | ✅ |
-| **Deferred inbound ack** (defer PUBACK/PUBREC until the handler durably completes) | ✅ (`set_manual_acks`, upstream primitive) | ✅ *planned* — as a verified `AckToken`, gated on the Receive-Maximum window (`#110`) |
+| Capability | rumqttc (upstream) | rumqttc-next fork | mqtt5 |
+|---|---|---|---|
+| Outbound-ack correlation (future resolves on PUBACK for a specific publish) | ❌ | ✅ (`*_tracked` + `notice`) | ✅ |
+| **Deferred inbound ack** (defer PUBACK/PUBREC until the handler durably completes) | ⚠ `set_manual_acks` — raw primitive, no validation | ✅ `AckMode::Manual` + `ManualAck`; **runtime-validated** (rejects invalid/duplicate ack ids) | ✅ **shipped 0.38.0** — move-only `AckToken`, compile-time single-use, TLA+-checked |
+
+The three-way split matters for §5a: "deferred ack is prototype-grade off
+upstream rumqttc" is true only of **upstream**. The fork validates ack ids at
+runtime and ships session persistence (`SessionStore`, `PersistedAckMode`), which
+is what at-least-once actually depends on. mqtt5 is stronger still — single-use is
+enforced by the type system rather than by a runtime check.
 
 Deferred inbound ack is the primitive that at-least-once *processing* +
 source-level backpressure need: the PUBACK only fires after your handler
@@ -159,11 +172,11 @@ see the same message twice, so handlers must tolerate duplicates. MQTT has no
 nack/requeue and no while-connected redelivery — hence "deferred
 acknowledgement", not the AMQP "manual ack" vocabulary.
 
-**The primitive is available on BOTH backends** (rumqttc `set_manual_acks`
-today; mqtt5 planned). So the *consumer-facing half* — a no-drop delivery mode
-plus the `AckToken` surface — is backend-agnostic and is being **prototyped on
-rumqttc first** (see §5 step 1′), de-risking the API shape before mqtt5's
-verified token lands. It is *not* an mqtt5-only axis.
+**The primitive is available on ALL THREE backends** in the table above. So the
+*consumer-facing half* — a no-drop delivery mode plus the `AckToken` surface — is
+backend-agnostic; it is *not* an mqtt5-only axis. The rumqttc prototype that
+would have de-risked the shape is moot: mqtt5 0.38.0 shipped the shape, so we now
+**adopt a proven API instead of inventing one** (see §5 step 1′).
 
 Model each axis as its own marker sub-trait; gate each ack-dependent API on its
 own axis:
@@ -191,9 +204,19 @@ Rationale for the token (maintainer's, and we agree): a `ack(&self, packet_id)`
 is unsafe — nothing stops a double-ack (a second PUBACK on the wire), an ack of a
 packet_id not in flight, or a never-ack that leaks the Receive-Maximum window
 slot. An owned consume-once token makes all three unrepresentable *by
-construction*. **Open question to track with upstream:** the token's Drop
-behaviour — ack-on-drop vs leave-unacked-until-reconnect — decides what "forgot
-to ack" means for us (raised on `#110`).
+construction*.
+
+**Drop behaviour — ANSWERED (mqtt5 0.38.0, 2026-07-24): ack-on-drop.** Dropping an
+unresolved token auto-acks with a reason code and logs a warning. So "forgot to
+ack" is connection-safe (the window slot is never leaked) at the cost of losing
+at-least-once for that message — the maintainer chose liveness over the redelivery
+guarantee, and the TLA+ model covers the resulting invariants. Adopt the same
+default for our own token: a leaked slot deadlocks the whole connection (§5a
+correction #1), which is a strictly worse failure than one lost message. Two
+further boundaries he documented, which we must surface too: the feature is
+**gated to a persistent session** (clean start off, non-zero session expiry,
+non-zero receive maximum), and `reject(reason)` is at-least-once per
+[MQTT-4.3.3-9] — so reject *and* delivery callbacks must be idempotent.
 
 Because `ActiveBackend` is a fixed concrete type, `where ActiveBackend: …` is
 resolved at compile time: on a backend lacking the axis, the method **does not
@@ -275,15 +298,16 @@ source-level; otherwise → local buffer→grace→drop).
 0. **Neutralize the internal wire types** (prerequisite; mechanical; independently
    shippable). `PublishPropsWire`, `build_v5_filter`, send-side properties → mirror
    the neutral `Mqtt5Meta`. Move the v4-capability check off the rumqttc type.
-1′. **~~Prototype the deferred-ack consumer half on rumqttc~~ — DEFERRED
-   (2026-07-13).** Plan reviewed and kept in §5a, but implementation is shelved:
-   robust at-least-once is prototype-grade only on upstream rumqttc (§5a), so this
-   would be a sizeable feature + refactor whose production form belongs to the
-   -next fork / mqtt5 anyway. Its only unique value is early API-shape de-risking,
-   which the maintainer's own TLA+ model also provides. **Decision: wait for the
-   -next fork's verified manual acks / mqtt5's verified `AckToken` and build
-   deferred ack directly against that,** rather than build a throwaway on upstream
-   now. Revisit only if we need a working example ahead of upstream.
+1′. **~~Prototype the deferred-ack consumer half on rumqttc~~ — DROPPED, its
+   purpose is served (2026-07-24).** It was deferred on 2026-07-13 pending verified
+   upstream primitives; both have since landed — mqtt5 0.38.0 shipped the
+   TLA+-checked `AckToken`, and `rumqttc-v5-next` 0.34.0-alpha ships
+   `AckMode::Manual` + runtime-validated `ManualAck`. The prototype's only unique
+   value was de-risking the API shape, and the shape now exists upstream to adopt.
+   The §5a analysis stays the reference for *our* consumer-half implementation
+   (its four mandatory corrections are about **our** routing layer and still
+   apply — the upstream token does not fix slot leaks on our malformed-topic /
+   zero-match / handler-panic paths).
 1. **Prototype the mqtt5 event-loop adapter** (§6 #1) — validate that
    `poll() -> BackendEvent` is the right LCD before freezing the trait.
 2. **Extract `MqttBackend`/`MqttEventSource`/`MqttBackendFactory`**, rumqttc as the
@@ -293,11 +317,12 @@ source-level; otherwise → local buffer→grace→drop).
 
 ## 5a. Deferred-ack consumer-half plan (rumqttc prototype — step 1′)
 
-> **STATUS: DEFERRED (2026-07-13).** This plan is recorded for when we build
-> deferred ack for real, but the rumqttc prototype is shelved — we will build it
-> directly against the -next fork / mqtt5 verified token instead of a throwaway on
-> upstream (see §5 step 1′). The analysis, corrections, and open decision below
-> remain the reference for that future work.
+> **STATUS: the upstream-prototype framing is obsolete (2026-07-24); the analysis
+> is not.** We will not build this against upstream rumqttc — both the fork and
+> mqtt5 now ship verified primitives to build against (§4 table, §5 step 1′). What
+> stays live is everything below about **our** side of the seam: the four mandatory
+> corrections, the fan-out ack accounting, and the delivery-mode config. Read
+> "rumqttc prototype" below as "reference mechanism", not as the plan of record.
 
 Analysis + adversarial review done 2026-07-13 (Fable 5 proposal → Opus critic).
 The core mechanism is **verified sound against rumqttc 0.25.1**; the corrections
@@ -354,14 +379,18 @@ stays automatic even in manual mode (`incoming_pub` is recorded regardless;
    not a "fiddly split" — the `serve` path contains the token, but the
    structured/macro *pull* path has no slot to hand it to the user. Real API task.
 
-**OPEN DECISION (human call — see conversation, mirrors upstream #110):** token
-**Drop behaviour** — `ack-on-drop` (frees the slot, keeps the connection alive,
-but silently loses the message on handler panic/forget = defeats at-least-once for
-exactly the crash case the feature targets) vs **bounded leave-unacked + forced
-reconnect** (preserves at-least-once via redelivery on a persistent session, at the
-cost of reconnect churn under leak) vs unbounded leave-unacked (**REFUTED** by
-review — deadlocks). This is the same question we put to the mqtt5 maintainer on
-`#110`; our prototype's answer informs what we advocate there.
+**~~OPEN DECISION~~ — RESOLVED 2026-07-24 by upstream (mqtt5 0.38.0): `ack-on-drop`.**
+The three candidates were `ack-on-drop` (frees the slot, keeps the connection
+alive, but silently loses the message on handler panic/forget = defeats
+at-least-once for exactly the crash case the feature targets), **bounded
+leave-unacked + forced reconnect** (preserves at-least-once via redelivery on a
+persistent session, at the cost of reconnect churn under leak), and unbounded
+leave-unacked (**REFUTED** by review — deadlocks). The mqtt5 maintainer shipped
+ack-on-drop, with a reason code + a warn log so the loss is observable rather than
+silent. **We follow it** (§4): connection liveness beats per-message durability
+when the alternative is a connection-wide deadlock, and matching upstream keeps
+the semantics identical across backends. The warn log is the mitigation — a
+handler that drops tokens is a bug you can see.
 
 ## 6. Hard problems & risks
 
@@ -423,20 +452,21 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
 2. **Self-reconnecting backend policy (highest leverage).** Suppress the library's
    `run()` reconnect entirely for mqtt5 and adopt the backend's, or force backends
    into the "library owns reconnect" model (which mqtt5 fights)?
-3. **~~Are the two ack axes both first-class now~~ — PARTLY ANSWERED (`#110`,
-   2026-07-13).** Deferred inbound ack ships as a verified `AckToken` on mqtt5
-   (§4), but only after the maintainer's TLA+ model — outbound-ack correlation is
-   not the gating item; the inbound token is. Still open with him: the token's
-   **Drop behaviour** (ack-on-drop vs leave-unacked-until-reconnect).
+3. **~~Are the two ack axes both first-class now~~ — FULLY ANSWERED, CLOSED
+   (`#110` completed 2026-07-24, mqtt5 0.38.0).** Deferred inbound ack shipped as
+   the TLA+-checked `AckToken`; Drop behaviour = **ack-on-drop** with a reason code
+   + warn log (§4). Nothing left open with him on this axis.
 4. **TLS: accept backend-version-coupled `TlsConfig::Rustls`** (switching backend is
    breaking for custom-TLS users), or invest in a fully neutral TLS config (larger,
    lossy against backend-specific TLS features)?
 
-## 9. mqtt5 integration strategy (verified against v0.37.1 source, 2026-07-11)
+## 9. mqtt5 integration strategy (audited against v0.37.1 source, 2026-07-11; ack story updated for 0.38.0)
 
 Two source-level audits of `mqtt5` (LabOverWire/mqtt-lib) settle how a first
-`backend-mqtt5` gets built. Version churns fast (0.35.1 → 0.37.1 in 4 days),
-bus factor 1, MSRV 1.88, but the client/ack/callback core is stable.
+`backend-mqtt5` gets built. Version churns fast (0.35.1 → 0.37.1 in 4 days;
+0.38.0 on 2026-07-24), bus factor 1, MSRV 1.88, but the client/ack/callback core
+is stable. **Line references below are 0.37.1 — re-verify against 0.38.0 before
+implementing, since deferred ack touched the delivery path.**
 
 **Option A (build on the public `subscribe(closure)` API) ships now.** Verified:
 his callback `Message` (`crates/mqtt5-protocol/src/types/message.rs:192-238`)
@@ -450,24 +480,29 @@ reconnect/session-restore/resubscribe/offline-queue is as capable as ours or
 more — adopting it makes our `run()` reconnect loop + `subscription_manager`
 resubscribe logic redundant (a clean division of labor).
 
-**Costs of Option A, none a v0 blocker:** double routing (his O(W) linear
-wildcard scan at `callback.rs:207-215`, then our trie); one payload `to_vec()`
-copy per message (`message.rs:183`); **no manual inbound acks** (auto-PUBACK at
-`handlers.rs:95-143` before the callback → no at-least-once *processing*); **no
-source backpressure** (unbounded dispatch mpsc, `callback.rs:44`); hardcoded 10s
-publish-ack timeout (`direct/mod.rs:631`). The two that clash with our identity
-— manual acks and backpressure — become upstream asks, not blockers. Until they
-land, a `backend-mqtt5` on Option A is an explicitly at-most-once / no-processing-
-ack experimental backend.
+**Costs of Option A (audited against 0.37.1; re-check against 0.38.0 when we
+build):** double routing (his O(W) linear wildcard scan at `callback.rs:207-215`,
+then our trie); one payload `to_vec()` copy per message (`message.rs:183`);
+hardcoded 10s publish-ack timeout (`direct/mod.rs:631`). **The two that clashed
+with our identity — manual acks and source backpressure — are FIXED in 0.38.0**
+(deferred ack, see the asks below), so Option A is no longer forced to be an
+at-most-once experimental backend. The remaining costs are performance, not
+semantics, and both were closed upstream pending measurements from us.
 
-**Upstream asks — FILED and answered (issues #108/#109/#110, maintainer reply on
-`#110` 2026-07-13):**
+**Upstream asks — ALL THREE CLOSED 2026-07-24.** (Filed 2026-07-11; substantive
+design reply on `#110` 2026-07-13; resolved with the 0.38.0 release.)
 1. **#108** — make `subscribe_with_options_raw` (`Fn(PublishPacket)`,
    `client/mod.rs:506`) public; removes the `to_vec` copy, gives full `Properties`
-   + zero-copy `Bytes`. → **YES (in principle).** He confirmed it's a visibility
-   change and the zero-copy reasoning holds, but he may **reshape *how* it's
-   exposed** to fit the ack story, so it lands as part of the coherent design, not
-   a standalone flip. No rush from our side.
+   + zero-copy `Bytes`. → **CLOSED not-planned** — a reversal of the July "yes in
+   principle". `Message` stays the only public delivery type; he will not commit
+   the internal packet representation to the public API. **But `subscribe_with_ack`
+   hands out a `PublishPacket`** — only in deferred-ack mode, not as general raw
+   forwarding. **Consequence for us: on the mqtt5 backend, zero-copy is reachable
+   ONLY through the deferred-ack path**, so our two ack axes (§4), orthogonal by
+   design, are *coupled* on this backend — a plain drop-mode subscription still
+   pays the payload copy. He explicitly invited a narrow follow-up issue about
+   making the `Message` path itself cheaper; that is the cleaner ask and is the
+   one worth filing.
 2. **#109** — a public low-level inbound-PUBLISH stream the consumer drains and
    backpressures itself. → **NO, as specified.** Key fact we under-weighted: a
    **single reader task per connection** both delivers inbound PUBLISH *and*
@@ -475,46 +510,106 @@ ack experimental backend.
    `publish()`/`subscribe()` block on — same await point. A consumer-drained
    bounded channel would stall our own outbound + starve keepalive; unbounded
    isn't backpressure. So the seam is real but a consumer-drained stream is the
-   wrong lever in this architecture.
+   wrong lever in this architecture. → **CLOSED not-planned.** The ack-timing and
+   backpressure halves are subsumed by #110; the bypass-`CallbackManager` stream
+   is refused as a second public delivery path to maintain, and he has not seen
+   double routing cost anything real. **Reopenable with measured numbers** — so
+   double routing stays a cost of Option A unless we benchmark it.
 3. **#110** — opt-in manual acks (`manual_acks(true)` + `ack(packet_id)`). →
-   **mechanism YES, framing NO.** Ships as a **verified `AckToken`** (owned,
-   consume-once, owns its Receive-Maximum window slot, defined Drop), NOT
-   `manual_acks`/`ack(id)`; named **deferred acknowledgement**. He's collapsing
-   the safe halves of #109 + #110 into ONE feature: deliver off the reader's
-   critical path + express backpressure by *withholding acks against the bounded
-   Receive-Maximum window* (not a Rust channel feeding the reader) → gives
-   route-once + real source-level backpressure + ack-timing control at once.
-   **Gated on a TLA+ model** (window bound, at-most-one-ack-per-delivery, no
-   orphaned slots, delivery/keepalive progress independent of consumer liveness)
-   before he freezes the public API — he owns `fabracht/tla-rs`, his own TLA+
-   checker, so this is real verification, and **slow**. No API shape yet.
+   **CLOSED completed; shipped in mqtt5 0.38.0.** Mechanism yes, framing no: it
+   landed as **deferred acknowledgement**, not `manual_acks`/`ack(id)`. Actual API:
+   `ConnectOptions::with_deferred_ack(true)` per connection (auto-ack remains the
+   default), `MqttClient::subscribe_with_ack(topic, options, |publish, token|)` per
+   subscription, and a **move-only `AckToken`** with `ack()` (sends the withheld
+   PUBACK/PUBREC), `reject(reason)` (error ack), and **ack-on-drop** + warn log for
+   an unresolved token. Withholding the ack holds the Receive-Maximum slot, giving
+   at-least-once processing and real source-level backpressure. **Gated to a
+   persistent session** (clean start off, non-zero session expiry, non-zero receive
+   maximum). Rejected messages are at-least-once per [MQTT-4.3.3-9] → reject and
+   delivery callbacks must be idempotent. The TLA+ model he gated it on is
+   committed at `specs/tla/deferred-ack/`.
 
-**Net:** #108 unblocks Option A's zero-copy; the deferred-ack capability is coming
-but on his timeline. We do NOT wait: the consumer half is prototyped on rumqttc
-(§5 step 1′), and our `DeferredAck` axis (§4) is already modelled on his token so
-adoption is small once the shape lands. Author is very responsive (issue #100 → PR
-#101 merged same day, 2026-07-09; substantive design reply on #110 within a day).
+**Net (revised 2026-07-24):** the ack story landed *better* than asked — a
+type-enforced single-use token with a machine-checked model — while both
+zero-copy asks were refused. So Option A's costs now split: **manual acks and
+backpressure are solved**; **double routing and the payload copy are not**, and
+both were closed with an explicit "come back with numbers / a narrower ask".
+Neither is a v0 blocker. Two cheap, invited follow-ups when we get there:
+(a) a narrow issue on making `Message::from` cheaper (`Bytes` clone instead of
+`payload.to_vec()` at `message.rs:183`), (b) a double-routing benchmark if we
+still want #109. Author is very responsive and delivers (issue #100 → PR #101
+merged same day 2026-07-09; #110 filed → designed → verified → shipped in 13 days).
 
 **Engine adoption (pitch him our `mqtt-topic-engine`) — separate, goodwill,
 NOT a backend gate.** Technically a clean drop-in (~150-250 LOC in `callback.rs`,
 `get_subscribers` ≈ `dispatch`, MSRV-compatible: our engine is edition 2021 /
 rust 1.82). Turns his O(W) wildcard scan into an O(depth) trie. But: attractive
 only for wildcard-heavy loads (his exact path is already O(1)), adds deps
-(`arcstr`+`smallvec`), and — **blocker for the pitch** — his matcher already
-enforces the MQTT `$`-prefix root-wildcard exclusion that OUR engine currently
-lacks (see below), so pitching ours as-is would be a spec regression for him.
-**Do not pitch until our engine's `$`-exclusion gap is fixed.** Frame as an
-opt-in `fast-routing` feature (default off), him-first, with both caveats
-(`$`-exclusion, `CallbackId↔SubscriptionId`/`unregister-by-filter` remap)
-disclosed up front.
+(`arcstr`+`smallvec`), and — the former **blocker for the pitch** — his matcher
+already enforces the MQTT `$`-prefix root-wildcard exclusion that our engine used
+to lack. **That gate is now CLEAR (2026-07-12):** the `$`-exclusion is implemented
+(§4.7.2, both matchers) and `mqtt-topic-engine` 0.2.0 is published to crates.io,
+so the pitch is no longer a spec regression for him and he has a real version to
+depend on. Frame as an opt-in `fast-routing` feature (default off), him-first,
+with the remaining caveat (`CallbackId↔SubscriptionId` / `unregister-by-filter`
+remap) disclosed up front.
 
 **Cross-link:** engine adoption makes double-routing cheap (trie+trie) but does
-NOT recover backpressure or manual acks — only the low-level stream (#2) does all
-three at once. So #2 is the real prize; engine adoption helps him more than us.
+NOT recover backpressure or manual acks. Those came from #110 instead, and the
+low-level stream (#109) is closed — so engine adoption is now the *only* live
+lever on double routing, and it is still goodwill first: it helps him more than
+us.
 
-**Self-relevant finding (our own bug):** our `mqtt-topic-engine` does not exclude
-`$`-prefixed topics from root-level `#`/`+` matches (MQTT 3.1.1 / 5.0 §4.7.2) —
-`collect_matching_subscriptions` in `mqtt-topic-engine/src/topic_matcher.rs` has
-no `$` guard, so `$SYS/...` would be delivered to a `#` subscriber. A spec-
-conformance audit of the engine (v3.1/3.1.1/5.0 topic rules) is underway to find
-any further gaps before we fix and re-cut the published crate.
+## 10. rumqttc-next fork: structure recon (0.34.0-alpha, 2026-07-25)
+
+Read from the published `.crate` archives, not docs.rs (which has no build for
+this alpha). Relevant because `backend-rumqttc-next` is the first backend that can
+enable the `DeferredAck` axis (§4) for real, and because migrating to it is the
+cheapest available rehearsal of the trait extraction.
+
+**The fork splits upstream's one crate into several:**
+
+| Crate | Contents |
+|---|---|
+| `rumqttc-next` | facade — literally `pub use rumqttc_v5::*;`, nothing else |
+| `rumqttc-v5-next` | v5 client; re-exports `mqttbytes::v5::*` + `mqttbytes::*` at the root |
+| `rumqttc-v4-next` | v4 client; mirror-image, re-exports `mqttbytes::v4::*` |
+| `rumqttc-core`, `mqttbytes-core` | shared transport / `QoS` / topic helpers |
+
+So **there is no `::v5::` module** — the facade *is* v5. Since we support both
+protocols (`protocol.rs` carries `V4(..)` and `V5(..)` arms), we need **two
+dependencies**, not the facade.
+
+**Path mapping is mechanical** (~20 sites, 10 files):
+
+- `rumqttc::v5::{Event, EventLoop, ClientError, ConnectionError, MqttOptions, StateError}` → `rumqttc_v5_next::…`
+- `rumqttc::v5::mqttbytes::QoS` → `rumqttc_v5_next::QoS` (root re-export; also `mqttbytes::QoS`)
+- `rumqttc::v5::mqttbytes::v5::{Filter, PublishProperties, LastWill, …}` → `rumqttc_v5_next::…`
+- root-level v4 paths (`rumqttc::{MqttOptions, EventLoop, ClientError, ConnectionError, ConnectReturnCode}`, `rumqttc::mqttbytes::v4::SubscribeReasonCode`) → `rumqttc_v4_next::…`
+
+Because both crates mirror upstream's module shape, a private `mod rumqttc { … }`
+shim can reproduce the old paths and keep the diff to one file — worth it for a
+throwaway evaluation branch, **not** for the real migration (there the paths
+should be spelled honestly, or better, hidden behind the backend trait).
+
+**Signatures are where the real work is** — and Step 0 already paid for it: every
+backend call lives in `core/src/client/protocol.rs` (publish `:177`, subscribe
+`:224`, subscribe_many `:231`, unsubscribe `:244`/`:248`, disconnect `:257`/`:261`).
+Known breaks vs upstream: `publish<T, P>(topic, payload, options: PublishOptions)`
+replaces `publish(topic, qos, retain, payload)`; `subscribe` is generic over
+`F: Into<TopicFilter>`; new validated-topic types (`ValidatedTopic`,
+`PublishTopic`, `IntoPublishPayload`) sit on the boundary.
+
+**Capabilities the fork adds** (beyond the #1056/#1057 soundness fixes we filed):
+`AckMode::{Automatic, Manual}` + `ManualAck` + `ack`/`prepare_ack`/`manual_ack`
+with **runtime validation of ack packet ids** (rejects invalid and duplicate
+acks); `*_tracked` publish/subscribe returning `notice` handles = the
+outbound-ack-correlation axis; `SessionStore`/`PersistedAckMode` for the
+persistent session that at-least-once depends on; `EventLoopDiagnostics`.
+Feature names map ~1:1 to ours (`websocket`, `use-rustls`, `use-native-tls`,
+`proxy`, `use-rustls-no-provider`); one difference: `use-rustls` now means
+`use-rustls-aws-lc`, with an explicit `use-rustls-ring` alternative.
+
+**Release-shape caveat:** `0.34.0-alpha` is a pre-release. Depending on it from a
+published release pulls an alpha into every downstream, so `backend-rumqttc-next`
+must be an opt-in feature, never the default, until a stable `0.34.0` exists.
