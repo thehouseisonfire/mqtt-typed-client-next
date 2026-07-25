@@ -75,12 +75,23 @@ Since the fork backend must pass the full suite and the examples, the rustls
 path has to become backend-conditional as part of this work. It cannot be
 deferred to a later release.
 
-**Open risk (unverified):** if the fork pins a different major of
-`rustls`/`tokio-rustls`, then `TlsConfig::Rustls` is not merely reachable by a
-different path — it is a *different type*, and the public `From<rustls::ClientConfig>`
-impls become backend-specific. **Verify this before committing to §3.** If it
-holds, the public API genuinely diverges per backend and that is a release-gated
-decision, not a refactor.
+**RESOLVED 2026-07-25 (was the plan's largest open risk).** Both families pin
+`tokio-rustls ^0.26.0` — upstream `rumqttc` 0.25.1 and both fork crates
+(crates.io dependency metadata). tokio-rustls 0.26 re-exports rustls 0.23, so
+`rustls::ClientConfig` is the **same type** in either build. The public
+`From<rustls::ClientConfig>` impls (`:120-140`) do **not** diverge, and the
+public API does not become backend-specific. This is a refactor, not a release
+decision.
+
+(They differ on `rustls-webpki` 0.102 vs 0.103 and `rustls-pemfile` vs
+`rustls-pki-types`, but those are internal to rumqttc and cross no boundary of
+ours.)
+
+What still must become backend-conditional is the *plumbing*, not the type:
+`rumqttc::TlsConfiguration` and `rumqttc::Transport` (`:539`, `:635`) are
+per-crate types with no shared definition, and the fork has a separate
+`Transport` per protocol crate (§2.1). So §0.3's scheduling conclusion stands
+even though its type-identity fear did not materialize.
 
 `connection_options.rs:650-663` `pub mod backend { pub use rumqttc; … }` stays
 semver-exempt — but it must become cfg-branched, and `BackendOptions<'_>` becomes
@@ -318,6 +329,29 @@ derives both". `BackendClient` is held as a field in `publisher.rs:17`,
 design doc §2 bound is `Clone + Send + Sync + 'static` — **missing `Debug`**.
 Add it, or a second backend without `Debug` breaks four `derive`s.
 
+### 2.8 The fork raises MSRV from 1.85.1 to 1.89 — the fork feature cannot be MSRV-tested
+
+Verified 2026-07-25 via crates.io metadata:
+
+| Crate | MSRV | Edition |
+|---|---|---|
+| `rumqttc` 0.25.1 (upstream) | 1.64.0 | 2021 |
+| `rumqttc-v4-next` 0.34.0-alpha | **1.89** | 2024 |
+| `rumqttc-v5-next` 0.34.0-alpha | **1.89** | 2024 |
+
+Our declared `rust-version` is `1.85.1` (root and `core/Cargo.toml:5`), and the
+CI matrix pins it (`ci.yml:23`). Cargo has **no per-feature MSRV** — a single
+value per crate — so we cannot declare "1.85.1, except 1.89 with the fork".
+
+**Decision:** keep `rust-version = "1.85.1"`, and the MSRV job builds the
+**default backend only**. `backend-rumqttc-next` is documented as requiring
+1.89+. Acceptable because the fork backend is non-default and experimental; it
+would be unacceptable if it ever became default, which is a separate, later
+decision.
+
+This is a hard constraint on commit E: the feature matrix must be structured so
+the MSRV job selects a subset, not "everything".
+
 ---
 
 ## 3. Commit sequence
@@ -329,9 +363,9 @@ feature matrix (see §5).
 **A. `docs(backend): correct §1/§5 — step 0 already complete`**
 Fold §0.1 and the measured table §0.2 into the design doc. No code.
 
-**A′. Verify the rustls/tokio-rustls version question (§0.3 open risk).**
-Not a commit — a blocking check. If the fork diverges on the rustls major, stop
-and re-plan: the public API diverges per backend and that is a release decision.
+**A′. ~~Verify the rustls/tokio-rustls version question~~ — DONE 2026-07-25,
+cleared.** Same `tokio-rustls ^0.26.0` on both sides; see §0.3. The same check
+surfaced the MSRV problem in §2.8, which is a real constraint on E.
 
 **B. `refactor(core): move rumqttc conversions behind a backend module`**
 Create `core/src/backend/mod.rs` + `core/src/backend/rumqttc/`. Move the
@@ -383,10 +417,9 @@ accepted debt).
 
 ## 4. What would make this plan wrong
 
-- **The rustls major diverges** between upstream and fork (§0.3). Highest
-  remaining risk; A′ exists to find out early.
-- **The fork's MSRV exceeds 1.85.1** — the CI MSRV job (`ci.yml:23`) would fail.
-  Unverified.
+- ~~The rustls major diverges~~ — checked, it does not (§0.3).
+- ~~The fork's MSRV exceeds 1.85.1~~ — checked, it does (1.89), and §2.8 states
+  how we live with it rather than treating it as a blocker.
 - **Commit E's matrix explodes.** Replacing `--all-features` with an explicit
   matrix across 2 backends × 8 serializers × 5 transports is combinatorially
   hostile; if the matrix cannot be kept small the CI cost may force a different
