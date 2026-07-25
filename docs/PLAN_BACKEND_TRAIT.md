@@ -5,13 +5,15 @@ Working plan for `DESIGN_BACKEND_ABSTRACTION.md` §5 step 1: extract
 the start (`backend-rumqttc` upstream, `backend-rumqttc-next` fork), plus the
 tier-1/tier-2 capability machinery of §4b.
 
-Status: DRAFT — not yet critiqued.
+Status: **revision 2** — folded an adversarial critique (2026-07-25). Every
+finding below was re-verified against the tree before being adopted; §0.5
+records the ones that changed the plan's shape.
 
 ---
 
 ## 0. Findings that change the design doc
 
-Verified against the tree at `f75d79a` before writing this plan.
+Verified against the tree at `9309098`.
 
 ### 0.1 §5 step 0 is ALREADY DONE — the doc is stale
 
@@ -22,57 +24,109 @@ Verified against the tree at `f75d79a` before writing this plan.
 
 Neither holds today. `publish_options.rs` and `subscribe_options.rs` contain
 **zero** `rumqttc` references. The neutral types (`PublishPropsNeutral`,
-`SubscribeOptions`, `RetainHandling`) are already rumqttc-free, and both wire
-builders (`build_v5_filter`, `build_publish_properties`) live **inside**
-`protocol.rs` — i.e. already on the backend side of the facade.
+`SubscribeOptions`, `RetainHandling`, `RawMeta`, `Mqtt5Meta`, `BackendEvent`)
+are all rumqttc-free, and both wire builders (`build_v5_filter` at
+`protocol.rs:447`, `build_publish_properties` at `:471`) live **inside**
+`protocol.rs` — already on the backend side of the facade.
+
+**One exception, stated precisely:** `BackendPollError` (`protocol.rs:112-115`)
+*does* carry rumqttc types and *does* cross the module boundary —
+`async_client.rs` receives it from `poll`. This is deliberate (see §2.4); the
+strong claim "no rumqttc type crosses the facade" is false, the useful claim
+"no rumqttc type crosses the facade *in a neutral position*" is true.
 
 **Consequence:** step 0 is not a prerequisite to schedule; it is a doc
-correction to fold. The extraction starts from a cleaner base than §5 assumes.
+correction to fold.
 
-### 0.2 The exhaustive leak surface (measured, not estimated)
+### 0.2 The exhaustive leak surface (measured)
 
 `grep -rc rumqttc core/src` — every file, with what it becomes:
 
 | File | refs | Nature | Destination |
 |---|---|---|---|
-| `client/protocol.rs` | 38 | the facade itself | → `backend/rumqttc/` impl |
-| `client/connection_options.rs` | 41 | `to_backend_v4/v5`, rustls type, escape hatch | → split: neutral options stay, conversion moves |
+| `client/protocol.rs` | 38 | the facade itself (incl. ~290 lines of tests, `:484-775`) | → `backend/rumqttc/` impl |
+| `client/connection_options.rs` | 41 | `to_backend_v4/v5`, rustls type, tweak hook, escape hatch | → split; **the hardest file**, see §2.6 |
 | `client/error.rs` | 17 | `from_v4`/`from_v5`/`from_backend*` | → `From` impls in the backend module |
 | `routing/grant.rs` | 6 | `SubReasonCode::from_v4/from_v5` | → backend module |
-| `routing/subscription_manager.rs` | 6 | **tests only** (lines 942+) | → test helper behind the active backend |
+| `routing/subscription_manager.rs` | 6 | **tests only**; 3 `AsyncClient::new` (`:954,:983,:1054`) | → test helper behind the active backend |
 | `client/async_client.rs` | 4 | construction choke point `:101-114` | → `MqttBackendFactory::connect` |
 | `connection_state.rs` | 3 | `DisconnectReasonCode::from_v5` | → backend module |
 | `message_meta.rs` | 2 | `Mqtt5Meta::from_v5_properties` | → backend module |
 | `lib.rs` | 2 | `pub use rumqttc::tokio_rustls::rustls` **(PUBLIC)** | → see 0.3 |
 | `client.rs` | 1 | doc comment | trivial |
 
-Plus, outside `core/`: `mqtt-topic-engine/src/qos.rs` — `to_rumqttc`,
-`to_rumqttc_v5`, `From<rumqttc::QoS>`, `From<rumqttc::v5::…QoS>` behind the
-crate's own `rumqttc` feature. **This is a separately published crate** (0.2.0
-on crates.io), so touching it is a separate release cycle.
+Plus `mqtt-topic-engine/src/qos.rs` behind the engine's own `rumqttc` feature —
+a **separately published crate** (0.2.0 on crates.io). See §2.5.
 
-### 0.3 Two public leaks, and they are asymmetric
+### 0.3 The public rustls leak is NOT out of scope (corrected)
 
-- `lib.rs:204` `pub use rumqttc::tokio_rustls::rustls;` — a **re-export of
-  `rustls` itself**, not of a rumqttc type. Any backend that uses rustls can
-  serve it. Not inherently backend-coupled; the path is.
-- `connection_options.rs:105` `RustlsClientConfig(Arc<rumqttc::…rustls::ClientConfig>)`
-  — same story: the payload is `rustls::ClientConfig`, reached through rumqttc's
-  re-export chain.
-- `connection_options.rs:652` `pub use rumqttc;` inside the
-  `unstable-backend-api` module — **semver-exempt by declaration**, so it may
-  change shape per backend without a break.
+Revision 1 called this a *path* problem and deferred it. That was wrong on the
+scheduling, and possibly wrong on the diagnosis:
 
-So the "public breaking leak" is smaller than §1 implies: it is a *path*
-problem (`rumqttc::tokio_rustls::rustls` vs a direct `rustls` dep), not a type
-problem. Handling: **out of scope for this step** — see §4.
+- `lib.rs:204` `pub use rumqttc::tokio_rustls::rustls;`
+- `connection_options.rs:105` `pub(crate) config: Arc<rumqttc::…rustls::ClientConfig>`
+  — a **field**, constructed through public `From` impls (`:120-140`).
+- `connection_options.rs:635` `fn rustls_configuration(..) -> rumqttc::TlsConfiguration`.
+- **`tls-rustls` is in the root crate's `default`** (`Cargo.toml:62`), and
+  `examples/004_hello_world_tls.rs` has `required-features = ["tls-rustls"]`
+  (`Cargo.toml:109`).
 
-### 0.4 `is_v5` has exactly four call sites
+Since the fork backend must pass the full suite and the examples, the rustls
+path has to become backend-conditional as part of this work. It cannot be
+deferred to a later release.
 
-`protocol.rs:149` (definition), `async_client.rs:584` (forwarder),
-`async_client.rs:416` (subscribe-options gate), `rpc/caller.rs:101`,
-`rpc/responder.rs:110`. §4b rule 1 requires `Capabilities` to **replace** this,
-not sit beside it. Four sites is small enough to do in one commit.
+**Open risk (unverified):** if the fork pins a different major of
+`rustls`/`tokio-rustls`, then `TlsConfig::Rustls` is not merely reachable by a
+different path — it is a *different type*, and the public `From<rustls::ClientConfig>`
+impls become backend-specific. **Verify this before committing to §3.** If it
+holds, the public API genuinely diverges per backend and that is a release-gated
+decision, not a refactor.
+
+`connection_options.rs:650-663` `pub mod backend { pub use rumqttc; … }` stays
+semver-exempt — but it must become cfg-branched, and `BackendOptions<'_>` becomes
+a per-backend type. That is real work, not a free pass.
+
+### 0.4 `is_v5`: two definitions, four call sites
+
+Definitions: `protocol.rs:149`, `async_client.rs:584` (a forwarder).
+Calls: `async_client.rs:416` (SubscribeOptions gate), `async_client.rs:585`
+(the forwarder's body), `rpc/caller.rs:101`, `rpc/responder.rs:110`.
+
+They do **not** gate the same thing: the two RPC sites gate v5 *publish
+properties* (response topic / correlation data), `:416` gates
+`SubscribeOptions` including `$share`. §2.2 splits accordingly.
+
+### 0.5 What the critique changed (adopted after verification)
+
+Five blockers, all re-verified before adoption:
+
+1. **CI uses `--all-features` in 8 places** (`ci.yml:49,52,62,63,117,137,201,202`),
+   and the MSRV job (`:23`, Rust 1.85.1) builds `--all-features`. Two
+   mutually-exclusive backend features break every one of them. → new commit
+   **before** the feature switch (§3 commit E).
+2. **The engine dependency is unconditional** — `core/Cargo.toml:63`
+   `mqtt-topic-engine = { …, features = ["rumqttc"] }`. Upstream rumqttc enters
+   the graph even in a fork-only build, so mutual exclusion would exist in code
+   but not in the dependency graph. → the feature must move to the backend
+   feature (§2.5).
+3. **`rumqttc/feat` without `?` implicitly activates an optional dep.**
+   `core/Cargo.toml:22-26` (`websocket = ["rumqttc/websocket"]`, etc.) — once
+   `rumqttc` becomes optional, `--features backend-rumqttc-next,tls-rustls`
+   silently enables *both* backends and trips the `compile_error!`. → transport
+   features need `rumqttc?/…` plus parallel fork entries.
+4. **TLS is not deferrable** — §0.3 above.
+5. **The root facade crate cannot select a backend at all.** `Cargo.toml:57`
+   depends on core with default features and no backend passthrough, so
+   `backend-rumqttc-next` would be unreachable from the published crate.
+
+Numeric corrections to revision 1, all confirmed against source: three
+`AsyncClient::new` in `subscription_manager` (not six — six was the *mention*
+count); `is_v5` is 2 definitions + 4 calls (not "four call sites"); the docs.rs
+block is `core/Cargo.toml:15-16` (not `:18`).
+
+**The load-bearing conclusion: the trait extraction is the easy half. The
+feature/dependency/TLS layer is the hard half, and revision 1 had it as a
+footnote.**
 
 ---
 
@@ -80,215 +134,276 @@ not sit beside it. Four sites is small enough to do in one commit.
 
 ### In scope
 
-1. The three traits (`MqttBackend`, `MqttEventSource`, `MqttBackendFactory`),
-   with `BackendEvent` kept as-is (already neutral).
+1. The three traits, with `BackendEvent` kept as-is (already neutral).
 2. `backend-rumqttc` impl — behaviour-identical to today's `protocol.rs`.
 3. `backend-rumqttc-next` impl — the fork.
-4. Mutually-exclusive feature selection + `compile_error!` + `type ActiveBackend`.
-5. Tier-1 `static_capabilities()` and tier-2 `narrow_for(&ConnectionOptions)`,
+4. **The feature matrix**: mutual exclusion, `?`-guarded transport features,
+   conditional engine feature, root-crate passthrough, CI rework, docs.rs lists.
+5. **Backend-conditional rustls/TLS plumbing** (§0.3).
+6. Tier-1 `static_capabilities()` and tier-2 `narrow_for(&ConnectionOptions)`,
    replacing `is_v5()`.
-6. `CapabilityError` extended with the precondition-naming variants (§4b rule 3).
-7. docs.rs feature lists fixed (`all-features` breaks under mutual exclusion).
+7. `CapabilityError` extended with the precondition-naming variants (§4b rule 3).
+8. `CHANGELOG.md` entry; `unstable-backend-api` cfg-branching.
 
 ### Explicitly out of scope
 
 - **Deferred ack / outbound-ack correlation consumer halves.** The capability
-  machinery is built; no ack API is exposed. §4/§5a stay unimplemented.
-- **The public `rustls` re-export path** (0.3). Changing it is breaking and
-  belongs to a release-gated decision, not to a no-behaviour-change extraction.
+  machinery is built; no ack API is exposed.
 - **Tier 3 (CONNACK-negotiated narrowing).** §4b defers it deliberately.
-- **`mqtt-topic-engine` release.** See §3.4 for how the fork gets its QoS
-  conversion without touching the published crate.
+- **An `mqtt-topic-engine` release.** See §2.5 — avoidable.
 - **mqtt5 backend.** That is §5 step 2-3.
 - **Reconnect-as-backend-policy.** The §5 standing condition says do not
   *freeze* the seam around this pair; it does not say build the policy now. We
-  satisfy it by keeping `MqttEventSource` minimal (see §2.3), not by
-  implementing a policy with no second consumer to validate it.
+  satisfy it by keeping `MqttEventSource` minimal (§2.3).
 
 ---
 
-## 2. Design decisions to settle before coding
+## 2. Design decisions
 
-These are the load-bearing ones. Each has a recommendation; the critic should
-attack them.
+### 2.1 Two sibling backend modules, allowed to duplicate
 
-### 2.1 The fork is a *different crate shape* from upstream
+Upstream ships v4 and v5 in one crate; the fork splits them into
+`rumqttc-v4-next` / `rumqttc-v5-next` with a `rumqttc-next` facade that is
+`pub use rumqttc_v5::*`. So the fork backend depends on **two** fork crates and
+cannot be a crate-alias of the upstream impl.
 
-Upstream `rumqttc` ships v4 and v5 in one crate (`rumqttc::AsyncClient` and
-`rumqttc::v5::AsyncClient`). The fork splits them: `rumqttc-v4-next`,
-`rumqttc-v5-next`, and a `rumqttc-next` facade that is `pub use rumqttc_v5::*`.
+**Decision:** `backend/rumqttc/` and `backend/rumqttc_next/` as siblings, free
+to duplicate. Do NOT unify behind a macro or a shared generic in this step —
+the premise of the exercise is that the backends differ, and unifying now would
+bake in the assumption we are testing. Extract commonality later, with evidence.
 
-So the fork backend cannot be a one-line crate-alias of the upstream impl: to
-keep the v4/v5 runtime enum it must depend on **two** fork crates.
+**Duplication cost, measured** (`git diff --stat main eval/rumqttc-next-0.34-alpha`),
+correcting revision 1's "~600 lines of normalizer code":
 
-**Recommendation:** two sibling modules, `backend/rumqttc/` and
-`backend/rumqttc_next/`, that are *allowed* to duplicate. Do NOT try to unify
-them behind a macro or a shared generic in this step. The premise of the whole
-exercise is that the two backends differ; unifying them now would bake in an
-assumption we are trying to test. If, after both compile, the duplication turns
-out to be near-total, extract the commonality **then**, with evidence.
+| File | Δ lines | Why it diverges |
+|---|---|---|
+| `connection_options.rs` | **118** | `MqttOptions::new(id, (host, port))`; `set_keep_alive` takes `u16` seconds, not `Duration`; `set_credentials` takes owned; **a separate `Transport` type per protocol crate**, which forced an intermediate `TransportPlan` with `into_v4`/`into_v5` |
+| `protocol.rs` | 107 | the normalizers |
+| `subscription_manager.rs` | 38 | tests |
+| `error.rs` | 35 | error mapping |
+| `qos.rs` (engine) | 27 | see §2.5 |
 
-Risk accepted: ~600 lines of near-duplicate normalizer code. Mitigation: the
-`BackendEvent` normalizers are already unit-tested (`protocol.rs:600-733`);
-duplicate the tests too, so a divergence is caught rather than assumed absent.
+So the duplication is normalizers **plus** options lowering **plus** validation
+(which exists specifically to pre-empt rumqttc's assert-panics — the fork's
+asserts differ) **plus** transport lowering **plus** error mapping. The largest
+divergence is in the file revision 1 barely mentioned.
+
+Mitigation: duplicate the normalizer tests too (`protocol.rs:600-733`), so a
+divergence is caught rather than assumed absent.
 
 ### 2.2 `Capabilities` shape
 
-§4b fixes the entry points but not the payload. Per rule 2, a flat
-`supports_deferred_ack: bool` cannot express "bounded on v5, unbounded on v4".
-
-**Recommendation:**
+§4b rule 2 forbids a flat per-backend bool. Revision 1's `mqtt5_properties`
+axis violated the same rule by collapsing three distinct gates back into one
+(§0.4). Corrected:
 
 ```rust
 pub(crate) struct Capabilities {
+    publish_properties: Support,     // rpc/caller.rs:101, rpc/responder.rs:110
+    subscribe_options: Support,      // async_client.rs:416
+    shared_subscriptions: Support,
     outbound_ack_correlation: Support,
     deferred_inbound_ack: Support,
-    mqtt5_properties: Support,      // subsumes today's is_v5()
-    shared_subscriptions: Support,
 }
 
 enum Support {
     Unsupported { reason: UnsupportedReason },
     Supported,
-    /// Present but with a weaker guarantee — e.g. deferred ack on v4, which
-    /// works but has no bounded inbound window (§4 footnote ‡).
-    Degraded { caveat: &'static str },
+    /// Present, weaker guarantee — e.g. deferred ack on v4: the mechanism works
+    /// but there is no bounded inbound window (§4 footnote ‡).
+    Degraded { limitation: Limitation },
 }
+
+enum Limitation { UnboundedInboundWindow, ReasonCodeUnavailable }
 ```
 
-`Degraded` is the axis §4b rule 2 demands and a bool cannot carry. Consumers
-that need the strong guarantee treat it as unsupported; consumers that only
-need the mechanism accept it and log the caveat.
+`Degraded` carries an **enum, not a `&'static str`** — revision 1 introduced a
+stringly-typed field two paragraphs after committing to name preconditions as
+data (§4b rule 3). Machine-readable from the start; otherwise swapping the
+string for an enum later is its own refactor.
 
-**Open:** whether `Degraded` should be a hard error at tier 2 rather than a
-value. Argument for erroring: §5a correction #2 says the local backstop cap is
-*mandatory* on v4, so an unbounded-window deferred ack is not a thing we ever
-want to hand out. Argument against: this step exposes no ack API, so nothing
-consumes it yet, and freezing the policy now is speculative. **Leaning:** keep
-it a value now, decide the policy when the consumer half is built. Flagging for
-the critic.
+**Scope check:** only `publish_properties`, `subscribe_options` and
+`shared_subscriptions` have consumers in this step (the `is_v5` replacements).
+The two ack axes are carried as declared-but-unconsumed data — justified
+because they are the reason the lattice exists and the fork/upstream difference
+in them is what commit F is meant to exercise.
 
-### 2.3 `MqttEventSource` must stay minimal
+**Open, deliberately unresolved:** whether `Degraded` should be a hard tier-2
+error. §5a correction #2 says the local backstop cap is *mandatory* on v4, which
+argues for erroring. But this step exposes no ack API, so nothing consumes it
+and freezing the policy now is speculative. Decide when the consumer half is
+built.
+
+### 2.3 `MqttEventSource` stays minimal
 
 The §5 standing condition. Concretely: `poll(&mut self) -> Result<BackendEvent,
-Self::Error>` and nothing else. No `reconnect()`, no `backoff()`, no
-`is_connected()` — every one of those would encode "the library drives the
-loop", which is exactly what mqtt5 will contradict.
+Self::Error>` and nothing else. No `reconnect()`, `backoff()`, `is_connected()`
+— each would encode "the library drives the loop", which mqtt5 will contradict.
 
-Reconnect logic stays where it is today (`async_client.rs::run`), untouched.
-When mqtt5 arrives it will need a second shape; that is step 2's problem and
-step 2 is where the evidence will exist.
+Reconnect stays in `async_client.rs::run`, untouched.
 
-### 2.4 Error type strategy
+### 2.4 Error types: two targets, not one
 
-Today: `MqttClientError::from_backend_client_error` / `_v5_client_error` and
-`ConnectionEstablishmentError::from_backend` / `_v5` — four constructors keyed
-on concrete rumqttc types (`error.rs:177,184,280,295,365,370`).
+Revision 1 proposed a single `Into<MqttClientError>` bound and called the design
+doc inconsistent. It is not inconsistent — the code has two genuinely different
+paths:
 
-The trait declares `type Error`. Two options:
+- `MqttBackend::Error` → `MqttClientError` (`error.rs:365,370`).
+- `MqttEventSource::Error` → `ConnectionEstablishmentError` (`protocol.rs:120-131`).
 
-- **(a)** Each backend converts to the existing neutral errors internally; the
-  trait's `Error` is `MqttClientError`. Simplest; no generic error threading.
-- **(b)** Associated error type with `Into<MqttClientError>` bounds threaded
-  through every call site.
+**And `BackendPollError` preserves the protocol-typed error on purpose**
+(`protocol.rs:109-111`): `establish_connection` recovers the broker reason code
+out of `ConnectionRefused` instead of flattening it (PLAN_0.4 B2). A naive
+"convert at the facade edge" loses that.
 
-**Recommendation: (a).** The whole client already funnels into
-`MqttClientError`; (b) buys nothing while touching every caller. Keep the
-associated type in the *trait signature* (§2 of the design doc has it) but bound
-it `Into<MqttClientError>` and convert at the facade edge, so a future backend
-with a richer error is not locked out.
+**Decision:** keep the two associated types with their two bounds, exactly as
+the design doc §2 has them. Before commit C, confirm there is a test pinning
+reason-code recovery through `into_establishment_error`; if there is not, write
+one first — it is the regression this commit is most likely to cause.
 
-**Note:** this contradicts the design doc's §2 sketch, which has
-`MqttBackendFactory::connect` returning `MqttClientError` directly while the
-other methods return `Self::Error`. That inconsistency needs resolving one way
-or the other.
+### 2.5 QoS conversion and the engine dependency
 
-### 2.5 QoS conversion for the fork
+`QoS::to_rumqttc()` / `to_rumqttc_v5()` live in the published
+`mqtt-topic-engine` behind its `rumqttc` feature. The fork **unifies** its two
+`QoS` types (one type from `mqttbytes-core`), which the eval branch confirms:
+`impl From<v5 QoS>` collides with `impl From<v4 QoS>` and had to be deleted
+(`qos.rs`, 27 lines changed).
 
-`QoS::to_rumqttc()` / `to_rumqttc_v5()` live in the **published**
-`mqtt-topic-engine` behind its `rumqttc` feature. The fork reportedly unified
-its two `QoS` enums (open question on `thehouseisonfire/rumqtt#10`).
+Two consequences revision 1 missed:
 
-**Recommendation:** do NOT add a `rumqttc-next` feature to the engine in this
-step. Put the fork's QoS mapping in `core/src/backend/rumqttc_next/qos.rs` as
-plain free functions over the engine's neutral `QoS`. Zero engine release, zero
-coupling of a standalone crate to an experimental fork. If the fork backend ever
-graduates to default, revisit.
+1. Core **cannot** write `impl From<fork QoS> for mqtt_topic_engine::QoS` —
+   both types are foreign, so this is an orphan violation. Free functions in
+   `backend/rumqttc_next/qos.rs` are the only option, not a style preference.
+2. `protocol.rs:326,382` currently do `qos: p.qos.into()` via the engine's
+   `From`. On the fork path those call sites change — this is per-inbound-message
+   code, not a peripheral detail.
+
+**And the engine feature must become conditional** (blocker 2). Today
+`core/Cargo.toml:63` pins `features = ["rumqttc"]` unconditionally. Change to:
+
+```toml
+mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
+# and, in [features]:
+backend-rumqttc = ["dep:rumqttc", "mqtt-topic-engine/rumqttc"]
+```
+
+This still needs **no engine release** — we are changing *our* dependency
+declaration, not the engine. Revision 1's conclusion survives; its justification
+did not.
+
+### 2.6 `connection_options.rs` is the hard file, and commit B is not a pure move
+
+Revision 1 promised commit B as "pure relocation, the diff reads as a move".
+Verified false on the first file:
+
+- `backend_tweaks: Vec<Arc<BackendTweakFn>>` is **private** (`:203`, no
+  `pub(crate)`), and the tweak-application loops are inside `to_backend_v4/v5`
+  (`:440`, `:501`). Moving the conversions requires widening visibility.
+- `type BackendTweakFn = dyn Fn(&mut backend::BackendOptions<'_>)` (`:207`) and
+  `pub mod backend` (`:650-663`) are a rumqttc-typed field and module living
+  *inside* the neutral options type. "Neutral options stay, conversion moves"
+  does not describe them.
+
+Orphan rule is *not* a problem — every error type is crate-local and
+`pub(crate)` fields are visible crate-wide.
+
+**Decision:** commit B is honestly labelled a refactor, not a move, and it
+carries the visibility widening explicitly in its message.
+
+### 2.7 Trait bounds must include `Debug`
+
+`protocol.rs:29-32` states it: "`Clone` + `Debug` are load-bearing: `MqttClient`
+derives both". `BackendClient` is held as a field in `publisher.rs:17`,
+`connection.rs:16`, `subscription_manager.rs:196`, `async_client.rs:32`. The
+design doc §2 bound is `Clone + Send + Sync + 'static` — **missing `Debug`**.
+Add it, or a second backend without `Debug` breaks four `derive`s.
 
 ---
 
 ## 3. Commit sequence
 
-Each is independently green (`cargo check --workspace` + `clippy --workspace
---all-targets --all-features -D warnings` + `+nightly fmt --check` + `cargo
-test`), and each is a separate commit.
+Each is independently green. **The gate changes at E** — from E onward
+`--all-features` is no longer meaningful, so the gate becomes an explicit
+feature matrix (see §5).
 
 **A. `docs(backend): correct §1/§5 — step 0 already complete`**
-Fold finding 0.1 and the measured table 0.2 into the design doc. No code.
+Fold §0.1 and the measured table §0.2 into the design doc. No code.
+
+**A′. Verify the rustls/tokio-rustls version question (§0.3 open risk).**
+Not a commit — a blocking check. If the fork diverges on the rustls major, stop
+and re-plan: the public API diverges per backend and that is a release decision.
 
 **B. `refactor(core): move rumqttc conversions behind a backend module`**
-Create `core/src/backend/mod.rs` + `core/src/backend/rumqttc/`. Move
-`from_v4`/`from_v5`/`from_backend*` (error.rs), `SubReasonCode::from_*`
-(grant.rs), `DisconnectReasonCode::from_v5` (connection_state.rs),
-`Mqtt5Meta::from_v5_properties` (message_meta.rs), `to_backend_v4/v5`
-(connection_options.rs) into it. **No trait yet** — pure relocation, so the
-diff is reviewable as a move. Neutral types keep living in their current
-modules.
+Create `core/src/backend/mod.rs` + `core/src/backend/rumqttc/`. Move the
+conversions out of `error.rs`, `grant.rs`, `connection_state.rs`,
+`message_meta.rs`, `connection_options.rs`. Carries the `backend_tweaks`
+visibility widening (§2.6). Labelled a refactor, not a move.
 
 **C. `feat(core): introduce MqttBackend/MqttEventSource/MqttBackendFactory`**
-Define the traits. Implement them for the relocated rumqttc code. `protocol.rs`
-becomes a thin re-export or disappears. `async_client.rs:101-114` becomes a
-`MqttBackendFactory::connect` call. Single backend still; no features yet.
-Behaviour identical — the existing suite is the regression gate.
+Define the traits (with `Debug`, §2.7; two error targets, §2.4). Implement for
+the relocated rumqttc code. `async_client.rs:101-114` becomes
+`MqttBackendFactory::connect`. `protocol.rs`'s ~290 lines of tests move with
+the impl. Single backend; no features yet. Precondition: the reason-code
+recovery test from §2.4 exists.
 
 **D. `feat(core): Capabilities lattice replacing is_v5`**
-Tier 1 + tier 2, the four `is_v5` sites, the extended `CapabilityError`. Tests:
-each tier-2 rejection produces the *named* precondition error.
+Tier 1 + tier 2, the four call sites, the extended `CapabilityError`. Tests:
+each tier-2 rejection names its precondition.
 
-**E. `feat(core): backend feature selection + compile_error mutual exclusion`**
-`backend-rumqttc` in default, `type ActiveBackend`, both `compile_error!`s,
-docs.rs feature lists in `core/Cargo.toml:18` and root `Cargo.toml:53`.
-Verify: build with no backend feature → the guiding error, not 200 type errors.
+**E. `build: explicit feature matrix replacing --all-features`**
+**Must precede any mutual exclusion.** Transport features become `rumqttc?/…`;
+the engine feature moves onto `backend-rumqttc`; root crate gains
+`default-features = false` + backend passthrough; docs.rs lists replace
+`all-features = true` (`core/Cargo.toml:15-16`, root `Cargo.toml:53`); CI's 8
+`--all-features` sites (`ci.yml:49,52,62,63,117,137,201,202`) become an explicit
+matrix. **No backend feature exists yet** — this commit is green under today's
+single backend, which is what keeps bisect intact.
 
-**F. `feat(core): backend-rumqttc-next impl`**
-The fork behind its own feature. Includes the duplicated normalizer tests
-(§2.1) and the fork's own `Capabilities` (which differ — this is the point).
-Verify: `cargo check --no-default-features --features backend-rumqttc-next,...`
-green, and the full suite green under it against the dev broker.
+**F. `feat(core): backend feature selection + compile_error mutual exclusion`**
+`backend-rumqttc` in default (**invariant:** it must be, or `macros/` fails to
+build — `macros/Cargo.toml:21` takes core with default features),
+`type ActiveBackend`, both `compile_error!`s. Verify: no-backend and
+both-backends builds produce the guiding error, not a wall of type errors.
 
-**G. `test(core): backend-parametric test helpers`**
-`subscription_manager.rs:942+` constructs `rumqttc::AsyncClient` directly in six
-places. Route them through the active backend so the suite runs under both.
+**G. `feat(core): backend-rumqttc-next impl`**
+The fork behind its own feature: options lowering with `TransportPlan`, QoS free
+functions, cfg-branched `unstable-backend-api`, duplicated normalizer tests, its
+own `Capabilities`. Verify: full suite green under the fork feature against the
+dev broker, TLS example included.
 
-**H. `docs(backend): record what the two-backend extraction proved`**
-What the capability lattice actually caught; what stayed unexercised
-(event-loop ownership — the accepted debt).
+**H. `test(core): backend-parametric test helpers`**
+The three `AsyncClient::new` sites in `subscription_manager.rs` route through
+the active backend.
+
+**I. `docs: CHANGELOG + record what the two-backend extraction proved`**
+What the lattice caught; what stayed unexercised (event-loop ownership — the
+accepted debt).
 
 ---
 
 ## 4. What would make this plan wrong
 
-Stated up front so the critic has targets:
-
-- **If B is not cleanly separable** — if moving the conversions requires
-  changing them, the "pure relocation" commit is a lie and B/C should merge.
-- **If the fork does not actually build in this workspace** under a feature
-  rather than the `eval/` branch's wholesale swap. The port was proven by
-  *replacing* rumqttc, not by *coexisting* with it. Two rumqttc-family crates in
-  one build may collide on re-exported types (rustls! `lib.rs:204`) — and note
-  they cannot collide via `ActiveBackend` because the features are mutually
-  exclusive, but `cargo check --all-features` in CI would enable both. **This is
-  the single largest unvalidated assumption in the plan.**
-- **If `Degraded` turns out to need a policy now** rather than later (§2.2).
-- **If `Into<MqttClientError>` on the associated error type is too weak** for a
-  backend whose connect errors carry data ours cannot represent.
+- **The rustls major diverges** between upstream and fork (§0.3). Highest
+  remaining risk; A′ exists to find out early.
+- **The fork's MSRV exceeds 1.85.1** — the CI MSRV job (`ci.yml:23`) would fail.
+  Unverified.
+- **Commit E's matrix explodes.** Replacing `--all-features` with an explicit
+  matrix across 2 backends × 8 serializers × 5 transports is combinatorially
+  hostile; if the matrix cannot be kept small the CI cost may force a different
+  selection mechanism (e.g. a `cfg` env var rather than features).
+- **`cargo audit` on a pre-release dependency** (`ci.yml:156-160`). `deny.toml:149`
+  has `multiple-versions = "warn"`, so duplicate rumqttc families are not fatal,
+  but an alpha dep may trip audit.
 
 ## 5. Verification gates
 
-- Every commit: check / test / clippy `--workspace --all-targets
-  --all-features -D warnings` / `+nightly fmt --check`.
-- After E: explicit no-feature and both-features builds produce the intended
-  `compile_error!`, verified by running them.
-- After F: the full suite against the local dev broker under **each** backend
-  feature separately.
-- After G: no test constructs a rumqttc type directly.
+- **Through D:** check / test / clippy `--workspace --all-targets --all-features
+  -D warnings` / `+nightly fmt --check`.
+- **From E:** the same, but over the explicit feature matrix instead of
+  `--all-features` — including one build per backend and the no-backend and
+  both-backend negative cases.
+- **After G:** full suite against the local dev broker under **each** backend
+  separately, plus `cargo run --example 004_hello_world_tls` under each.
+- **After H:** no test constructs a backend-crate type directly — every test
+  goes through the active backend. (Revision 1 said "no rumqttc type", which is
+  unachievable once fork tests construct fork types.)
