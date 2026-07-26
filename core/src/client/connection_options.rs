@@ -454,8 +454,16 @@ mod tests {
 			ConnectionOptions::from_url("mqtt://h?client_id=c&protocol=5")
 				.unwrap();
 		assert_eq!(opts.protocol, ProtocolVersion::V5);
-		// ...and in 0.4 it converts cleanly to v5 backend options.
-		assert!(opts.to_backend_v5().is_ok());
+		// ...and the parsed options are ones the active backend accepts. Routed
+		// through the factory rather than a named per-backend converter so this
+		// stays true for every backend; `connect` performs no I/O, the event
+		// loop it hands back is never polled.
+		assert!(
+			<crate::backend::ActiveBackend as crate::backend::MqttBackendFactory>::connect(
+				&opts, 10
+			)
+			.is_ok()
+		);
 		assert!(matches!(
 			ConnectionOptions::from_url("mqtt://h?client_id=c&protocol=3"),
 			Err(UrlParseError::UnsupportedProtocol(_))

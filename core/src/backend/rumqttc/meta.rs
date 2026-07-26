@@ -1,35 +1,36 @@
 //! Mapping from an inbound v5 PUBLISH's `rumqttc` properties onto [`Mqtt5Meta`].
+//!
+//! A free function rather than an inherent method: see `error.rs` for why the
+//! facade types must not carry per-backend constructors.
 
 use std::time::Duration;
 
 use crate::message_meta::{Mqtt5Meta, PayloadFormat};
 
-impl Mqtt5Meta {
-	/// Map an inbound v5 PUBLISH's properties into the facade. `topic_alias` is
-	/// intentionally not surfaced (an internal transport optimization, not
-	/// application data).
-	pub(crate) fn from_v5_properties(
-		props: ::rumqttc::v5::mqttbytes::v5::PublishProperties,
-	) -> Self {
-		Self {
-			user_properties: props.user_properties,
-			correlation_data: props.correlation_data.map(|b| b.to_vec()),
-			response_topic: props.response_topic,
-			content_type: props.content_type,
-			// MQTT 5 caps subscription identifiers at 268,435,455, so they always
-			// fit in u32 — the cast never truncates a spec-conformant value.
-			subscription_identifiers: props
-				.subscription_identifiers
-				.into_iter()
-				.map(|id| id as u32)
-				.collect(),
-			payload_format: PayloadFormat::from_indicator(
-				props.payload_format_indicator,
-			),
-			message_expiry: props
-				.message_expiry_interval
-				.map(|secs| Duration::from_secs(secs as u64)),
-		}
+/// Map an inbound v5 PUBLISH's properties into the facade. `topic_alias` is
+/// intentionally not surfaced (an internal transport optimization, not
+/// application data).
+pub(super) fn mqtt5_meta(
+	props: ::rumqttc::v5::mqttbytes::v5::PublishProperties,
+) -> Mqtt5Meta {
+	Mqtt5Meta {
+		user_properties: props.user_properties,
+		correlation_data: props.correlation_data.map(|b| b.to_vec()),
+		response_topic: props.response_topic,
+		content_type: props.content_type,
+		// MQTT 5 caps subscription identifiers at 268,435,455, so they always
+		// fit in u32 — the cast never truncates a spec-conformant value.
+		subscription_identifiers: props
+			.subscription_identifiers
+			.into_iter()
+			.map(|id| id as u32)
+			.collect(),
+		payload_format: PayloadFormat::from_indicator(
+			props.payload_format_indicator,
+		),
+		message_expiry: props
+			.message_expiry_interval
+			.map(|secs| Duration::from_secs(secs as u64)),
 	}
 }
 
@@ -50,7 +51,7 @@ mod tests {
 			subscription_identifiers: vec![3, 9],
 			content_type: Some("application/json".into()),
 		};
-		let meta = Mqtt5Meta::from_v5_properties(props);
+		let meta = mqtt5_meta(props);
 
 		assert_eq!(meta.payload_format, PayloadFormat::Utf8);
 		assert_eq!(meta.message_expiry, Some(Duration::from_secs(60)));

@@ -15,6 +15,14 @@ use rumqttc::v5::mqttbytes::v5::{
 };
 use tracing::warn;
 
+use super::disconnect::disconnect_reason_v5;
+use super::error::{
+	client_error_v4, client_error_v5, establishment_error_v4,
+	establishment_error_v5,
+};
+use super::grant::{sub_reason_v4, sub_reason_v5};
+use super::meta::mqtt5_meta;
+use super::options::{to_v4_options, to_v5_options};
 use crate::backend::{
 	BackendEvent, Capabilities, DisconnectInitiator, MqttBackend,
 	MqttBackendFactory, MqttEventSource, Support, UnsupportedReason,
@@ -25,9 +33,7 @@ use crate::client::error::{
 };
 use crate::client::publish_options::{PublishPropsNeutral, PublishPropsWire};
 use crate::client::subscribe_options::{RetainHandling, SubscribeOptions};
-use crate::connection_state::DisconnectReasonCode;
-use crate::message_meta::{Mqtt5Meta, RawMeta};
-use crate::routing::grant::SubReasonCode;
+use crate::message_meta::RawMeta;
 
 /// The connected client, dispatching each operation to whichever protocol was
 /// negotiated at connect.
@@ -70,8 +76,8 @@ impl From<BackendPollError> for ConnectionEstablishmentError {
 	/// `ConnectionRefused` path.
 	fn from(err: BackendPollError) -> Self {
 		match err {
-			| BackendPollError::V4(e) => Self::from_backend(e),
-			| BackendPollError::V5(e) => Self::from_backend_v5(e),
+			| BackendPollError::V4(e) => establishment_error_v4(e),
+			| BackendPollError::V5(e) => establishment_error_v5(e),
 		}
 	}
 }
@@ -140,7 +146,7 @@ impl MqttBackend for BackendClient {
 				client
 					.publish(topic, qos.to_rumqttc(), retain, payload)
 					.await
-					.map_err(MqttClientError::from_backend_client_error)
+					.map_err(client_error_v4)
 			}
 			| BackendClient::V5(client) => match v5 {
 				| Some(props) => client
@@ -152,11 +158,11 @@ impl MqttBackend for BackendClient {
 						build_publish_properties(props),
 					)
 					.await
-					.map_err(MqttClientError::from_backend_v5_client_error),
+					.map_err(client_error_v5),
 				| None => client
 					.publish_bytes(topic, qos.to_rumqttc_v5(), retain, payload)
 					.await
-					.map_err(MqttClientError::from_backend_v5_client_error),
+					.map_err(client_error_v5),
 			},
 		}
 	}
@@ -187,41 +193,37 @@ impl MqttBackend for BackendClient {
 				client
 					.subscribe(topic, qos.to_rumqttc())
 					.await
-					.map_err(MqttClientError::from_backend_client_error)
+					.map_err(client_error_v4)
 			}
 			| BackendClient::V5(client) => {
 				let filter = build_v5_filter(topic, qos, options);
 				client
 					.subscribe_many(std::iter::once(filter))
 					.await
-					.map_err(MqttClientError::from_backend_v5_client_error)
+					.map_err(client_error_v5)
 			}
 		}
 	}
 
 	async fn unsubscribe(&self, topic: &str) -> Result<(), MqttClientError> {
 		match self {
-			| BackendClient::V4(client) => client
-				.unsubscribe(topic)
-				.await
-				.map_err(MqttClientError::from_backend_client_error),
-			| BackendClient::V5(client) => client
-				.unsubscribe(topic)
-				.await
-				.map_err(MqttClientError::from_backend_v5_client_error),
+			| BackendClient::V4(client) => {
+				client.unsubscribe(topic).await.map_err(client_error_v4)
+			}
+			| BackendClient::V5(client) => {
+				client.unsubscribe(topic).await.map_err(client_error_v5)
+			}
 		}
 	}
 
 	async fn disconnect(&self) -> Result<(), MqttClientError> {
 		match self {
-			| BackendClient::V4(client) => client
-				.disconnect()
-				.await
-				.map_err(MqttClientError::from_backend_client_error),
-			| BackendClient::V5(client) => client
-				.disconnect()
-				.await
-				.map_err(MqttClientError::from_backend_v5_client_error),
+			| BackendClient::V4(client) => {
+				client.disconnect().await.map_err(client_error_v4)
+			}
+			| BackendClient::V5(client) => {
+				client.disconnect().await.map_err(client_error_v5)
+			}
 		}
 	}
 }
@@ -234,11 +236,11 @@ impl MqttEventSource for BackendEventLoop {
 			| BackendEventLoop::V4(event_loop) => event_loop
 				.poll()
 				.await
-				.map(BackendEvent::from_v4)
+				.map(event_from_v4)
 				.map_err(BackendPollError::V4),
 			| BackendEventLoop::V5(event_loop) => {
 				match event_loop.poll().await {
-					| Ok(ev) => Ok(BackendEvent::from_v5(ev)),
+					| Ok(ev) => Ok(event_from_v5(ev)),
 					// A v5 broker DISCONNECT does NOT arrive as
 					// `Ok(Incoming(Disconnect))` — the state machine turns it
 					// into `ServerDisconnect` on the poll ERROR path. A
@@ -252,12 +254,12 @@ impl MqttEventSource for BackendEventLoop {
 							reason_code,
 							..
 						},
-					)) if !DisconnectReasonCode::from_v5(reason_code)
+					)) if !disconnect_reason_v5(reason_code)
 						.is_recoverable() =>
 					{
 						Ok(BackendEvent::Disconnected {
 							initiator: DisconnectInitiator::Broker,
-							reason_code: Some(DisconnectReasonCode::from_v5(
+							reason_code: Some(disconnect_reason_v5(
 								reason_code,
 							)),
 						})
@@ -269,117 +271,113 @@ impl MqttEventSource for BackendEventLoop {
 	}
 }
 
-impl BackendEvent {
-	fn from_v4(ev: rumqttc::Event) -> Self {
-		use rumqttc::{ConnectReturnCode, Event, Outgoing, Packet};
-		match ev {
-			| Event::Incoming(Packet::ConnAck(ack))
-				if ack.code == ConnectReturnCode::Success =>
-			{
-				BackendEvent::Connected {
-					session_present: ack.session_present,
-				}
+/// Normalize a v4 backend event onto the facade's [`BackendEvent`].
+fn event_from_v4(ev: rumqttc::Event) -> BackendEvent {
+	use rumqttc::{ConnectReturnCode, Event, Outgoing, Packet};
+	match ev {
+		| Event::Incoming(Packet::ConnAck(ack))
+			if ack.code == ConnectReturnCode::Success =>
+		{
+			BackendEvent::Connected {
+				session_present: ack.session_present,
 			}
-			| Event::Incoming(Packet::Publish(p)) => BackendEvent::Message {
-				topic: p.topic,
-				payload: p.payload,
-				meta: RawMeta {
-					qos: p.qos.into(),
-					retain: p.retain,
-					dup: p.dup,
-					v5: None,
-				},
+		}
+		| Event::Incoming(Packet::Publish(p)) => BackendEvent::Message {
+			topic: p.topic,
+			payload: p.payload,
+			meta: RawMeta {
+				qos: p.qos.into(),
+				retain: p.retain,
+				dup: p.dup,
+				v5: None,
 			},
-			| Event::Incoming(Packet::Disconnect) => {
-				// v4 carries no disconnect reason code.
-				BackendEvent::Disconnected {
-					initiator: DisconnectInitiator::Broker,
-					reason_code: None,
-				}
+		},
+		| Event::Incoming(Packet::Disconnect) => {
+			// v4 carries no disconnect reason code.
+			BackendEvent::Disconnected {
+				initiator: DisconnectInitiator::Broker,
+				reason_code: None,
 			}
-			| Event::Outgoing(Outgoing::Disconnect) => {
-				BackendEvent::Disconnected {
-					initiator: DisconnectInitiator::Client,
-					reason_code: None,
-				}
-			}
-			| Event::Incoming(Packet::SubAck(ack)) => {
-				BackendEvent::SubAckObserved {
-					failures: ack
-						.return_codes
-						.into_iter()
-						.filter_map(SubReasonCode::from_v4)
-						.collect(),
-				}
-			}
-			// Everything else (ping, acks, and — impossibly — a non-success
-			// CONNACK on the Ok path) is progress. A real rejection arrives as a
-			// poll `Err(ConnectionRefused)`, handled by the `From<BackendPollError>`
-			// impl above.
-			| _ => BackendEvent::Progress,
 		}
+		| Event::Outgoing(Outgoing::Disconnect) => BackendEvent::Disconnected {
+			initiator: DisconnectInitiator::Client,
+			reason_code: None,
+		},
+		| Event::Incoming(Packet::SubAck(ack)) => {
+			BackendEvent::SubAckObserved {
+				failures: ack
+					.return_codes
+					.into_iter()
+					.filter_map(sub_reason_v4)
+					.collect(),
+			}
+		}
+		// Everything else (ping, acks, and — impossibly — a non-success
+		// CONNACK on the Ok path) is progress. A real rejection arrives as a
+		// poll `Err(ConnectionRefused)`, handled by the `From<BackendPollError>`
+		// impl above.
+		| _ => BackendEvent::Progress,
 	}
+}
 
-	fn from_v5(ev: rumqttc::v5::Event) -> Self {
-		use rumqttc::Outgoing;
-		use rumqttc::v5::Event;
-		use rumqttc::v5::mqttbytes::v5::{ConnectReturnCode, Packet};
-		match ev {
-			| Event::Incoming(Packet::ConnAck(ack))
-				if ack.code == ConnectReturnCode::Success =>
-			{
-				BackendEvent::Connected {
-					session_present: ack.session_present,
-				}
+/// Normalize a v5 backend event onto the facade's [`BackendEvent`].
+fn event_from_v5(ev: rumqttc::v5::Event) -> BackendEvent {
+	use rumqttc::Outgoing;
+	use rumqttc::v5::Event;
+	use rumqttc::v5::mqttbytes::v5::{ConnectReturnCode, Packet};
+	match ev {
+		| Event::Incoming(Packet::ConnAck(ack))
+			if ack.code == ConnectReturnCode::Success =>
+		{
+			BackendEvent::Connected {
+				session_present: ack.session_present,
 			}
-			| Event::Incoming(Packet::Publish(p)) => {
-				// v5 delivers the topic as raw `Bytes`; the whole downstream
-				// pipeline is `String`/`ArcStr`. Validate UTF-8 exactly once
-				// here — the single v5 inbound-topic gate — and DROP + `warn!`
-				// on a spec-violating broker rather than panic or corrupt.
-				match String::from_utf8(p.topic.to_vec()) {
-					| Ok(topic) => BackendEvent::Message {
-						topic,
-						payload: p.payload,
-						meta: RawMeta {
-							qos: p.qos.into(),
-							retain: p.retain,
-							dup: p.dup,
-							v5: p.properties.map(Mqtt5Meta::from_v5_properties),
-						},
-					},
-					| Err(_) => {
-						warn!(
-							"dropping MQTT 5 message with a non-UTF-8 topic \
-							 (spec violation)"
-						);
-						BackendEvent::Progress
-					}
-				}
-			}
-			// A real v5 broker DISCONNECT never reaches here as an Ok event — it
-			// surfaces on the poll ERROR path (handled in `poll`). An
-			// `Ok(Incoming(Disconnect))` can only be a stale packet replayed from
-			// the state buffer after a reconnect, so ignore it rather than tear
-			// down a freshly re-established connection.
-			| Event::Incoming(Packet::Disconnect(_)) => BackendEvent::Progress,
-			| Event::Outgoing(Outgoing::Disconnect) => {
-				BackendEvent::Disconnected {
-					initiator: DisconnectInitiator::Client,
-					reason_code: None,
-				}
-			}
-			| Event::Incoming(Packet::SubAck(ack)) => {
-				BackendEvent::SubAckObserved {
-					failures: ack
-						.return_codes
-						.into_iter()
-						.filter_map(SubReasonCode::from_v5)
-						.collect(),
-				}
-			}
-			| _ => BackendEvent::Progress,
 		}
+		| Event::Incoming(Packet::Publish(p)) => {
+			// v5 delivers the topic as raw `Bytes`; the whole downstream
+			// pipeline is `String`/`ArcStr`. Validate UTF-8 exactly once
+			// here — the single v5 inbound-topic gate — and DROP + `warn!`
+			// on a spec-violating broker rather than panic or corrupt.
+			match String::from_utf8(p.topic.to_vec()) {
+				| Ok(topic) => BackendEvent::Message {
+					topic,
+					payload: p.payload,
+					meta: RawMeta {
+						qos: p.qos.into(),
+						retain: p.retain,
+						dup: p.dup,
+						v5: p.properties.map(mqtt5_meta),
+					},
+				},
+				| Err(_) => {
+					warn!(
+						"dropping MQTT 5 message with a non-UTF-8 topic (spec \
+						 violation)"
+					);
+					BackendEvent::Progress
+				}
+			}
+		}
+		// A real v5 broker DISCONNECT never reaches here as an Ok event — it
+		// surfaces on the poll ERROR path (handled in `poll`). An
+		// `Ok(Incoming(Disconnect))` can only be a stale packet replayed from
+		// the state buffer after a reconnect, so ignore it rather than tear
+		// down a freshly re-established connection.
+		| Event::Incoming(Packet::Disconnect(_)) => BackendEvent::Progress,
+		| Event::Outgoing(Outgoing::Disconnect) => BackendEvent::Disconnected {
+			initiator: DisconnectInitiator::Client,
+			reason_code: None,
+		},
+		| Event::Incoming(Packet::SubAck(ack)) => {
+			BackendEvent::SubAckObserved {
+				failures: ack
+					.return_codes
+					.into_iter()
+					.filter_map(sub_reason_v5)
+					.collect(),
+			}
+		}
+		| _ => BackendEvent::Progress,
 	}
 }
 
@@ -461,14 +459,14 @@ impl MqttBackendFactory for RumqttcFactory {
 		Ok(match options.protocol {
 			| ProtocolVersion::V4 => {
 				let (client, event_loop) = ::rumqttc::AsyncClient::new(
-					options.to_backend_v4()?,
+					to_v4_options(options)?,
 					capacity,
 				);
 				(BackendClient::V4(client), BackendEventLoop::V4(event_loop))
 			}
 			| ProtocolVersion::V5 => {
 				let (client, event_loop) = ::rumqttc::v5::AsyncClient::new(
-					options.to_backend_v5()?,
+					to_v5_options(options)?,
 					capacity,
 				);
 				(BackendClient::V5(client), BackendEventLoop::V5(event_loop))
@@ -488,7 +486,7 @@ mod tests {
 	use super::{
 		BackendClient, BackendEvent, BackendPollError, Filter, MqttBackend,
 		RetainForwardRule, build_publish_properties, build_v5_filter,
-		retain_forward_rule,
+		event_from_v4, event_from_v5, retain_forward_rule,
 	};
 	use crate::client::error::{
 		CapabilityError, ConnectReasonCode, ConnectionEstablishmentError,
@@ -648,7 +646,7 @@ mod tests {
 			],
 		)));
 		assert_eq!(
-			failures(BackendEvent::from_v4(mixed)),
+			failures(event_from_v4(mixed)),
 			vec![SubReasonCode::UnspecifiedError]
 		);
 
@@ -656,7 +654,7 @@ mod tests {
 			2,
 			vec![SubscribeReasonCode::Success(rumqttc::QoS::AtMostOnce)],
 		)));
-		assert!(failures(BackendEvent::from_v4(all_ok)).is_empty());
+		assert!(failures(event_from_v4(all_ok)).is_empty());
 	}
 
 	#[test]
@@ -674,7 +672,7 @@ mod tests {
 			properties: None,
 		}));
 		assert_eq!(
-			failures(BackendEvent::from_v5(mixed)),
+			failures(event_from_v5(mixed)),
 			vec![SubReasonCode::NotAuthorized]
 		);
 
@@ -685,7 +683,7 @@ mod tests {
 			)],
 			properties: None,
 		}));
-		assert!(failures(BackendEvent::from_v5(all_ok)).is_empty());
+		assert!(failures(event_from_v5(all_ok)).is_empty());
 	}
 
 	#[test]

@@ -1,50 +1,52 @@
 //! Mapping from `rumqttc`'s v5 DISCONNECT reason code onto the facade's.
+//!
+//! A free function rather than an inherent method: see `error.rs` for why the
+//! facade types must not carry per-backend constructors.
 
 use crate::connection_state::DisconnectReasonCode;
 
-impl DisconnectReasonCode {
-	pub(crate) fn from_v5(
-		code: ::rumqttc::v5::mqttbytes::v5::DisconnectReasonCode,
-	) -> Self {
-		use ::rumqttc::v5::mqttbytes::v5::DisconnectReasonCode as V5;
-		match code {
-			| V5::NormalDisconnection => Self::NormalDisconnection,
-			| V5::DisconnectWithWillMessage => Self::DisconnectWithWillMessage,
-			| V5::UnspecifiedError => Self::UnspecifiedError,
-			| V5::MalformedPacket => Self::MalformedPacket,
-			| V5::ProtocolError => Self::ProtocolError,
-			| V5::ImplementationSpecificError => {
-				Self::ImplementationSpecificError
-			}
-			| V5::NotAuthorized => Self::NotAuthorized,
-			| V5::ServerBusy => Self::ServerBusy,
-			| V5::ServerShuttingDown => Self::ServerShuttingDown,
-			| V5::KeepAliveTimeout => Self::KeepAliveTimeout,
-			| V5::SessionTakenOver => Self::SessionTakenOver,
-			| V5::TopicFilterInvalid => Self::TopicFilterInvalid,
-			| V5::TopicNameInvalid => Self::TopicNameInvalid,
-			| V5::ReceiveMaximumExceeded => Self::ReceiveMaximumExceeded,
-			| V5::TopicAliasInvalid => Self::TopicAliasInvalid,
-			| V5::PacketTooLarge => Self::PacketTooLarge,
-			| V5::MessageRateTooHigh => Self::MessageRateTooHigh,
-			| V5::QuotaExceeded => Self::QuotaExceeded,
-			| V5::AdministrativeAction => Self::AdministrativeAction,
-			| V5::PayloadFormatInvalid => Self::PayloadFormatInvalid,
-			| V5::RetainNotSupported => Self::RetainNotSupported,
-			| V5::QoSNotSupported => Self::QoSNotSupported,
-			| V5::UseAnotherServer => Self::UseAnotherServer,
-			| V5::ServerMoved => Self::ServerMoved,
-			| V5::SharedSubscriptionNotSupported => {
-				Self::SharedSubscriptionNotSupported
-			}
-			| V5::ConnectionRateExceeded => Self::ConnectionRateExceeded,
-			| V5::MaximumConnectTime => Self::MaximumConnectTime,
-			| V5::SubscriptionIdentifiersNotSupported => {
-				Self::SubscriptionIdentifiersNotSupported
-			}
-			| V5::WildcardSubscriptionsNotSupported => {
-				Self::WildcardSubscriptionsNotSupported
-			}
+pub(super) fn disconnect_reason_v5(
+	code: ::rumqttc::v5::mqttbytes::v5::DisconnectReasonCode,
+) -> DisconnectReasonCode {
+	use ::rumqttc::v5::mqttbytes::v5::DisconnectReasonCode as V5;
+	use DisconnectReasonCode as Facade;
+	match code {
+		| V5::NormalDisconnection => Facade::NormalDisconnection,
+		| V5::DisconnectWithWillMessage => Facade::DisconnectWithWillMessage,
+		| V5::UnspecifiedError => Facade::UnspecifiedError,
+		| V5::MalformedPacket => Facade::MalformedPacket,
+		| V5::ProtocolError => Facade::ProtocolError,
+		| V5::ImplementationSpecificError => {
+			Facade::ImplementationSpecificError
+		}
+		| V5::NotAuthorized => Facade::NotAuthorized,
+		| V5::ServerBusy => Facade::ServerBusy,
+		| V5::ServerShuttingDown => Facade::ServerShuttingDown,
+		| V5::KeepAliveTimeout => Facade::KeepAliveTimeout,
+		| V5::SessionTakenOver => Facade::SessionTakenOver,
+		| V5::TopicFilterInvalid => Facade::TopicFilterInvalid,
+		| V5::TopicNameInvalid => Facade::TopicNameInvalid,
+		| V5::ReceiveMaximumExceeded => Facade::ReceiveMaximumExceeded,
+		| V5::TopicAliasInvalid => Facade::TopicAliasInvalid,
+		| V5::PacketTooLarge => Facade::PacketTooLarge,
+		| V5::MessageRateTooHigh => Facade::MessageRateTooHigh,
+		| V5::QuotaExceeded => Facade::QuotaExceeded,
+		| V5::AdministrativeAction => Facade::AdministrativeAction,
+		| V5::PayloadFormatInvalid => Facade::PayloadFormatInvalid,
+		| V5::RetainNotSupported => Facade::RetainNotSupported,
+		| V5::QoSNotSupported => Facade::QoSNotSupported,
+		| V5::UseAnotherServer => Facade::UseAnotherServer,
+		| V5::ServerMoved => Facade::ServerMoved,
+		| V5::SharedSubscriptionNotSupported => {
+			Facade::SharedSubscriptionNotSupported
+		}
+		| V5::ConnectionRateExceeded => Facade::ConnectionRateExceeded,
+		| V5::MaximumConnectTime => Facade::MaximumConnectTime,
+		| V5::SubscriptionIdentifiersNotSupported => {
+			Facade::SubscriptionIdentifiersNotSupported
+		}
+		| V5::WildcardSubscriptionsNotSupported => {
+			Facade::WildcardSubscriptionsNotSupported
 		}
 	}
 }
@@ -57,19 +59,19 @@ mod tests {
 	fn disconnect_reason_from_v5_maps_key_codes() {
 		use ::rumqttc::v5::mqttbytes::v5::DisconnectReasonCode as V5;
 		assert_eq!(
-			DisconnectReasonCode::from_v5(V5::NormalDisconnection),
+			disconnect_reason_v5(V5::NormalDisconnection),
 			DisconnectReasonCode::NormalDisconnection
 		);
 		assert_eq!(
-			DisconnectReasonCode::from_v5(V5::SessionTakenOver),
+			disconnect_reason_v5(V5::SessionTakenOver),
 			DisconnectReasonCode::SessionTakenOver
 		);
 		assert_eq!(
-			DisconnectReasonCode::from_v5(V5::ServerShuttingDown),
+			disconnect_reason_v5(V5::ServerShuttingDown),
 			DisconnectReasonCode::ServerShuttingDown
 		);
 		assert_eq!(
-			DisconnectReasonCode::from_v5(V5::NotAuthorized),
+			disconnect_reason_v5(V5::NotAuthorized),
 			DisconnectReasonCode::NotAuthorized
 		);
 	}
