@@ -1,5 +1,26 @@
 # 0.4.0 Release-Preparation Plan
 
+> **RELEASED 2026-07-26.** `mqtt-topic-engine 0.2.1` → `mqtt-typed-client-core`
+> → `-macros` → `mqtt-typed-client`, all `0.4.0`, published in that order with no
+> incident. Tags `v0.4.0` (on `088308a`), `mqtt-topic-engine-v0.2.1` (on
+> `bb7ecd3`) and the backfilled `mqtt-topic-engine-v0.2.0` (on `07f07d9`) are
+> pushed. **docs.rs built all four** (`doc_status: true`) — the verification that
+> had been outstanding since 0.3.
+>
+> **The one thing this plan did not predict: CI had never run the backend track
+> at all.** `origin/main` sat at the 0.3.0 release commit, so the first push
+> executed 119 commits' worth of workflow for the first time — and both
+> negative-case steps failed instantly, for a reason unrelated to what they
+> assert. The workflow sets `CARGO_TERM_COLOR: always`, so every cargo diagnostic
+> line starts with an ANSI escape and `grep -c "^error"` matched nothing; `grep
+> -c` exits 1 on zero matches; the step shell is `bash -e`; so the assignment
+> that computes the count killed the step silently, before the diagnostic it was
+> built to print. Fixed in `088308a` with `--color never` plus `|| true`, and CI
+> went green on all 8 jobs before anything was published. **Lesson for the next
+> cycle: a local gate that reproduces CI's assertions with different plumbing
+> does not prove CI passes — push first, publish second.**
+
+
 **Revision 2** — revision 1 went to an adversarial critic; every finding below
 was re-verified against the manifests and git before folding. Three of
 revision 1's "verified" statements did not survive, and they are marked
