@@ -10,9 +10,9 @@ Status: **revision 3** — folded two adversarial critique rounds (2026-07-25).
 **Implementation progress (2026-07-26): commits A through F are landed**
 (`7708841`, `242e48f`, `a6a25e2`, `f57c43d`, `1c24ace`, `d1348e0`, `e67bb4b`,
 `2d9a3c5`, `52a1269`, `0fd4ff3`, `7aa06e8`, `fb3545e`). A-F were reviewed and
-every review folded. **Next is commit G — but it opens with a decision, see the
-end of §3-F.** Three things the A-D′ review changed that later commits depend
-on:
+every review folded. **Next is commit G**; the default-backend question it would
+have raised is settled at the end of §3-F. Three things the A-D′ review changed
+that later commits depend on:
 
 - The `Into<MqttClientError>` bound is now honoured at the call sites, so a
   backend with its own error type compiles. It did not before.
@@ -688,12 +688,17 @@ published crate with defaults off. **Recorded** in the CHANGELOG's Unreleased
 - **`MSRV_CORE_FEATURES` added.** The backend features live on core, so without a
   core MSRV twin the MSRV job had no way to decline the 1.89 fork.
 
-**Open for G, needs a decision before implementing:** `backend-rumqttc` sits in
-`default` at both levels, so selecting the fork will require
-`default-features = false` plus restating the entire default set — the standard
-mutually-exclusive-features-in-default trap. The alternatives are a backend-free
-`default` (making the no-backend error the routine first experience) or a
-`backend-default` indirection. Not to be decided silently inside G.
+**Decided 2026-07-26 (Artem): `backend-rumqttc` stays in `default`.** The
+consequence is real — once the fork exists, selecting it needs
+`default-features = false` plus a restatement of the whole default set — but the
+cost lands on whoever deliberately opts into an experimental backend, and they
+are reading the docs anyway. A backend-free `default` would move that cost onto
+*every* user and turn the no-backend `compile_error!` into the routine first
+experience, for symmetry nobody asked for. The `backend-default` indirection is
+not an option at all: Cargo features are additive, so a user cannot switch off
+`backend-default` without switching off `default`, and naming a second backend
+would enable both and trip the mutual-exclusion error. Do not revisit inside G;
+document the fork's invocation instead.
 
 **G. `feat(core): backend-rumqttc-next impl`**
 The fork behind its own feature: options lowering with `TransportPlan`, QoS free
