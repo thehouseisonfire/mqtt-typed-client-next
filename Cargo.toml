@@ -139,14 +139,10 @@ proxy = ["mqtt-typed-client-core/proxy"]
 # SEMVER-EXEMPT escape hatch: raw backend options access (backend_tweak).
 unstable-backend-api = ["mqtt-typed-client-core/unstable-backend-api"]
 
-# Deprecated aliases (removed in 0.4): the rumqttc-* names from 0.2.
-# `rumqttc-url` is gone entirely — URL parsing is now built in.
-rumqttc-websocket = ["websocket"]
-rumqttc-use-rustls = ["tls-rustls"]
-rumqttc-use-rustls-no-provider = ["tls-rustls-no-provider"]
-rumqttc-use-native-tls = ["tls-native"]
-rumqttc-proxy = ["proxy"]
-
+# The 0.2 `rumqttc-*` alias features are GONE as of 0.4, which is what 0.3
+# announced when it deprecated them. They named a backend this crate no longer
+# assumes it has: with two mutually exclusive backends, `rumqttc-use-rustls` is
+# a contradiction on any build that is not on rumqttc.
 
 [dev-dependencies]
 bincode = "2.0.1"

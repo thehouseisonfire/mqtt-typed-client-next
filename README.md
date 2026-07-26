@@ -396,8 +396,9 @@ Transport security and extras are opt-in via feature flags:
 | `websocket` | MQTT over WebSocket |
 | `proxy` | Connect through an HTTP/HTTPS proxy |
 
-(The 0.2 `rumqttc-*` feature names still work as deprecated aliases and will be
-removed in 0.4 — except `rumqttc-url`, which is gone: URL parsing is built in.)
+(The 0.2 `rumqttc-*` feature names are gone as of 0.4, as 0.3 announced when it
+deprecated them. Use the names above; `rumqttc-url` has no successor — URL
+parsing is built in.)
 
 ## MQTT backend
 

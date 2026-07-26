@@ -175,6 +175,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and QoS downgrades are not surfaced (both require request correlation, planned
   for a later release). No API change.
 
+### Removed (BREAKING)
+
+- **The deprecated `rumqttc-*` feature aliases are gone**, as 0.3 announced when
+  it deprecated them: `rumqttc-websocket`, `rumqttc-use-rustls`,
+  `rumqttc-use-rustls-no-provider`, `rumqttc-use-native-tls`, `rumqttc-proxy`.
+  **Migration:** use the names they forwarded to — `websocket`, `tls-rustls`,
+  `tls-rustls-no-provider`, `tls-native`, `proxy`. (`rumqttc-url` was already
+  gone in 0.3 and has no successor: URL parsing is built in.) Beyond the
+  deprecation running out, the names had become wrong: with two mutually
+  exclusive backends, a feature called `rumqttc-use-rustls` names a backend the
+  build may not be using.
+
 ### Changed (BREAKING)
 
 - **A backend feature is now mandatory.** The MQTT backend is selected by a
