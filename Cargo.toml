@@ -59,7 +59,13 @@ exclude = [
 	".cargo/",
 	"dev/",
 	"docs/ROADMAP.md",
+	"docs/ROADMAP_v5.md",
 	"docs/PLAN_*.md",
+	# Internal design notes, same category as the PLAN_*.md files. None is an
+	# `include_str!` target — only `docs/COMPARISON_WITH_RUMQTTC.md` is — and the
+	# one README link into this set (`ROADMAP_v5.md`) is an absolute GitHub URL,
+	# so nothing in the package points at a file the package does not have.
+	"docs/DESIGN_*.md",
 	"docs/FUTURE_WORK_RESEARCH.md",
 	"docs/research/",
 	"scripts/",

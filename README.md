@@ -214,7 +214,7 @@ transport / decode). Scale a service across N instances by running each with
 `serve_shared("group", handler)` — MQTT 5 shared subscriptions load-balance
 requests across the group (requires a v5 connection). See
 `examples/011_rpc_request_response.rs` and `examples/015_rpc_serve_shared.rs`.
-More v5 is tracked in [docs/ROADMAP_v5.md](docs/ROADMAP_v5.md).
+More v5 is tracked in [docs/ROADMAP_v5.md](https://github.com/holovskyi/mqtt-typed-client/blob/main/docs/ROADMAP_v5.md).
 
 ## Examples
 
