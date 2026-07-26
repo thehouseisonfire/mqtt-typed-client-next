@@ -280,6 +280,35 @@ runs. The release gate is the union:
 - [ ] **NEW — the examples job** (`ci.yml:436-439`): examples `000` and `001`
       against a live broker.
 
+### Gate results, 2026-07-26 — GREEN
+
+Everything in §6 ran and passed: guard on four configurations, five clippy
+passes (including `--workspace --all-targets` at default features), nine test
+invocations (core/root libs on both backends, root doc tests, `--workspace
+--lib`, and the three engine legs), six doc builds under `-D warnings`, the
+negative cases (`errors=2 guiding=2` on all eight no-backend configurations and
+on both-backends), `cargo +nightly fmt --check`, `cargo deny check licenses`,
+and `cargo audit` (7 allowed warnings: the four RUSTSEC entries in
+`.cargo/audit.toml` plus unmaintained/unsound/yanked transitives — all known).
+
+**Live-broker gate, both backends: 9 integration suites / 38 tests each, all
+passing**, plus `004_hello_world_tls` end to end on 8883 and examples `000`/`001`
+against the dev broker.
+
+**Two failures in the first run were defects in the GATE HARNESS, not the repo,
+and both are worth remembering:**
+
+- The fork guard invocations omitted `--no-default-features`, so
+  `check-feature-coverage.py` resolved the *default* backend into the set under
+  test and correctly reported `backend-rumqttc` as present in a set declared
+  exclusive of it. The script was right; the caller was wrong. **The fork guard
+  is only meaningful with `--no-default-features`.**
+- The negative cases counted errors from `cargo check --message-format short`,
+  where a diagnostic line starts with the file path, so `grep "^error"` matched
+  only the trailing "could not compile" and every case looked like `errors=1`.
+  Under the default format the counts are the expected `2`. **Do not use
+  `--message-format short` for the compile_error assertions.**
+
 ## 7. Package verification and dry-run
 
 Publish order **engine → core → macros → root** (OQ-4 puts the engine back in).
@@ -294,6 +323,29 @@ first costs nothing and matches previous cycles.
 - [ ] Verify the packaged root manifest's docs.rs feature list (no
       `backend-rumqttc-next`, no `all-features`) **by extracting the fresh
       `.crate`** — see the stale-`target/package/` gotcha above.
+
+### Packaging results, 2026-07-26
+
+`cargo package --locked` succeeded and verified for **engine (20 files),
+core (58 files) and macros (16 files)**. The **root crate cannot be packaged
+until core 0.4.0 is on crates.io** — `failed to select a version for the
+requirement mqtt-typed-client-core = "^0.4.0"`, which is the documented non-leaf
+behaviour, not a defect. Its contents were checked with `--list` instead (§5).
+
+Packaged manifests verified by extracting the fresh `.crate` files:
+
+- core `0.4.0`, `rust-version = "1.85.1"`, docs.rs list intact and **without**
+  `backend-rumqttc-next`; engine floor `0.2.0`; both fork crates present as
+  renamed optional deps (`rumqttc_v4_next` / `package = "rumqttc-v4-next"`, and
+  the v5 twin); **the macros dev-dep is stripped**, so the publish cycle that
+  broke 0.2 cannot recur.
+- macros `0.4.0`, single dependency edge `mqtt-topic-engine 0.2.0` — equal to
+  core's floor, as §2 requires.
+- engine `0.2.1`, and its packaged README contains **zero** `0.1.0` pins, which
+  is the entire point of R3.
+
+The only `cargo package` warnings are `spin 0.9.8` being yanked in the lockfile
+— a transitive of `heapless`/`flume`, already covered by the audit allowlist.
 
 ## 8. 🔴 MANUAL — executed by the human, not by an agent
 
