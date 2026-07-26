@@ -82,7 +82,7 @@ tokio::select! {
 Add the crate and the few deps the derive example needs:
 ```toml
 [dependencies]
-mqtt-typed-client = "0.3.0"
+mqtt-typed-client = "0.4.0"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 bincode = "2"
@@ -267,7 +267,7 @@ they need no feature flag:
 Enable additional (feature-gated) serializers:
 ```toml
 [dependencies]
-mqtt-typed-client = { version = "0.3.0", features = ["messagepack", "cbor"] }
+mqtt-typed-client = { version = "0.4.0", features = ["messagepack", "cbor"] }
 ```
 
 Custom serializers can be implemented by implementing the `MessageSerializer` trait.
@@ -412,7 +412,7 @@ Since `backend-rumqttc` is a default feature, picking the other one means
 turning defaults off:
 
 ```toml
-mqtt-typed-client = { version = "0.4", default-features = false,
+mqtt-typed-client = { version = "0.4.0", default-features = false,
                       features = ["backend-rumqttc-next", "macros", "json"] }
 ```
 

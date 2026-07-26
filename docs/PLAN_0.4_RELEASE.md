@@ -14,9 +14,32 @@ list is still load-bearing and is restated here; what is new this cycle is marke
 cut a `0.2.1` anyway. Everything through the dry-runs is automatable; the
 publishes, tags and push are human-executed (§8).
 
-**Three decisions are required before §2 starts** — OQ-1 (deprecated aliases),
-OQ-3 (examples in rustdoc), OQ-4 (engine README). They change what gets built,
-not just what gets written.
+**The three blocking decisions are TAKEN (2026-07-26, by Artem):**
+
+1. **OQ-1 — remove the deprecated `rumqttc-*` aliases**, as three shipped
+   documents promise. 0.4 is a breaking release already, and the promise is
+   kept on time.
+2. **OQ-3 — embed examples `011`–`016` and `102`** into `src/lib.rs` before
+   publish, so docs.rs for 0.4.0 documents 0.4's feature set.
+3. **OQ-4 — cut a docs-only `mqtt-topic-engine 0.2.1`** to fix the README that
+   tells readers to depend on 0.1.0. Core's and macros' engine floors stay at
+   `0.2.0` — 0.2.1 adds nothing they need.
+
+That makes it **four** publishes, not three, and the order becomes
+engine → core → macros → root.
+
+**Work order for the pre-release commits** (each independently green, committed
+as it lands):
+
+- **R1** remove the aliases + reconcile the three documents that promise it
+- **R2** embed the missing examples in the crate docs
+- **R3** engine: README version pins + CHANGELOG + bump to `0.2.1`
+- **R4** doc reconciliation — README caveats (`:76`, `:169-170`),
+  `CONTRIBUTING.md:92-95` vs `ci.yml:56-64`, ROADMAP
+- **R5** package hygiene — `exclude` the DESIGN docs, re-point the
+  `ROADMAP_v5.md` link at an absolute URL, restore the two dropped assertions
+- **R6** version bumps (§2) + CHANGELOG finalization (§3)
+- then the gate (§6), packaging and dry-runs (§7), and the manual steps (§8)
 
 ---
 
@@ -259,9 +282,9 @@ runs. The release gate is the union:
 
 ## 7. Package verification and dry-run
 
-Publish order **core → macros → root** (engine not republished). `macros` no
-longer depends on `core`, so those two are independent; keeping core first costs
-nothing and matches previous cycles.
+Publish order **engine → core → macros → root** (OQ-4 puts the engine back in).
+`macros` no longer depends on `core`, so those two are independent; keeping core
+first costs nothing and matches previous cycles.
 
 - [ ] `cargo package -p mqtt-typed-client-core --locked`, inspect.
 - [ ] `cargo package -p mqtt-typed-client-macros --locked`.
@@ -274,33 +297,37 @@ nothing and matches previous cycles.
 
 ## 8. 🔴 MANUAL — executed by the human, not by an agent
 
-1. [ ] **`git push origin main`** (119 commits). Nothing below happens first.
-2. [ ] `cargo publish -p mqtt-typed-client-core --locked`; wait for the index.
-3. [ ] `cargo publish -p mqtt-typed-client-macros --locked`; wait for the index.
-4. [ ] `cargo publish -p mqtt-typed-client --locked`.
-5. [ ] Tag `v0.4.0` on the release commit; **backfill
-       `mqtt-topic-engine-v0.2.0` on `07f07d9`** (NOT `e21e446` — §0). Push both.
-6. [ ] Post-release: `https://docs.rs/crate/<name>/0.4.0/status.json` →
-       `doc_status: true` for all three. Worth repeating from 0.3, and more so
+1. [ ] **`git push origin main`** (119+ commits). Nothing below happens first.
+2. [ ] `cargo publish -p mqtt-topic-engine --locked` (docs-only 0.2.1, OQ-4);
+       wait for the index.
+3. [ ] `cargo publish -p mqtt-typed-client-core --locked`; wait for the index.
+4. [ ] `cargo publish -p mqtt-typed-client-macros --locked`; wait for the index.
+5. [ ] `cargo publish -p mqtt-typed-client --locked`.
+6. [ ] Tags: `v0.4.0` on the release commit, `mqtt-topic-engine-v0.2.1` on R3,
+       and **backfill `mqtt-topic-engine-v0.2.0` on `07f07d9`** (NOT `e21e446`
+       — §0). Push all three.
+7. [ ] Post-release: `https://docs.rs/crate/<name>/0.4.0/status.json` →
+       `doc_status: true` for all three, plus engine 0.2.1. Worth repeating from 0.3, and more so
        now that the feature list is hand-written.
-7. [ ] Announcement per the promo playbook — material lives in `_private/`, never
+8. [ ] Announcement per the promo playbook — material lives in `_private/`, never
        in this repo, and does not lead with the fork backend.
 
 ---
 
 ## Open questions
 
-**OQ-1 (BLOCKING, decide before §2) — do the deprecated `rumqttc-*` aliases get
-removed in 0.4, as three shipped documents promise?**
+**OQ-1 — DECIDED: remove them.** Was: do the deprecated `rumqttc-*` aliases get
+removed in 0.4, as three shipped documents promise?
 `Cargo.toml:142` says "Deprecated aliases (removed in 0.4)" and then
 `Cargo.toml:144-148` defines all five. `README.md:399-400` — which is
 `include_str!`'d into the crate docs — says they "will be removed in 0.4". The
 frozen `CHANGELOG.md:246` `[0.3.0]` block says the same. They are also in no CI
 or docs.rs feature list (`ci.yml:25` says so explicitly), so they ship untested.
-Two honest options, and immutability makes the choice expensive to defer:
-(a) remove them now, as promised — a breaking change, which 0.4 already is;
-(b) keep them and amend all three documents to say so. Doing neither ships a
-promise the crate breaks either way.
+Decision: **(a) remove them now**, as promised — a breaking change, which 0.4
+already is. Commit R1 also reconciles the three documents (the `Cargo.toml`
+comment goes away with the aliases; README and the frozen CHANGELOG line get
+past-tense wording, and the removal is announced in `[0.4.0]` under Changed
+(BREAKING) with the migration being "use the modern name").
 
 **OQ-2 (CLOSE IT) — does `backend-rumqttc-next` belong in a released crate?**
 Revision 1 posed this as open. It is not: the decision is already baked into
@@ -311,24 +338,25 @@ because* a published crate must not put a pre-release into downstream lockfiles.
 Withdrawing it now means reverting five files and a CI job, not "not shipping a
 feature". **Proceed: ship it, quietly.**
 
-**OQ-3 (BLOCKING, decide before §2) — do examples `011`–`016` and `102` get
-`include_str!`'d into `src/lib.rs` before publish?**
+**OQ-3 — DECIDED: embed them (commit R2).** Was: do examples `011`–`016` and
+`102` get `include_str!`'d into `src/lib.rs` before publish?
 Today only `000`–`010` and `100` are embedded, so the rendered docs cover eleven
 examples and omit the six that ARE the 0.4 story: RPC (`011`), v5 properties
 (`012`), subscribe options (`013`), `$share` (`014`), `serve_shared` (`015`),
 custom payload formats (`016`), plus the multi-serializer macro (`102`).
 Meanwhile `README.md:227-244` and `examples/README.md:29-36` advertise them. So
 0.4.0's docs.rs page would document the previous release's feature set.
-Recommend: embed them, matching the existing pattern in `src/lib.rs:77-283`.
+Embed them, matching the existing pattern in `src/lib.rs:77-283`.
 
-**OQ-4 — is the engine's stale README on crates.io accepted, or does it justify a
-`0.2.1`?** `mqtt-topic-engine/README.md` pins `mqtt-topic-engine = "0.1.0"` at
+**OQ-4 — DECIDED: cut the docs-only `0.2.1` (commit R3).** Was: is the engine's
+stale README on crates.io accepted, or does it justify a `0.2.1`? `mqtt-topic-engine/README.md` pins `mqtt-topic-engine = "0.1.0"` at
 thirteen places and is `include_str!`'d into the engine's `lib.rs:3`, so docs.rs
 for **0.2.0** currently tells readers to depend on 0.1.0. It is byte-identical to
 what was published, so it cannot be fixed without a new version. A publish session
-is open anyway; a docs-only `0.2.1` is cheap. Cost of doing it: a fourth publish,
-plus core's and macros' engine floors either stay at `0.2.0` (fine — they do not
-need 0.2.1) or get bumped for no reason (do not).
+is open anyway, so it is cheap. Consequences, both accepted: a fourth publish,
+and the engine goes FIRST in the order. Core's and macros' engine floors stay at
+`0.2.0` — they do not need 0.2.1, and bumping a floor for no reason narrows
+downstream resolution for nothing.
 
 **OQ-5 — the release date** for the `[0.4.0] - <date>` headers and the tag. The
 0.3 plan carried this as an explicit open question rather than a placeholder;

@@ -9,6 +9,40 @@ This is the core crate of [`mqtt-typed-client`](https://crates.io/crates/mqtt-ty
 For the full, user-facing changelog see the
 [workspace CHANGELOG](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md).
 
+## [0.4.0] - 2026-07-26
+
+Core carries essentially the whole 0.4 release; the user-facing detail lives in
+the [workspace CHANGELOG](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md).
+
+### Added
+- **MQTT 5 on upstream `rumqttc::v5`** — protocol chosen at connect
+  (`?protocol=5` / `ProtocolVersion::V5`), v5 PUBLISH properties on send
+  (`publish_with` + `PublishOptions`) and on receive (`Mqtt5Meta`), v5 reason
+  codes, session expiry.
+- **Typed request/response (RPC)** built on `response_topic` +
+  `correlation_data`: `MqttRpcCaller`, `MqttRpcResponder`, `RpcRequest`,
+  `PendingReply`, `RequestError`, `RpcOptions`, `CallOptions`; the push form
+  `serve` / `serve_shared` with `ServeOptions` (bounded concurrency, handler
+  timeout).
+- **Shared subscriptions (`$share`)** on the subscription builder, with
+  `ShareGroup` and the conflict errors that keep one filter's subscription
+  identity consistent on a connection.
+- **MQTT 5 subscribe options** — `with_no_local`, `with_retain_as_published`,
+  `with_retain_handling`.
+- **`TextSerializer` / `RawBytesSerializer`** for bare-value interop.
+- **The backend seam**: `MqttBackend` / `MqttEventSource` / `MqttBackendFactory`
+  plus the `Capabilities` lattice replacing the old `is_v5` checks, and a second
+  implementation behind `backend-rumqttc-next` (the maintained rumqttc fork,
+  EXPERIMENTAL, Rust 1.89+). Exactly one `backend-*` feature must be enabled.
+
+### Changed (BREAKING)
+- A backend feature is now mandatory (`backend-rumqttc` is in `default`, so only
+  `--no-default-features` builds are affected).
+- Every publish returns `Result<PublishReceipt, _>`; `IncomingMessage`,
+  `DecodeFailure` and `SubscriptionError` are `#[non_exhaustive]`; the builder
+  count-knobs take `usize` and reject `0`.
+- Edition 2024 (MSRV stays 1.85.1).
+
 ## [0.3.0] - 2026-07-10
 
 ### Changed — public API de-leak (BREAKING)

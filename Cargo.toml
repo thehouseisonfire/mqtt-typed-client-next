@@ -33,7 +33,7 @@ rumqttc_v5_next = { package = "rumqttc-v5-next", version = "0.33.3", default-fea
 
 [package]
 name = "mqtt-typed-client"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.85.1"
 description = "Type-safe async MQTT client with automatic topic routing"
@@ -107,9 +107,9 @@ features = [
 # `default-features = false` so the backend is chosen here, by this crate's own
 # `backend-*` features, rather than inherited from core's defaults — otherwise a
 # user selecting a non-default backend would get both.
-mqtt-typed-client-core = { path = "./core", version = "0.3.0", default-features = false }
+mqtt-typed-client-core = { path = "./core", version = "0.4.0", default-features = false }
 
-mqtt-typed-client-macros = { path = "./macros", version = "0.3.0", optional = true }
+mqtt-typed-client-macros = { path = "./macros", version = "0.4.0", optional = true }
 
 [features]
 default = ["backend-rumqttc", "macros", "bincode", "json", "tls-rustls"]
