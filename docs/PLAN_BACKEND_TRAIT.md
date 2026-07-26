@@ -561,6 +561,48 @@ exist. E is CI, docs.rs metadata, and the invariant guard — nothing else.
   intra-doc links in core, fixed in `2d9a3c5`.
 - Constraint 4 honoured: `ci.yml`'s engine line is untouched.
 
+**What the review of E corrected** (one code-review pass + one adversarial pass;
+they disagreed on the first item, and the adversary was right):
+
+- **`cargo clippy -p <root>` DOES lint every workspace member.** It works
+  through `RUSTC_WORKSPACE_WRAPPER`, and `-- -D warnings` reaches all of them,
+  so the original justification for the two clippy passes was false — nothing
+  was ever "unlinted". What `-p` actually controls is *target* selection, and
+  the real hole was core's own `#[cfg(test)]` code at non-default features,
+  which no invocation selected. Closed by a third clippy pass on core.
+- **The silent-skip hazard is narrower than claimed.** It applies to implicit
+  selection (`--all-targets`) only; `cargo test --test foo` with unmet
+  `required-features` hard-errors. So the exposure was exactly the clippy steps
+  — which are also the only thing that compiles the examples at all.
+- **The guard's perimeter had holes:** the engine's docs.rs list was unchecked
+  (it is the one crate published standalone, so its drift is user-visible), and
+  nothing related `FULL_FEATURES` to `CORE_FEATURES` even though the whole point
+  of the passthrough features is that the two stay equivalent. Both now checked
+  (`--forwards-to`).
+- **The MSRV job skipped core's tests**, so an edition-2024-ism inside a
+  feature-gated core test module would have broken MSRV users while CI stayed
+  green. Now runs everywhere.
+- **Published docs still told users `--all-features`** (`src/lib.rs`,
+  `examples/README.md`) — which breaks at F. Replaced with explicit lists.
+
+**Carried into F as constraints:**
+
+- `scripts/check-feature-coverage.py` now models `--no-default-features`, which
+  F needs the moment the fork is built as `--no-default-features --features
+  backend-rumqttc-next,…`. But note the second-order problem: **the coverage
+  assertion will demand that `MSRV_FEATURES` contains any fork-gated target's
+  `required-features`**, which directly contradicts §2.8. F must add an
+  exemption, not widen the MSRV set.
+- `cargo clippy --workspace --all-targets` and `cargo test --workspace --lib`
+  are defaults-only invocations, and after F `--workspace` unifies core's and
+  root's defaults — the fork cannot be selected through either. F needs its own
+  steps for the second backend; it is not purely "narrow `MSRV_FEATURES`".
+- `CORE_FEATURES` must split into a full/MSRV pair at F, like the root pair.
+- **`resolver = "2"` is load-bearing and accidental.** It is set explicitly
+  despite `edition = "2024"`, which turns MSRV-aware version selection OFF.
+  `Cargo.lock` is gitignored, so the 1.85.1 job resolves fresh every run;
+  bumping to `resolver = "3"` would expose that. Do not bump it during F/G.
+
 Four constraints on the matrix, each of which silently breaks something if
 missed:
 

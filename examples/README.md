@@ -350,14 +350,14 @@ cargo run --example 010_connection_state
 
 **Key concepts:**
 - Complete serialization ecosystem demonstration
-- Feature flag system (requires --all-features)
+- Feature flag system (requires all eight serializer features)
 - Real-world publish/subscribe verification
 - Error handling and diagnostics
 
 **Usage:**
 ```bash
 # Requires all serializer features to be enabled
-cargo run --example 100_all_serializers_demo --all-features
+cargo run --example 100_all_serializers_demo --features bincode,json,messagepack,cbor,postcard,ron,flexbuffers,protobuf
 ```
 
 ### <a id="102_multi_serializer_macrors---per-topic-custom-serializers"></a>**[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers

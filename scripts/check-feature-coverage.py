@@ -3,18 +3,20 @@
 
 `--all-features` stops being usable once two mutually exclusive backends
 exist (docs/PLAN_BACKEND_TRAIT.md §3-E), so CI names its feature sets
-explicitly. A hand-written list has one dangerous failure mode: cargo
-*silently skips* a target whose `required-features` are not met and still
-exits 0. Drop one serializer from the list and two targets stop building
-with no signal at all.
+explicitly. A hand-written list has one dangerous failure mode: under
+*implicit* target selection — `--all-targets`, or a bare `cargo build` —
+cargo skips a target whose `required-features` are not met, says nothing,
+and exits 0. (Naming a target explicitly, `cargo test --test foo`, is
+safe: cargo hard-errors there. So the hazard is exactly the clippy steps.)
 
 This script makes that failure loud. Run it with the same feature lists CI
 passes to cargo:
 
-    python3 scripts/check-feature-coverage.py \
+    python scripts/check-feature-coverage.py \
         --package mqtt-typed-client \
         --features "$FULL_FEATURES" \
-        --msrv-features "$MSRV_FEATURES"
+        --msrv-features "$MSRV_FEATURES" \
+        --forwards-to mqtt-typed-client-core="$CORE_FEATURES"
 
 It asserts, against `cargo metadata`:
 
@@ -22,7 +24,11 @@ It asserts, against `cargo metadata`:
 2. each feature set covers every target's `required-features`;
 3. the MSRV set is a subset of the full set;
 4. the full set matches the crate's docs.rs feature list, so what we
-   document is what we test.
+   document is what we test;
+5. with `--forwards-to`, that the package's passthrough features reach
+   exactly the feature set the other crate is itself checked against —
+   two hand-written lists that must stay equivalent, and nothing else
+   relates them.
 """
 
 from __future__ import annotations
@@ -52,7 +58,9 @@ def parse_list(raw: str) -> list[str]:
 	return [item for item in raw.replace(",", " ").split() if item]
 
 
-def resolve(package: dict, selected: list[str]) -> set[str]:
+def resolve(
+	package: dict, selected: list[str], with_default: bool = True
+) -> set[str]:
 	"""Transitively expand a feature selection within one package.
 
 	Only bare names are followed: `dep:foo` and `other-crate/foo` entries
@@ -60,7 +68,7 @@ def resolve(package: dict, selected: list[str]) -> set[str]:
 	this package alone.
 	"""
 	table = package["features"]
-	pending = ["default", *selected]
+	pending = ["default", *selected] if with_default else list(selected)
 	resolved: set[str] = set()
 	while pending:
 		feature = pending.pop()
@@ -82,8 +90,10 @@ def check_names(package: dict, label: str, selected: list[str]) -> list[str]:
 	return [f"{label}: no such feature(s): {', '.join(sorted(unknown))}"]
 
 
-def check_coverage(package: dict, label: str, selected: list[str]) -> list[str]:
-	enabled = resolve(package, selected)
+def check_coverage(
+	package: dict, label: str, selected: list[str], with_default: bool = True
+) -> list[str]:
+	enabled = resolve(package, selected, with_default)
 	problems = []
 	for target in package["targets"]:
 		required = set(target.get("required-features") or [])
@@ -96,12 +106,22 @@ def check_coverage(package: dict, label: str, selected: list[str]) -> list[str]:
 	return problems
 
 
-def check_docs_rs(package: dict, selected: list[str]) -> list[str]:
+def check_docs_rs(
+	package: dict, selected: list[str], with_default: bool
+) -> list[str]:
 	docs_rs = (package.get("metadata") or {}).get("docs", {}).get("rs", {})
 	if docs_rs.get("all-features"):
 		return [
 			"docs.rs still declares `all-features = true`; it must name an "
 			"explicit feature list, for the same reason CI does"
+		]
+	# Otherwise the comparison below is between sets resolved under
+	# different starting conditions, and says nothing.
+	if bool(docs_rs.get("no-default-features")) != (not with_default):
+		return [
+			"docs.rs `no-default-features` disagrees with how CI builds this "
+			"package; the two must match or the feature-list comparison is "
+			"meaningless"
 		]
 	documented = set(docs_rs.get("features") or [])
 	tested = set(selected)
@@ -119,24 +139,77 @@ def check_docs_rs(package: dict, selected: list[str]) -> list[str]:
 	return problems
 
 
+def check_forwarding(
+	package: dict,
+	selected: list[str],
+	with_default: bool,
+	dependency: str,
+	expected: list[str],
+) -> list[str]:
+	"""Assert a passthrough crate reaches exactly the dependency's own set.
+
+	`FULL_FEATURES` and `CORE_FEATURES` are two hand-written lists whose
+	equivalence is the whole point of the passthrough features, and which
+	nothing else in the build relates to each other.
+	"""
+	table = package["features"]
+	forwarded = {
+		entry.split("/", 1)[1]
+		for feature in resolve(package, selected, with_default)
+		for entry in table.get(feature, [])
+		if entry.split("?", 1)[0].split("/", 1)[0] == dependency and "/" in entry
+	}
+	wanted = set(expected)
+	problems = []
+	if wanted - forwarded:
+		problems.append(
+			f"checked against `{dependency}` but no passthrough feature "
+			f"reaches: {', '.join(sorted(wanted - forwarded))}"
+		)
+	if forwarded - wanted:
+		problems.append(
+			f"forwards to `{dependency}` features that are not in its own "
+			f"checked set: {', '.join(sorted(forwarded - wanted))}"
+		)
+	return problems
+
+
 def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("-p", "--package", required=True)
 	parser.add_argument("--features", required=True)
 	parser.add_argument("--msrv-features", default=None)
+	parser.add_argument(
+		"--no-default-features",
+		action="store_true",
+		help="model a cargo invocation that turns defaults off",
+	)
+	parser.add_argument(
+		"--forwards-to",
+		metavar="DEP=FEATURES",
+		default=None,
+		help="assert the passthrough features reach exactly this set",
+	)
 	args = parser.parse_args()
 
 	package = load_package(args.package)
 	full = parse_list(args.features)
+	with_default = not args.no_default_features
 
 	problems = check_names(package, "full", full)
-	problems += check_coverage(package, "full", full)
-	problems += check_docs_rs(package, full)
+	problems += check_coverage(package, "full", full, with_default)
+	problems += check_docs_rs(package, full, with_default)
+
+	if args.forwards_to is not None:
+		dependency, _, expected = args.forwards_to.partition("=")
+		problems += check_forwarding(
+			package, full, with_default, dependency, parse_list(expected)
+		)
 
 	if args.msrv_features is not None:
 		msrv = parse_list(args.msrv_features)
 		problems += check_names(package, "msrv", msrv)
-		problems += check_coverage(package, "msrv", msrv)
+		problems += check_coverage(package, "msrv", msrv, with_default)
 		extra = set(msrv) - set(full)
 		if extra:
 			problems.append(

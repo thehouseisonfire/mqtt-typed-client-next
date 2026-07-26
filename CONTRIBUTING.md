@@ -36,8 +36,8 @@ Feature requests are welcome! Please:
 3. **Make** your changes
 4. **Add tests** for new functionality
 5. **Run tests**: `cargo test --all`
-6. **Run clippy**: `cargo clippy --workspace --all-targets` (see below for the
-   feature-set run)
+6. **Run clippy**: `cargo clippy --workspace --all-targets -- -D warnings` (see
+   "Feature sets" below for the runs that cover the non-default features)
 7. **Format code**: `cargo fmt --all`
 8. **Commit** your changes: `git commit -am 'Add some feature'`
 9. **Push** to the branch: `git push origin feature/my-new-feature`
@@ -58,7 +58,7 @@ cargo run --example 000_hello_world
 
 # Check formatting and linting
 cargo fmt --all
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 #### Feature sets
@@ -66,20 +66,36 @@ cargo clippy --workspace --all-targets
 Do not use `--all-features`. It enables the topic engine's `paho-mqtt` feature,
 which links a native C library, and it will stop being a buildable configuration
 once mutually exclusive MQTT backends land. CI names its feature sets explicitly
-in `.github/workflows/ci.yml` (`FULL_FEATURES`, `CORE_FEATURES`) and guards them
-with `scripts/check-feature-coverage.py` — cargo *silently skips* a target whose
-`required-features` are unmet and still exits 0, so a hand-edited list that drops
-a feature would quietly stop building two of the examples and tests.
+in `.github/workflows/ci.yml` (`FULL_FEATURES`, `MSRV_FEATURES`, `CORE_FEATURES`)
+and guards them with `scripts/check-feature-coverage.py`: under `--all-targets`
+cargo *skips* a target whose `required-features` are unmet, prints nothing and
+exits 0, so a hand-edited list that drops a feature would quietly stop compiling
+three of the examples and two integration tests.
 
-To reproduce the CI feature run locally:
+To reproduce the CI feature run locally (use `python3` or `python`, whichever
+your platform provides):
 
 ```bash
 FULL="macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+CORE="bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
-python3 scripts/check-feature-coverage.py -p mqtt-typed-client --features "$FULL"
-cargo clippy -p mqtt-typed-client --all-targets --features "$FULL" -- -D warnings
-cargo test   -p mqtt-typed-client --features "$FULL" --lib
+python scripts/check-feature-coverage.py -p mqtt-typed-client \
+    --features "$FULL" --forwards-to mqtt-typed-client-core="$CORE"
+python scripts/check-feature-coverage.py -p mqtt-typed-client-core --features "$CORE"
+
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p mqtt-typed-client      --all-targets --features "$FULL" -- -D warnings
+cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE" -- -D warnings
+
+cargo test --workspace --lib
+cargo test -p mqtt-typed-client      --features "$FULL" --lib
+cargo test -p mqtt-typed-client      --features "$FULL" --doc
+cargo test -p mqtt-typed-client-core --features "$CORE" --lib
+
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client      --features "$FULL"
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client-core --features "$CORE"
 ```
 
 ### Testing

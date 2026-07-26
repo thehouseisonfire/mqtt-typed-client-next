@@ -269,7 +269,7 @@ pub mod examples {
 		//!
 		//! ## Usage
 		//! ```bash
-		//! cargo run --example 100_all_serializers_demo --all-features
+		//! cargo run --example 100_all_serializers_demo --features bincode,json,messagepack,cbor,postcard,ron,flexbuffers,protobuf
 		//! ```
 		//!
 		//! ## Source Code

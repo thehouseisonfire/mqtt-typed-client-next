@@ -12,10 +12,15 @@ env:
   # `--all-features` is deliberately gone from this workflow. It stops being a
   # buildable configuration once two mutually exclusive backends exist
   # (docs/PLAN_BACKEND_TRAIT.md §3-E), so the feature sets are named here
-  # instead. Both lists are guarded by scripts/check-feature-coverage.py, which
-  # fails if a set stops covering some target's `required-features` — cargo
-  # SILENTLY SKIPS such targets and still exits 0 — or drifts from the root
-  # crate's docs.rs feature list.
+  # instead. The lists are guarded by scripts/check-feature-coverage.py, which
+  # fails if a set stops covering some target's `required-features`, drifts from
+  # a crate's docs.rs feature list, or stops forwarding root -> core faithfully.
+  #
+  # Why the coverage half matters: under IMPLICIT target selection
+  # (`--all-targets`) cargo skips a target whose `required-features` are unmet,
+  # prints nothing and exits 0. Naming a target explicitly (`--test foo`) is
+  # safe — cargo hard-errors there — so the exposure is precisely the two clippy
+  # steps below, which are also the only thing that compiles the examples.
   #
   # Deprecated aliases are omitted: they only forward to names already listed.
   FULL_FEATURES: "macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
@@ -82,20 +87,33 @@ jobs:
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client \
           --features "$FULL_FEATURES" \
-          --msrv-features "$MSRV_FEATURES"
+          --msrv-features "$MSRV_FEATURES" \
+          --forwards-to mqtt-typed-client-core="$CORE_FEATURES"
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client-core \
           --features "$CORE_FEATURES"
+        # The engine is published standalone, so its docs.rs drift is the one
+        # users would see. Its list is a literal in the two steps below.
+        python3 scripts/check-feature-coverage.py \
+          --package mqtt-topic-engine \
+          --features rumqttc,ntex-mqtt
 
-    # Two invocations on purpose: the workspace one lints core/macros/engine,
-    # which the root-package one never reaches (`cargo clippy` with no `-p`
-    # selects the root package alone). The root one is where the feature set
-    # matters, since every feature is a root-crate passthrough.
+    # Three invocations, and the reason is target selection, NOT crate
+    # selection: `cargo clippy` lints every workspace member it builds, because
+    # it works through RUSTC_WORKSPACE_WRAPPER, and `-- -D warnings` reaches all
+    # of them. What `-p` does control is which *targets* get selected — a
+    # root-package invocation never compiles core's or the engine's own
+    # `#[cfg(test)]` code, at any feature set.
     - name: Run clippy (workspace, default features)
       run: cargo clippy --workspace --all-targets -- -D warnings
 
     - name: Run clippy (root, full feature set)
       run: cargo clippy -p mqtt-typed-client --all-targets --features "$FEATURES" -- -D warnings
+
+    # Core's feature-gated test modules. Linted nowhere else: the workspace pass
+    # selects them only at core's defaults, the root pass not at all.
+    - name: Run clippy (core, full feature set)
+      run: cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE_FEATURES" -- -D warnings
 
     - name: Build
       run: cargo build --verbose -p mqtt-typed-client --features "$FEATURES"
@@ -111,12 +129,12 @@ jobs:
         cargo test -p mqtt-typed-client --features "$FEATURES" --lib
         cargo test -p mqtt-typed-client --features "$FEATURES" --doc
 
-    # Skipped on MSRV by design: the *compilation* of core under these features
-    # is already covered there, because the root build forwards them. What this
-    # step adds is running core's feature-gated tests, which is not MSRV-specific
-    # — and it saves maintaining a second MSRV subset for core's feature names.
+    # Runs on MSRV too. The root build forwards these features to core's *lib*,
+    # but never compiles core's `#[cfg(test)]` code, so skipping this on 1.85.1
+    # would let an edition-2024-ism inside a feature-gated test module break
+    # `cargo test` for MSRV users while CI stayed green. Commit F splits
+    # CORE_FEATURES the way FULL/MSRV_FEATURES are already split.
     - name: Run core unit tests (full feature set)
-      if: matrix.rust != '1.85.1'
       run: cargo test -p mqtt-typed-client-core --features "$CORE_FEATURES" --lib
 
     # Engine coverage. paho-mqtt is deliberately excluded — it links a native C
@@ -261,8 +279,8 @@ jobs:
 
     - name: Test basic examples
       run: |
-        timeout 30s cargo run --example 000_hello_world || echo "Example completed or timed out"
-        timeout 30s cargo run --example 001_ping_pong || echo "Example completed or timed out"
+        timeout 30s cargo run --example 000_hello_world --features "$FULL_FEATURES" || echo "Example completed or timed out"
+        timeout 30s cargo run --example 001_ping_pong --features "$FULL_FEATURES" || echo "Example completed or timed out"
       env:
         # examples/shared/config.rs reads MQTT_BROKER (not MQTT_BROKER_URL)
         MQTT_BROKER: mqtt://localhost:1883
