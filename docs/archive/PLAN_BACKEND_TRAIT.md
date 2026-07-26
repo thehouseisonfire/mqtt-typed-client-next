@@ -1,5 +1,14 @@
 # PLAN: extract the backend trait (§5 step 1)
 
+> **ARCHIVED — §5 step 1 COMPLETE (2026-07-26), commits A through I.** The text
+> below still narrates commit G as open; read it as a historical record, not as
+> current state. **The durable record of what the two-backend extraction proved
+> is `DESIGN_BACKEND_ABSTRACTION.md` §11, not this file** — read that before
+> opening §5 step 2. What survives here and nowhere else is the per-commit
+> reasoning: §3-E (the CI feature sets, cited from `.github/workflows/ci.yml`),
+> §3-F (why `backend-rumqttc` stays in `default`), §3-G (why the fork pin is
+> `0.33.3` rather than `0.34.0-alpha`, cited from `Cargo.toml`).
+
 Working plan for `DESIGN_BACKEND_ABSTRACTION.md` §5 step 1: extract
 `MqttBackend` / `MqttEventSource` / `MqttBackendFactory` with **two** impls from
 the start (`backend-rumqttc` upstream, `backend-rumqttc-next` fork), plus the

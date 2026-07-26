@@ -1,5 +1,9 @@
 # 0.3 Release Plan
 
+> **ARCHIVED — 0.3.0 shipped 2026-07-10**, and the parts deferred out of it
+> (§3 ack surfacing, §2c resubscribe-failure surfacing, §6 the backend swap)
+> all shipped in 0.4.0 on 2026-07-26.
+
 *Drafted 2026-07-08. Theme: **deepen the delivery guarantees** — metadata,
 connection observability — and redesign the public API so that
 MQTT 5 (0.4) and the backend switch land later WITHOUT a second breaking
@@ -13,9 +17,9 @@ needs the next backend, which is not yet on crates.io. 0.3 shipped upstream-only
 This file is now the historical record of what 0.3 actually delivered
 (§1, §2, §2b, §4, §5 — all DONE).*
 
-*Backing research: [FUTURE_WORK_RESEARCH.md](./FUTURE_WORK_RESEARCH.md) §2
-(ack correlation), [research/RUMQTTC_NEXT_AUDIT_2026.md](./research/RUMQTTC_NEXT_AUDIT_2026.md)
-(backend decision), [research/DUAL_PROTOCOL_API_DESIGN_2026.md](./research/DUAL_PROTOCOL_API_DESIGN_2026.md)
+*Backing research: [FUTURE_WORK_RESEARCH.md](../FUTURE_WORK_RESEARCH.md) §2
+(ack correlation), [research/RUMQTTC_NEXT_AUDIT_2026.md](../research/RUMQTTC_NEXT_AUDIT_2026.md)
+(backend decision), [research/DUAL_PROTOCOL_API_DESIGN_2026.md](../research/DUAL_PROTOCOL_API_DESIGN_2026.md)
 (API shape, locked-vs-deferred list).*
 
 ## Scope

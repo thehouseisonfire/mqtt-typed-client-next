@@ -2,7 +2,7 @@
 
 *This document outlines the long-term vision for mqtt-typed-client development. Items are grouped by theme rather than strict version numbers.*
 
-*Deep-dive research backing several of these items (MQTT v5, ack correlation, `no_std`) lives in [FUTURE_WORK_RESEARCH.md](./FUTURE_WORK_RESEARCH.md). The 0.4 protocol plan is [PLAN_0.4.md](./PLAN_0.4.md); its forward-proof type/API design is [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md).*
+*Deep-dive research backing several of these items (MQTT v5, ack correlation, `no_std`) lives in [FUTURE_WORK_RESEARCH.md](./FUTURE_WORK_RESEARCH.md). The v5 line as released, plus what remains of it, is [ROADMAP_v5.md](./ROADMAP_v5.md); the forward-proof type/API design that 0.4 froze is [archive/PLAN_0.4_FOUNDATION.md](./archive/PLAN_0.4_FOUNDATION.md). [README.md](./README.md) maps the rest of this directory.*
 
 ## Core Protocol Enhancements
 
@@ -12,7 +12,7 @@
   session expiry, subscription identifiers, shared-subs `$share`, topic aliases (internal),
   correlation data / response topic, retain handling, receive-maximum, and v5 reason codes.
   Public v5 receive data rides `MessageMeta.v5` (the slot shipped in 0.3). See
-  [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md). Shipped beyond the original
+  [archive/PLAN_0.4_FOUNDATION.md](./archive/PLAN_0.4_FOUNDATION.md). Shipped beyond the original
   scope: typed RPC (`call` / `responder` / `serve` / `serve_shared`) built on the
   correlation primitives, and `$share` on the subscription builder. **Not in 0.4:**
   enhanced AUTH exchange (upstream v5 is decode-only); addressable ack correlation
@@ -34,7 +34,7 @@
   layer (SubAck carries pkid + codes but not the topic filters, and the subscribe pkid is
   not soundly correlatable under load — FUTURE_WORK_RESEARCH.md §2). Forward-proofed: the
   reserved `ReceiveEvent::{SubscriptionGranted,SubscriptionLost}` variants
-  ([PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md) §9) become **addressable** per-subscriber
+  ([archive/PLAN_0.4_FOUNDATION.md](./archive/PLAN_0.4_FOUNDATION.md) §9) become **addressable** per-subscriber
   when the ack track lands — with no signature change.
 
 - [ ] **Addressable ack correlation — the ack track** (post-0.4, backend-gated)  
@@ -60,7 +60,7 @@
   backend features cannot resolve at all. **The "additive third `BackendClient` arm"
   framing above is superseded**: the enum becomes the `MqttBackend` trait, and the fork
   becomes a separate feature-gated impl rather than a third variant. Working plan, with
-  the full commit sequence and the verified constraints, is `PLAN_BACKEND_TRAIT.md`
+  the full commit sequence and the verified constraints, is `archive/PLAN_BACKEND_TRAIT.md`
   (revision 3). User-visible payoff beyond the acks themselves: this track is
   also what enables **end-to-end backpressure** (deferring the inbound ack so a slow
   consumer stops dropping messages under QoS ≥ 1 — see the backpressure item below and

@@ -1,5 +1,10 @@
 # 0.4 Plan
 
+> **ARCHIVED — 0.4.0 shipped 2026-07-26**, and it shipped considerably more than
+> this scope note plans: typed RPC, `serve`/`serve_shared`, `$share`, subscribe
+> options and the backend seam all landed in the same release. The design of
+> record for the released shapes is [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md).
+
 *Reordered 2026-07-10. **0.4 = MQTT 5 protocol support on UPSTREAM `rumqttc::v5`**
 (already in the 0.3 dependency tree — rumqttc 0.25.1, edition 2021 / MSRV 1.64, no
 bump), **not** the `-next` fork. The detailed forward-proof type/API design lives in

@@ -3,7 +3,13 @@
 *Step-by-step implementation plan for ROADMAP §3d. The design and all decisions
 live in `docs/DESIGN_SHARED_SUBS.md` (SHIP-WITH-TWEAKS, critic folded); this doc
 is ONLY the ordered, committable step sequence. Read the design first —
-especially §0 (decisions table) and §5.0 (no single subscribe funnel). Status:
+especially §0 (decisions table) and §5.0 (no single subscribe funnel).*
+
+> **ARCHIVED — shipped in 0.4.0 (2026-07-26).** `.shared(group)` and the
+> `ShareGroup` newtype are live; the status line below was accurate only while
+> the plan was unstarted.
+
+*Original status:
 PLAN + adversarial plan-critic (Fable), verdict SHIP-WITH-TWEAKS, all tweaks
 folded — nothing implemented yet.*
 

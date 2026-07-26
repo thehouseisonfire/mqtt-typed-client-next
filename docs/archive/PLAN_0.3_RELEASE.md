@@ -1,5 +1,9 @@
 # 0.3.0 Release-Preparation Plan
 
+> **ARCHIVED — 0.3.0 released 2026-07-10.** Superseded by
+> [PLAN_0.4_RELEASE.md](./PLAN_0.4_RELEASE.md), which carries this cycle's
+> release procedure plus the gotchas 0.3 and 0.4 each added to it.
+
 *Drafted 2026-07-10. Scope: release hygiene + documentation reconciliation only.
 No feature work remains. 0.3 ships **upstream-only** (stays on `rumqttc` 0.25.1
 from crates.io). Verified against the repo at this date — see "Verified repo

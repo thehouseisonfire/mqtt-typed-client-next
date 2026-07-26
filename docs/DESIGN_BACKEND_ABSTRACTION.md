@@ -1,7 +1,7 @@
 # Design Draft: Pluggable MQTT Backend (compile-time)
 
 Status: **DRAFT / discussion** — not committed to a release. Supersedes the
-backend-swap notes scattered in `PLAN_0.4.md`.
+backend-swap notes scattered in `archive/PLAN_0.4.md`.
 
 ## Goal
 

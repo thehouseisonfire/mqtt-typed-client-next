@@ -1,6 +1,11 @@
 # PLAN: RPC `serve(handler)` + `responder_shared(group)` — implementation
 
-*Step-by-step implementation plan for the RPC-service capstone. The design and all decisions live in `docs/DESIGN_RPC_SERVE.md`; **§9.0 "DECISIONS LOCKED" overrides everything else in that doc**, and §10 is the folded critic (B1 loop, S-priv `into_parts`, S1 where-clause, S2 framing, S3 double-serve doc, S4→abort, S5 tax). This doc is ONLY the ordered, committable step sequence. Status: PLAN, nothing implemented.*
+*Step-by-step implementation plan for the RPC-service capstone. The design and all decisions live in `docs/DESIGN_RPC_SERVE.md`; **§9.0 "DECISIONS LOCKED" overrides everything else in that doc**, and §10 is the folded critic (B1 loop, S-priv `into_parts`, S1 where-clause, S2 framing, S3 double-serve doc, S4→abort, S5 tax). This doc is ONLY the ordered, committable step sequence.*
+
+> **ARCHIVED — shipped in 0.4.0 (2026-07-26).** `serve` / `serve_with` /
+> `serve_shared` / `responder_shared` are live in `core/src/client/rpc/`, with
+> `ServeOptions::handler_timeout` and the bounded-concurrency loop. The
+> "nothing implemented" status above was true only at drafting time.
 
 Prerequisites (DONE): typed RPC (`call`/`responder`, Tasks #57–63) and MQTT 5 shared subscriptions (`.shared(group)`, `SubscribeOptions.share_group`, actor-layer guards, Tasks #72–77). This feature threads the already-shipped `share_group` slot into the responder and adds a push-mode `serve` loop over the existing pull `receive()` API.
 

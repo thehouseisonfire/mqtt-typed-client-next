@@ -11,7 +11,7 @@ env:
 
   # `--all-features` is deliberately gone from this workflow. It stops being a
   # buildable configuration once two mutually exclusive backends exist
-  # (docs/PLAN_BACKEND_TRAIT.md §3-E), so the feature sets are named here
+  # (docs/archive/PLAN_BACKEND_TRAIT.md §3-E), so the feature sets are named here
   # instead. The lists are guarded by scripts/check-feature-coverage.py, which
   # fails if a set stops covering some target's `required-features`, drifts from
   # a crate's docs.rs feature list, or stops forwarding root -> core faithfully.

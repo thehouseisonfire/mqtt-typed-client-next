@@ -11,7 +11,7 @@ rumqttc = { version = "0.25.1", default-features = false }
 # 0.33.3, not the 0.34.0-alpha the eval branch was ported onto: a published crate
 # must not put a pre-release into every downstream lockfile, and Cargo resolves
 # optional dependencies whether or not their feature is on. See
-# docs/PLAN_BACKEND_TRAIT.md §3-G.
+# docs/archive/PLAN_BACKEND_TRAIT.md §3-G.
 #
 # MSRV 1.89 (ours is 1.85.1). Cargo has no per-feature MSRV, so the fork is
 # documented as 1.89+ and the MSRV CI job builds the default backend only.
@@ -53,15 +53,21 @@ readme = "README.md"
 # and need no exclude.
 # NOTE: `docs/COMPARISON_WITH_RUMQTTC.md` is `include_str!`-embedded as the
 # `comparison` module doc (src/lib.rs), so it MUST ship — exclude only the
-# internal docs (ROADMAP, the PLAN_*.md working docs) rather than all of `docs/`.
+# internal docs (ROADMAP, design notes, the archived plans) rather than all of
+# `docs/`.
 exclude = [
 	".github/",
 	".cargo/",
 	"dev/",
 	"docs/ROADMAP.md",
 	"docs/ROADMAP_v5.md",
-	"docs/PLAN_*.md",
-	# Internal design notes, same category as the PLAN_*.md files. None is an
+	# Finished plans for shipped releases. The glob is on the DIRECTORY, not on
+	# `docs/PLAN_*.md`: the plans moved into `docs/archive/` and a
+	# `docs/PLAN_*.md` pattern does not descend into it, so a name-based
+	# exclude would have silently started shipping all thirteen of them.
+	"docs/archive/",
+	"docs/README.md",
+	# Internal design notes, same category as the archived plans. None is an
 	# `include_str!` target — only `docs/COMPARISON_WITH_RUMQTTC.md` is — and the
 	# one README link into this set (`ROADMAP_v5.md`) is an absolute GitHub URL,
 	# so nothing in the package points at a file the package does not have.

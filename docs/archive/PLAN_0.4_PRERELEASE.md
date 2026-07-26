@@ -1,6 +1,8 @@
 # PLAN: 0.4.0 pre-release polish batch (A′ → B → D)
 
-Status: DRAFT for plan-critic. Sequential, one item per commit; single overall
+> **ARCHIVED — all three items landed before the 0.4.0 cut (2026-07-26).**
+
+Status (historical): DRAFT for plan-critic. Sequential, one item per commit; single overall
 code-review at the end. Scope = three additive/mechanical items that must land
 before the 0.4.0 cut, because two of them change signatures that are free to
 break pre-release and costly after.

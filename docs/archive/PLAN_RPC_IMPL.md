@@ -2,8 +2,12 @@
 
 *Step-by-step implementation plan for the flagship v5 feature. The design and
 all decisions live in `docs/DESIGN_RPC.md`; this doc is ONLY the ordered,
-committable step sequence. Read the design first. Status: PLAN, nothing
-implemented.*
+committable step sequence. Read the design first.*
+
+> **ARCHIVED — shipped in 0.4.0 (2026-07-26).** The "Status: PLAN, nothing
+> implemented" line this file used to carry was true when it was written and has
+> been wrong since. Typed RPC (`call` / `call_with` / `responder`, and later
+> `serve` / `serve_shared`) is live in `core/src/client/rpc/`.
 
 Prerequisite (DONE): the custom-serializer facade-lift (Task #51, commits
 `58f0972` + `d7f1acd`). RPC codegen targets the unified `XClient<F>` facade

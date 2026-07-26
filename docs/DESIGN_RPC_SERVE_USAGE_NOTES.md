@@ -1,7 +1,7 @@
 # Usage-context notes for `serve` / `serve_shared`
 
 **Purpose.** Guidance for the agent implementing `docs/DESIGN_RPC_SERVE.md` +
-`docs/PLAN_RPC_SERVE_IMPL.md`. It does **not** change the design mechanics or the
+`docs/archive/PLAN_RPC_SERVE_IMPL.md`. It does **not** change the design mechanics or the
 step sequence — Steps 1–5 stand exactly as planned. It shapes only the
 **non-mechanical** parts: the examples (Step 6), the `serve`/`serve_shared`
 doc-comments, and the CHANGELOG/README wording. Read `DESIGN_RPC_SERVE.md` first;

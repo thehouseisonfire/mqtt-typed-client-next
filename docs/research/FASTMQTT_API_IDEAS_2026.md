@@ -72,5 +72,5 @@ for us.
 - Fills the RPC-shape gap noted in
   [CLIENT_LIBRARY_LANDSCAPE_2026.md](./CLIENT_LIBRARY_LANDSCAPE_2026.md)
   (MQTTnet/paho.golang describe request/response only abstractly).
-- Items 1–4 are 0.4 scope (see [../PLAN_0.3.md](../PLAN_0.3.md) out-of-scope
+- Items 1–4 are 0.4 scope (see [../archive/PLAN_0.3.md](../archive/PLAN_0.3.md) out-of-scope
   list); items 5–6 reinforce existing 0.3 scope, no changes needed.

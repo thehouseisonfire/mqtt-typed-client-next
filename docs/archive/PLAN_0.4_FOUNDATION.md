@@ -1,5 +1,12 @@
 # 0.4 Foundation Design
 
+> **ARCHIVED — the design it specifies shipped in 0.4.0 (2026-07-26).** All ten
+> forward-proof points are in the released API. It stays readable as the
+> rationale for shapes that are now semver-frozen: why `PublishReceipt` is an
+> `IntoFuture` with a nameable future, why subscribe-grant rides `ReceiveEvent`
+> instead of a `SubscribeReceipt`, and why `IncomingMessage`/`DecodeFailure` are
+> `#[non_exhaustive]`. Those constraints are still binding.
+
 *Design for the 0.4 "forward-proof foundation" of `mqtt-typed-client`.
 Supersedes the fork-first framing of the current `docs/PLAN_0.4.md` §3/§6 for the
 protocol-support axis (see the retire note at the end). Every source claim is cited
