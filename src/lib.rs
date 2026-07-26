@@ -266,6 +266,128 @@ pub mod examples {
 		//! ```
 	}
 
+	pub mod example_011_rpc_request_response {
+		//! # Typed Request/Response (RPC) over MQTT 5
+		//!
+		//! A caller publishes a request and awaits the typed reply; a responder
+		//! serves requests and replies. Correlation (`response_topic` +
+		//! `correlation_data`) is handled for you. Covers both the plain reply
+		//! type and `response = Result<T, E>` for domain errors.
+		//!
+		//! ## Usage
+		//! ```bash
+		//! cargo run --example 011_rpc_request_response
+		//! ```
+		//!
+		//! ## Source Code
+		//!
+		//! ```ignore
+		#![doc = include_str!("../examples/011_rpc_request_response.rs")]
+		//! ```
+	}
+
+	pub mod example_012_mqtt5_properties {
+		//! # MQTT 5 PUBLISH Properties
+		//!
+		//! The v5 counterpart to
+		//! [`009_message_metadata`](super::example_009_message_metadata):
+		//! connects with `protocol=5`, attaches MQTT 5 PUBLISH properties on the
+		//! way out (user properties, content type, correlation data, expiry) and
+		//! reads them back through `Mqtt5Meta` on the way in.
+		//!
+		//! ## Usage
+		//! ```bash
+		//! cargo run --example 012_mqtt5_properties
+		//! ```
+		//!
+		//! ## Source Code
+		//!
+		//! ```ignore
+		#![doc = include_str!("../examples/012_mqtt5_properties.rs")]
+		//! ```
+	}
+
+	pub mod example_013_subscribe_options {
+		//! # MQTT 5 Subscribe Options
+		//!
+		//! The per-filter v5 SUBSCRIBE knobs on the subscription builder —
+		//! `with_no_local`, `with_retain_as_published`, `with_retain_handling`.
+		//! Runs **No Local** end to end: the broker stops echoing a client's own
+		//! publications back to its own subscription.
+		//!
+		//! ## Usage
+		//! ```bash
+		//! cargo run --example 013_subscribe_options
+		//! ```
+		//!
+		//! ## Source Code
+		//!
+		//! ```ignore
+		#![doc = include_str!("../examples/013_subscribe_options.rs")]
+		//! ```
+	}
+
+	pub mod example_014_shared_subscriptions {
+		//! # MQTT 5 Shared Subscriptions (`$share`)
+		//!
+		//! `.shared(group)` load-balances one topic filter across a group: the
+		//! broker delivers each matching message to exactly ONE member instead
+		//! of to every subscriber — the MQTT-native consumer group.
+		//!
+		//! ## Usage
+		//! ```bash
+		//! cargo run --example 014_shared_subscriptions
+		//! ```
+		//!
+		//! ## Source Code
+		//!
+		//! ```ignore
+		#![doc = include_str!("../examples/014_shared_subscriptions.rs")]
+		//! ```
+	}
+
+	pub mod example_015_rpc_serve_shared {
+		//! # Scaled typed RPC service (`serve_shared`)
+		//!
+		//! `serve(handler)` turns an RPC endpoint into a service — the handler
+		//! receives the decoded request and returns the reply, the library
+		//! drives the loop. `serve_shared(group, handler)` puts `$share` under
+		//! it, so the broker load-balances requests across every member and N
+		//! processes scale one typed service.
+		//!
+		//! ## Usage
+		//! ```bash
+		//! cargo run --example 015_rpc_serve_shared
+		//! ```
+		//!
+		//! ## Source Code
+		//!
+		//! ```ignore
+		#![doc = include_str!("../examples/015_rpc_serve_shared.rs")]
+		//! ```
+	}
+
+	pub mod example_016_custom_payload_formats {
+		//! # Custom / Legacy Payload Formats (interop)
+		//!
+		//! Talking to a non-Rust MQTT system means *bare* values on the wire — a
+		//! number `21.5`, a token `heating`, a compound like a Homie color
+		//! `255,0,0`, or opaque bytes. Neither JSON (which would quote) nor
+		//! bincode (which would length-prefix) round-trips those, so this builds
+		//! the serializers that do.
+		//!
+		//! ## Usage
+		//! ```bash
+		//! cargo run --example 016_custom_payload_formats --features macros
+		//! ```
+		//!
+		//! ## Source Code
+		//!
+		//! ```ignore
+		#![doc = include_str!("../examples/016_custom_payload_formats.rs")]
+		//! ```
+	}
+
 	pub mod example_100_all_serializers_demo {
 		//! # Complete Serializer Test Suite
 		//!
@@ -281,6 +403,26 @@ pub mod examples {
 		//!
 		//! ```ignore
 		#![doc = include_str!("../examples/100_all_serializers_demo.rs")]
+		//! ```
+	}
+
+	pub mod example_102_multi_serializer_macro {
+		//! # Per-Topic Custom Serializers
+		//!
+		//! `#[mqtt_topic("...", serializer = S)]` binds a serializer to a topic
+		//! type, so one client speaks JSON on one topic and a bare-text format
+		//! on another. Both topics use the typed-client facade, including the
+		//! one that overrides the serializer.
+		//!
+		//! ## Usage
+		//! ```bash
+		//! cargo run --example 102_multi_serializer_macro --features macros,json
+		//! ```
+		//!
+		//! ## Source Code
+		//!
+		//! ```ignore
+		#![doc = include_str!("../examples/102_multi_serializer_macro.rs")]
 		//! ```
 	}
 }
