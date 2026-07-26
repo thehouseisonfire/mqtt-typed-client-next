@@ -9,9 +9,10 @@ Status: **revision 3** — folded two adversarial critique rounds (2026-07-25).
 
 **Implementation progress (2026-07-26): commits A through F are landed**
 (`7708841`, `242e48f`, `a6a25e2`, `f57c43d`, `1c24ace`, `d1348e0`, `e67bb4b`,
-`2d9a3c5`, `52a1269`, `0fd4ff3`, `7aa06e8`). A-E were reviewed and both reviews
-folded; **F has not been reviewed yet.** **Next is commit G.** Three things the
-A-D′ review changed that later commits depend on:
+`2d9a3c5`, `52a1269`, `0fd4ff3`, `7aa06e8`, `fb3545e`). A-F were reviewed and
+every review folded. **Next is commit G — but it opens with a decision, see the
+end of §3-F.** Three things the A-D′ review changed that later commits depend
+on:
 
 - The `Into<MqttClientError>` bound is now honoured at the call sites, so a
   backend with its own error type compiles. It did not before.
@@ -642,7 +643,7 @@ no-backend `compile_error!`. That is a real break for anyone building the
 published crate with defaults off. **Recorded** in the CHANGELOG's Unreleased
 `Changed (BREAKING)`.
 
-**As landed, with two divergences:**
+**As landed, with two divergences (and see the review fold below):**
 
 - **Only the no-backend `compile_error!` exists.** The both-backends case is not
   expressible yet: `#[cfg(feature = "backend-rumqttc-next")]` on a feature no
@@ -658,6 +659,41 @@ published crate with defaults off. **Recorded** in the CHANGELOG's Unreleased
   was re-exported unconditionally while core gates it behind
   `bincode-serializer`, so `--no-default-features --features
   backend-rumqttc,json` did not build. Now gated on the root's `bincode`.
+
+**What the review of F corrected** (`fb3545e`):
+
+- **`macros`'s dev-dep on `core` force-selected the backend at workspace
+  scope.** It carried core's default features, which now include
+  `backend-rumqttc`, and Cargo unifies that into the same core lib unit — so
+  `cargo check --workspace --all-targets --no-default-features` never reached
+  the guard. `default-features = false` on the root->core edge cannot undo it;
+  different edge. **§2.9's residual note has the direction backwards**: the
+  dev-dep does not merely "need a backend selected", it force-selects one and no
+  CLI flag removes it. At G this would have unified both backends and made the
+  fork untestable in-workspace. The dep is gone entirely — macros' tests only
+  ever wanted engine re-exports.
+- **Two mechanism claims in F were wrong**, both now corrected at the source:
+  rustc does NOT skip name resolution (the `unused_imports` warnings prove it
+  runs) — it suppresses resolution-error *reporting* once an error exists, an
+  implementation detail; and the `?` in `rumqttc?/…` does not prevent implicit
+  backend selection (that keys on `feature = "backend-rumqttc"`, and `dep:`
+  syntax means no implicit `rumqttc` feature exists) — it keeps the dependency
+  graph lean, which is still worth having.
+- **A glob out of a `cfg`'d-out module IS reported** even after the
+  `compile_error!` fires. `backend::unstable` was `pub use …::*` and leaked
+  E0433. Named module re-export instead; exactly 2 error lines now hold across
+  every no-backend feature combination.
+- **The CI guard grepped for `ActiveBackend`** — an identifier whose shape
+  changes at G. Asserts the error count instead, and covers the root crate too.
+- **`MSRV_CORE_FEATURES` added.** The backend features live on core, so without a
+  core MSRV twin the MSRV job had no way to decline the 1.89 fork.
+
+**Open for G, needs a decision before implementing:** `backend-rumqttc` sits in
+`default` at both levels, so selecting the fork will require
+`default-features = false` plus restating the entire default set — the standard
+mutually-exclusive-features-in-default trap. The alternatives are a backend-free
+`default` (making the no-backend error the routine first experience) or a
+`backend-default` indirection. Not to be decided silently inside G.
 
 **G. `feat(core): backend-rumqttc-next impl`**
 The fork behind its own feature: options lowering with `TransportPlan`, QoS free
