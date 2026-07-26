@@ -71,6 +71,13 @@ pub(crate) enum Support {
 /// Data, not a message string: the error a user sees names the unmet
 /// precondition, and a caller that wants to react to a specific one can match
 /// on it rather than parse prose.
+///
+/// Which variants are CONSTRUCTED depends on the active backend — upstream
+/// reports the ack axes as `NotImplementedByBackend`, the fork as
+/// `NotExposedByFacade` — so every build leaves at least one unbuilt. The
+/// vocabulary is shared on purpose; narrowing it per backend would defeat the
+/// point of a common lattice.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnsupportedReason {
 	/// The feature is not representable on MQTT 3.1.1.
@@ -79,6 +86,15 @@ pub(crate) enum UnsupportedReason {
 	RequiresPersistentSession,
 	/// The active backend does not implement it at all.
 	NotImplementedByBackend,
+	/// The backend implements it, but this facade has nowhere to put it — the
+	/// trait signatures carry no slot for the value it would produce.
+	///
+	/// Added by commit G, and the distinction is the point: the fork backend
+	/// exposes both ack axes, so reporting them the same way as upstream's
+	/// genuine absence would erase the only difference the two-backend exercise
+	/// was built to surface. See `backend/rumqttc_next/protocol.rs` and DESIGN
+	/// §2 "accepted debt".
+	NotExposedByFacade,
 }
 
 /// How a [`Support::Degraded`] axis is weaker than its full form.
@@ -135,7 +151,11 @@ impl UnsupportedReason {
 			| Self::RequiresPersistentSession => {
 				CapabilityError::RequiresPersistentSession { feature }
 			}
-			| Self::NotImplementedByBackend => {
+			// Both collapse onto the same public error. The distinction is for
+			// this crate's own reasoning — "the backend cannot" vs "we have not
+			// wired it up" — and a caller can act on neither, so inventing a
+			// second public variant would only leak an internal roadmap.
+			| Self::NotImplementedByBackend | Self::NotExposedByFacade => {
 				CapabilityError::UnsupportedByBackend { feature }
 			}
 		}

@@ -6,18 +6,24 @@
 //! error enums) are defined in their own modules; the mappings between them and
 //! the backend's wire types live here.
 //!
-//! One deliberate exception, documented where it is defined:
-//! `BackendPollError` (defined in `backend::rumqttc::protocol`) carries the
-//! backend's protocol-typed connection error across the facade so that
+//! One deliberate exception, documented where it is defined: `BackendPollError`
+//! (defined in each backend's `protocol` module) carries the backend's
+//! protocol-typed connection error across the facade so that
 //! `establish_connection` can recover the broker's CONNACK reason code instead
 //! of flattening it into an opaque `BackendError`.
 //!
 //! Sibling backend modules are free to duplicate each other. Unifying them
 //! behind a macro or a shared generic would bake in the assumption that the
 //! backends are alike, which is exactly what this abstraction exists to test.
+//!
+//! The conversions inside each backend module are **free functions**, never
+//! inherent methods on the neutral facade types: those types are crate-local, so
+//! two backends spelling the same `impl ConnectReasonCode { fn from_v5(..) }`
+//! would be duplicate definitions (E0592), and the cascade would bury the
+//! guiding error below.
 
-// Selecting no backend must fail HERE, with an instruction, rather than as a
-// cascade of "cannot find type `ActiveBackend`" further down.
+// Selecting no backend, or more than one, must fail HERE, with an instruction,
+// rather than as a cascade of "cannot find type `ActiveBackend`" further down.
 //
 // It does, and empirically even unresolved imports stay quiet — but NOT for the
 // reason it first appears: resolution does run (the `unused_imports` warnings in
@@ -25,13 +31,28 @@
 // *reporting* once any error has been emitted. That is an implementation
 // detail, not a language guarantee, which is why CI asserts the outcome instead
 // of trusting it.
-#[cfg(not(feature = "backend-rumqttc"))]
+#[cfg(not(any(
+	feature = "backend-rumqttc",
+	feature = "backend-rumqttc-next"
+)))]
 compile_error!(
-	"no MQTT backend selected. Enable exactly one `backend-*` feature; today \
-	 the only one is `backend-rumqttc`, which is on by default — so this \
-	 means a `--no-default-features` build that did not name it. Add \
-	 `--features backend-rumqttc`, or `features = [\"backend-rumqttc\"]` in \
-	 Cargo.toml."
+	"no MQTT backend selected. Enable exactly one `backend-*` feature: \
+	 `backend-rumqttc` (default, upstream rumqttc) or `backend-rumqttc-next` \
+	 (experimental fork, needs Rust 1.89+). Seeing this means a \
+	 `--no-default-features` build that did not name one. Add `--features \
+	 backend-rumqttc`, or `features = [\"backend-rumqttc\"]` in Cargo.toml."
+);
+
+#[cfg(all(feature = "backend-rumqttc", feature = "backend-rumqttc-next"))]
+compile_error!(
+	"two MQTT backends selected. Exactly one `backend-*` feature may be \
+	 enabled, and `backend-rumqttc` is ON BY DEFAULT — so adding \
+	 `backend-rumqttc-next` on top of the defaults is what usually causes \
+	 this. Select the fork with `default-features = false` plus the features \
+	 you still want, e.g. `features = [\"backend-rumqttc-next\", \"macros\", \
+	 \"json\"]`. Note that Cargo features are additive across a dependency \
+	 graph: if anything else in your build asks for `backend-rumqttc`, both \
+	 end up enabled."
 );
 
 mod api;
@@ -39,23 +60,38 @@ mod capabilities;
 mod event;
 #[cfg(feature = "backend-rumqttc")]
 pub(crate) mod rumqttc;
+#[cfg(feature = "backend-rumqttc-next")]
+pub(crate) mod rumqttc_next;
 
 pub(crate) use self::api::{MqttBackend, MqttBackendFactory, MqttEventSource};
 pub(crate) use self::capabilities::{Capabilities, Support, UnsupportedReason};
 pub(crate) use self::event::{BackendEvent, DisconnectInitiator};
+// The ONE place a backend is selected. Everything below names `active::…` with
+// no `cfg` of its own, so adding a backend touches these two lines rather than
+// every alias and re-export.
+//
+// The `not(...)` is reached only in a configuration the `compile_error!` above
+// has ALREADY rejected: with both features on, an unconditional second `use`
+// would be E0252 (name defined twice) and would bury the guiding error under
+// the noise it exists to prevent. It is not a priority order between backends —
+// it is a tie-break that never runs in a valid build.
+#[cfg(feature = "backend-rumqttc")]
+use self::rumqttc as active;
+#[cfg(all(
+	feature = "backend-rumqttc-next",
+	not(feature = "backend-rumqttc")
+))]
+use self::rumqttc_next as active;
 
 /// The backend this build selected. Exactly one, resolved at compile time —
 /// `MqttClient` is NOT generic over it (that would thread a type parameter
 /// through publisher, subscriber, RPC and the macros for no gain under the
 /// one-backend-per-build rule).
-#[cfg(feature = "backend-rumqttc")]
-pub(crate) type ActiveBackend = self::rumqttc::protocol::RumqttcFactory;
+pub(crate) type ActiveBackend = self::active::protocol::Factory;
 /// The connected-client half of [`ActiveBackend`], as held by `MqttClient`,
 /// the publishers, the connection handle and the routing actor.
-#[cfg(feature = "backend-rumqttc")]
 pub(crate) type ActiveClient = <ActiveBackend as MqttBackendFactory>::Client;
 /// The event-loop half of [`ActiveBackend`], owned by the run task.
-#[cfg(feature = "backend-rumqttc")]
 pub(crate) type ActiveEvents = <ActiveBackend as MqttBackendFactory>::Events;
 
 /// The rustls stack the active backend is built against, re-exported so a
@@ -64,29 +100,25 @@ pub(crate) type ActiveEvents = <ActiveBackend as MqttBackendFactory>::Events;
 ///
 /// Canonically re-exported at the crate root as `rustls`.
 ///
-/// Deliberately NOT also gated on a backend feature, even though the path names
-/// one: its consumers (`crate::rustls`, `RustlsClientConfig`, `TlsConfig`) are
-/// gated on the transport feature alone, and adding a backend condition here
-/// without adding it there is an unresolved import waiting for the second
-/// backend. This line stays the single point where the active backend is
-/// named; a second backend makes it a cfg branch, not six.
+/// Deliberately NOT also gated on a backend feature: its consumers
+/// (`crate::rustls`, `RustlsClientConfig`, `TlsConfig`) are gated on the
+/// transport feature alone, and adding a backend condition here without adding
+/// it there is an unresolved import waiting to happen.
 #[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
 #[doc(hidden)]
-pub use self::rumqttc::rustls;
+pub use self::active::rustls;
 /// SEMVER-EXEMPT raw backend access (`unstable-backend-api` feature).
 ///
 /// Everything in this module may change with any backend change, without a
-/// major version bump. See [`ConnectionOptions::backend_tweak`].
+/// major version bump — including its shape: the fork backend splits the
+/// protocols across two crates, so it re-exports two. See
+/// [`ConnectionOptions::backend_tweak`].
 ///
 /// [`ConnectionOptions::backend_tweak`]: crate::client::connection_options::ConnectionOptions::backend_tweak
-///
-/// Same reasoning as [`rustls`] above: gated on its own feature only, because
-/// `connection_options.rs` names `backend::unstable::BackendOptions` under
-/// `unstable-backend-api` alone.
 ///
 /// A re-export of the module, not a wrapper around `pub use …::*`. A glob out
 /// of a `cfg`'d-out module is reported even when the no-backend
 /// `compile_error!` has already fired, whereas this named form is suppressed
 /// along with everything else — so the guiding error stays the only one.
 #[cfg(feature = "unstable-backend-api")]
-pub use self::rumqttc::unstable;
+pub use self::active::unstable;

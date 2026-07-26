@@ -939,23 +939,41 @@ where T: Send + Sync + 'static
 
 #[cfg(test)]
 mod tests {
-	use rumqttc::{AsyncClient, MqttOptions};
-
 	use super::*;
-	// Commit H parametrizes these over the active backend; until then the tests
-	// name the concrete one.
-	use crate::backend::rumqttc::protocol::BackendClient as ConcreteBackendClient;
+	use crate::backend::{
+		ActiveBackend, ActiveClient, ActiveEvents, MqttBackendFactory,
+	};
+	use crate::client::connection_options::{
+		ConnectionOptions, ProtocolVersion,
+	};
 
 	const PATTERN: &str = "test/topic";
+
+	/// Build a client/event-loop pair for `protocol` through the ACTIVE backend.
+	///
+	/// This is the §5 gate for the backend extraction: no test may name a
+	/// backend crate's client, options or event-loop type, because doing so
+	/// makes the test suite compile under exactly one backend. Everything below
+	/// therefore goes through the factory and holds the result as
+	/// [`ActiveClient`] / [`ActiveEvents`].
+	///
+	/// The event loop is returned rather than dropped wherever a test needs the
+	/// client to stay usable: the loop owns the request-channel receiver, so
+	/// dropping it closes the channel and every later `publish`/`subscribe`
+	/// fails with `RequestChannelClosed`.
+	fn backend_pair(protocol: ProtocolVersion) -> (ActiveClient, ActiveEvents) {
+		let mut options = ConnectionOptions::new("test", "localhost", 1883);
+		options.protocol = protocol;
+		ActiveBackend::connect(&options, 10)
+			.expect("plain TCP test options are valid for every backend")
+	}
 
 	/// Builds an actor whose channels are inert: the command/unsubscribe/shutdown
 	/// ends we don't drive are dropped, and the backend event loop is discarded
 	/// (the client is never exercised by these tests). Subscriptions are wired
 	/// directly through the router so no broker interaction is needed.
 	fn make_actor<T: Send + Sync + 'static>() -> SubscriptionManagerActor<T> {
-		let (client, _eventloop) =
-			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
-		let client = ConcreteBackendClient::V4(client);
+		let (client, _eventloop) = backend_pair(ProtocolVersion::V4);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -981,10 +999,8 @@ mod tests {
 	/// hits the `RequiresV5` backstop (fail), which a defaults regression — a
 	/// plain v4 subscribe that enqueues on the live channel — would not.
 	fn make_actor_v4_live<T: Send + Sync + 'static>()
-	-> (SubscriptionManagerActor<T>, rumqttc::EventLoop) {
-		let (client, eventloop) =
-			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
-		let client = ConcreteBackendClient::V4(client);
+	-> (SubscriptionManagerActor<T>, ActiveEvents) {
+		let (client, eventloop) = backend_pair(ProtocolVersion::V4);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1013,15 +1029,8 @@ mod tests {
 	/// the SUBSCRIBE and returns without awaiting the SUBACK), so the conflict/
 	/// store success paths are exercisable without a broker.
 	fn make_actor_v5<T: Send + Sync + 'static>()
-	-> (SubscriptionManagerActor<T>, rumqttc::v5::EventLoop) {
-		use rumqttc::v5::{
-			AsyncClient as AsyncClientV5, MqttOptions as MqttOptionsV5,
-		};
-		let (client, eventloop) = AsyncClientV5::new(
-			MqttOptionsV5::new("test", "localhost", 1883),
-			10,
-		);
-		let client = ConcreteBackendClient::V5(client);
+	-> (SubscriptionManagerActor<T>, ActiveEvents) {
+		let (client, eventloop) = backend_pair(ProtocolVersion::V5);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1053,9 +1062,7 @@ mod tests {
 		Sender<Command<T>>,
 		oneshot::Sender<()>,
 	) {
-		let (client, _eventloop) =
-			AsyncClient::new(MqttOptions::new("test", "localhost", 1883), 10);
-		let client = ConcreteBackendClient::V4(client);
+		let (client, _eventloop) = backend_pair(ProtocolVersion::V4);
 		let (command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1605,14 +1612,7 @@ mod tests {
 	// `SubscribeFailed` flatten. This is the exact path `responder_in` will use.
 	#[tokio::test]
 	async fn guards_cover_create_subscription_path() {
-		use rumqttc::v5::{
-			AsyncClient as AsyncClientV5, MqttOptions as MqttOptionsV5,
-		};
-		let (client, _eventloop) = AsyncClientV5::new(
-			MqttOptionsV5::new("test", "localhost", 1883),
-			10,
-		);
-		let client = ConcreteBackendClient::V5(client);
+		let (client, _eventloop) = backend_pair(ProtocolVersion::V5);
 		// Keep BOTH the controller (owns shutdown_tx) and the event loop alive
 		// for the whole test, or the actor exits and races the command
 		// (plan-critic #2).

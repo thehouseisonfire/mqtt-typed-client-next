@@ -443,9 +443,13 @@ fn build_publish_properties(props: PublishPropsNeutral) -> PublishProperties {
 
 /// Constructs the `rumqttc` client/event-loop pair. The single place either
 /// protocol stack is instantiated.
-pub(crate) struct RumqttcFactory;
+///
+/// Named `Factory` rather than `RumqttcFactory` so that `backend/mod.rs` can
+/// name `active::protocol::Factory` once instead of a `cfg` branch per backend;
+/// module scope already says which backend it is.
+pub(crate) struct Factory;
 
-impl MqttBackendFactory for RumqttcFactory {
+impl MqttBackendFactory for Factory {
 	type Client = BackendClient;
 	type Events = BackendEventLoop;
 

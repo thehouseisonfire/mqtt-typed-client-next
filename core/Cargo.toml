@@ -35,24 +35,53 @@ features = [
 [features]
 default = ["backend-rumqttc", "bincode-serializer", "json"]
 
-# Backend selection. EXACTLY ONE must be enabled; `src/backend/mod.rs` turns a
-# wrong count into a compile error naming the fix. Building with
+# Backend selection. EXACTLY ONE must be enabled; `src/backend/mod.rs` turns
+# either wrong count into a compile error naming the fix. Building with
 # `--no-default-features` therefore requires naming a backend explicitly.
-backend-rumqttc = ["dep:rumqttc", "mqtt-topic-engine/rumqttc"]
-
-# Transport capability features: forward to the backend, never change public
-# type shapes (see docs/research/DUAL_PROTOCOL_API_DESIGN_2026.md).
 #
-# `rumqttc?/…` — the `?` keeps the dependency GRAPH clean, which is the point.
-# Without it, asking for TLS would build the rumqttc crate even in a build that
-# selected a different backend. (It would not select the backend: that keys on
-# `feature = "backend-rumqttc"`, and `dep:` syntax means no implicit `rumqttc`
-# feature exists at all — such a build would still hit the no-backend error.)
-websocket = ["rumqttc?/websocket"]
-tls-rustls = ["rumqttc?/use-rustls"]
-tls-rustls-no-provider = ["rumqttc?/use-rustls-no-provider"]
-tls-native = ["rumqttc?/use-native-tls"]
-proxy = ["rumqttc?/proxy"]
+# The engine's `rumqttc` feature (QoS conversions into rumqttc's own enums) rides
+# on `backend-rumqttc` alone. The fork unifies v4/v5 QoS into one type from
+# `mqttbytes-core`, which the engine's two-impl shape cannot express, so the fork
+# carries its own conversions in `backend/rumqttc_next/qos.rs`.
+backend-rumqttc = ["dep:rumqttc", "mqtt-topic-engine/rumqttc"]
+# EXPERIMENTAL, and **requires Rust 1.89+** — above this crate's declared
+# `rust-version`, because Cargo has no per-feature MSRV. Selecting it means
+# `default-features = false` plus restating the defaults you still want:
+#   mqtt-typed-client = { version = "…", default-features = false,
+#                         features = ["backend-rumqttc-next", "macros", "json"] }
+backend-rumqttc-next = ["dep:rumqttc_v4_next", "dep:rumqttc_v5_next"]
+
+# Transport capability features: forward to whichever backend is selected, never
+# change public type shapes (see docs/research/DUAL_PROTOCOL_API_DESIGN_2026.md).
+# The fork happens to use upstream's feature names, so each line is a plain
+# union across the backends rather than a per-backend spelling.
+#
+# `pkg?/…` — the `?` keeps the dependency GRAPH clean, which is the point.
+# Without it, asking for TLS would build all three backend crates whichever
+# backend was selected. (It would not select a backend: that keys on the
+# `backend-*` features, and `dep:` syntax means no implicit feature of the same
+# name exists at all — such a build would still hit the no-backend error.)
+websocket = [
+	"rumqttc?/websocket",
+	"rumqttc_v4_next?/websocket",
+	"rumqttc_v5_next?/websocket",
+]
+tls-rustls = [
+	"rumqttc?/use-rustls",
+	"rumqttc_v4_next?/use-rustls",
+	"rumqttc_v5_next?/use-rustls",
+]
+tls-rustls-no-provider = [
+	"rumqttc?/use-rustls-no-provider",
+	"rumqttc_v4_next?/use-rustls-no-provider",
+	"rumqttc_v5_next?/use-rustls-no-provider",
+]
+tls-native = [
+	"rumqttc?/use-native-tls",
+	"rumqttc_v4_next?/use-native-tls",
+	"rumqttc_v5_next?/use-native-tls",
+]
+proxy = ["rumqttc?/proxy", "rumqttc_v4_next?/proxy", "rumqttc_v5_next?/proxy"]
 # SEMVER-EXEMPT escape hatch: raw backend options access (backend_tweak).
 unstable-backend-api = []
 bincode-serializer = ["dep:bincode"]
@@ -72,6 +101,8 @@ bytes = "1.10"
 futures = "0.3"
 lru = "0.15"
 rumqttc = { workspace = true, optional = true }
+rumqttc_v4_next = { workspace = true, optional = true }
+rumqttc_v5_next = { workspace = true, optional = true }
 url = { version = "2", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 smallvec = "1.15"

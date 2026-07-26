@@ -25,11 +25,13 @@ env:
   # Deprecated aliases are omitted: they only forward to names already listed.
   FULL_FEATURES: "backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
-  # The MSRV job builds a subset. Still identical to FULL_FEATURES, because the
-  # one backend that exists is MSRV-clean; it must stay a strict subset because
+  # The MSRV job builds a subset. Still identical to FULL_FEATURES, because
+  # every feature IN that set is MSRV-clean; it stays a strict subset because
   # Cargo has no per-feature MSRV, so a backend whose own MSRV exceeds our
-  # declared 1.85.1 can never appear here. `backend-rumqttc-next` (MSRV 1.89)
-  # is what forces them apart, and it arrives with commit G.
+  # declared 1.85.1 can never appear here. `backend-rumqttc-next` (MSRV 1.89) is
+  # exactly that case, which is why it appears in neither list and gets its own
+  # steps below - the guard asserts its absence rather than leaving it to
+  # whoever next edits these lines.
   MSRV_FEATURES: "backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
   # Core's own feature names (the root crate's are passthroughs, so they differ).
@@ -43,6 +45,21 @@ env:
   # features live on core, so without this twin the MSRV job has no way to
   # decline the fork.
   MSRV_CORE_FEATURES: "backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+
+  # The fork backend. A SEPARATE set, never a variant of the ones above, for two
+  # independent reasons: `backend-rumqttc` is a default feature, so the fork can
+  # only be reached with `--no-default-features`; and the fork's MSRV is 1.89.
+  # Its steps are skipped on the 1.85.1 matrix leg, and it is deliberately absent
+  # from both docs.rs lists - docs.rs builds one configuration, and that
+  # configuration is the default backend.
+  #
+  # Consequence worth stating: `--workspace` invocations cannot reach this
+  # backend at all. They build every member at ITS defaults, and after commit F
+  # core's and root's defaults both name `backend-rumqttc`; there is no flag that
+  # turns a default off for one member of a workspace build. Hence per-package
+  # steps.
+  FORK_FEATURES: "backend-rumqttc-next,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  FORK_CORE_FEATURES: "backend-rumqttc-next,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 jobs:
   test:
@@ -97,11 +114,30 @@ jobs:
           --package mqtt-typed-client \
           --features "$FULL_FEATURES" \
           --msrv-features "$MSRV_FEATURES" \
+          --exclusive backend-rumqttc-next \
           --forwards-to mqtt-typed-client-core="$CORE_FEATURES"
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client-core \
           --features "$CORE_FEATURES" \
-          --msrv-features "$MSRV_CORE_FEATURES"
+          --msrv-features "$MSRV_CORE_FEATURES" \
+          --exclusive backend-rumqttc-next
+        # The fork set. Not the documented configuration, so the docs.rs
+        # comparison is skipped - but it must still name real features, still
+        # cover every target's `required-features`, and still exclude the
+        # backend it is mutually exclusive with.
+        python3 scripts/check-feature-coverage.py \
+          --package mqtt-typed-client \
+          --no-default-features \
+          --features "$FORK_FEATURES" \
+          --skip-docs-rs \
+          --exclusive backend-rumqttc \
+          --forwards-to mqtt-typed-client-core="$FORK_CORE_FEATURES"
+        python3 scripts/check-feature-coverage.py \
+          --package mqtt-typed-client-core \
+          --no-default-features \
+          --features "$FORK_CORE_FEATURES" \
+          --skip-docs-rs \
+          --exclusive backend-rumqttc
         # The engine is published standalone, so its docs.rs drift is the one
         # users would see. Its list is a literal in the two steps below.
         python3 scripts/check-feature-coverage.py \
@@ -147,6 +183,55 @@ jobs:
           if [ "$errors" -ne 2 ]; then
             echo "$pkg: expected 2 error lines (ours + cargo's summary), got $errors:"
             cat no-backend.log
+            exit 1
+          fi
+        done
+
+    # Both backends compile, lint and test - the point of the whole extraction.
+    # Skipped on MSRV: the fork declares rust-version 1.89 and cargo refuses to
+    # build it on 1.85.1, which is the documented trade-off (PLAN 2.8).
+    - name: Run clippy (fork backend)
+      if: matrix.rust != '1.85.1'
+      run: |
+        cargo clippy -p mqtt-typed-client --all-targets \
+          --no-default-features --features "$FORK_FEATURES" -- -D warnings
+        cargo clippy -p mqtt-typed-client-core --all-targets \
+          --no-default-features --features "$FORK_CORE_FEATURES" -- -D warnings
+
+    - name: Run unit tests (fork backend)
+      if: matrix.rust != '1.85.1'
+      run: |
+        cargo test -p mqtt-typed-client-core --no-default-features \
+          --features "$FORK_CORE_FEATURES" --lib
+        cargo test -p mqtt-typed-client --no-default-features \
+          --features "$FORK_FEATURES" --lib
+        cargo test -p mqtt-typed-client --no-default-features \
+          --features "$FORK_FEATURES" --doc
+
+    # The mutual-exclusion guard. Asking for both backends must fail with our
+    # instruction, and with nothing else: the whole reason `backend/mod.rs`
+    # routes every alias through a single `active` binding is that an
+    # unconditional second one would add E0252 noise on top of the guiding
+    # error. Same two-line expectation as the no-backend case (ours plus cargo's
+    # summary).
+    - name: Check the both-backends build fails with the guiding error
+      if: matrix.rust != '1.85.1'
+      run: |
+        for pkg in mqtt-typed-client-core mqtt-typed-client; do
+          if cargo check -p "$pkg" \
+               --features backend-rumqttc,backend-rumqttc-next 2> both.log; then
+            echo "$pkg: expected the both-backends build to fail, but it succeeded"
+            exit 1
+          fi
+          grep -q "two MQTT backends selected" both.log || {
+            echo "$pkg: it failed, but not with the guiding error:"
+            cat both.log
+            exit 1
+          }
+          errors=$(grep -c "^error" both.log)
+          if [ "$errors" -ne 2 ]; then
+            echo "$pkg: expected 2 error lines (ours + cargo's summary), got $errors:"
+            cat both.log
             exit 1
           fi
         done
@@ -249,6 +334,12 @@ jobs:
       run: |
         cargo doc --no-deps -p mqtt-typed-client --features "$FULL_FEATURES"
         cargo doc --no-deps -p mqtt-typed-client-core --features "$CORE_FEATURES"
+        # The fork backend's own docs. docs.rs will never build this
+        # configuration, so nothing else would catch a broken intra-doc link
+        # inside `backend/rumqttc_next/` - which is precisely how core's 16
+        # broken links survived until commit E gave it a per-package doc build.
+        cargo doc --no-deps -p mqtt-typed-client-core \
+          --no-default-features --features "$FORK_CORE_FEATURES"
         cargo doc --no-deps -p mqtt-topic-engine --features rumqttc,ntex-mqtt
         cargo doc --no-deps -p mqtt-typed-client-macros
       env:

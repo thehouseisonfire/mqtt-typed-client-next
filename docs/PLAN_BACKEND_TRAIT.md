@@ -792,11 +792,90 @@ because G forces it.
 This also removes a layering smell commit B introduced: a backend module should
 not be hanging inherent methods off the neutral facade types.
 
-**H. `test(core): backend-parametric test helpers`**
-The five `BackendClient` construction sites in `subscription_manager.rs`
-(`:955,:984,:1021,:1055,:1612`) route through the active backend — **including
-the helper whose return type is `rumqttc::v5::EventLoop` (`:1015`)**, which is
-the signature-level leak the §5 gate is about.
+**What implementing G actually turned up**, recorded as it happened:
+
+- **Both fork crates declare `[lib] name = "rumqttc"`.** Cargo derives the extern
+  name from the dependency's lib name unless the manifest renames it, so keying
+  them on their package names gives TWO dependencies the single extern name
+  `rumqttc` — which upstream's optional dependency already occupies. The eval
+  branch hid this by renaming the fork *onto* the `rumqttc` name. Both are now
+  renamed in `[workspace.dependencies]` (`rumqttc_v4_next = { package =
+  "rumqttc-v4-next", … }`), which is also the only way all three backend crates
+  can coexist in one manifest. Any consumer of both fork crates hits this.
+- **Commit H is absorbed into G, not deferred.** The five `BackendClient`
+  construction sites in `subscription_manager.rs` name `rumqttc` directly, so
+  core's *test* build does not compile under the fork at all — the fork backend
+  cannot be tested until they are parametric. They now go through a single
+  `backend_pair(ProtocolVersion) -> (ActiveClient, ActiveEvents)` helper built on
+  `ActiveBackend::connect`, and the two helpers whose RETURN TYPE was
+  `rumqttc::EventLoop` / `rumqttc::v5::EventLoop` return `ActiveEvents`. That was
+  the signature-level leak the §5 gate is about, and it is now closed. H is
+  therefore done; commit I inherits its "what the extraction proved" note.
+- **`TlsConfiguration::default()` does not exist in the configuration our full
+  feature set builds.** The fork gates one `Default` impl on `all(rustls,
+  not(native))` and the other on `all(native, not(rustls))`, deliberately
+  refusing to pick a stack when both are on. Upstream gates its single impl on
+  rustls alone, so the upstream sibling has no equivalent hazard and its
+  `default()` call is correct. The fork calls `default_rustls()` explicitly,
+  which is also what this crate documents (`Transport::Tls` maps to rustls only;
+  native TLS is reachable through `backend_tweak`).
+- **`ClientError::Request(_)` is lossy on the fork in a way it is not upstream.**
+  The fork validates topics inside `publish`/`subscribe` and reports a rejected
+  topic as `Request(..)` — the same variant it uses for "the event loop is gone".
+  `ClientOperationError` has `RequestChannelClosed` / `RequestChannelFull` and no
+  third thing to say, so an invalid topic is reported as a closed channel. NOT
+  fixed in G: a new variant is public API and the honest fix needs both backends
+  to agree on its meaning. Carried to commit I. (`0.34` splits it out as
+  `InvalidRequest`, which is one concrete argument for the later version bump.)
+- **The fork dropped `MqttOptions::credentials()`.** The upstream sibling asserts
+  that credentials reached the options; that assertion has no equivalent on the
+  fork, so a mapping bug in the credentials path would go uncaught by unit tests
+  there. Raised with the maintainer in `thehouseisonfire/rumqtt#10`.
+- **`UnsupportedReason` gained `NotExposedByFacade`.** Reporting the fork's ack
+  axes as `NotImplementedByBackend` would have been false — the fork implements
+  both — and would have erased the one difference the two-backend step was built
+  to surface. Both variants map onto the same public `CapabilityError`; the
+  distinction is for this crate's own reasoning. Consequence: every build leaves
+  one variant unconstructed, hence `#[allow(dead_code)]` on the enum.
+- **Backend selection is now ONE binding.** Both factories are named
+  `protocol::Factory` and `backend/mod.rs` resolves `use self::<backend> as
+  active;` once, so the three type aliases and the two re-exports carry no `cfg`
+  at all. The fork's `use` needs `not(feature = "backend-rumqttc")` — reached
+  only in a configuration the `compile_error!` has already rejected, where an
+  unconditional second `use` would be E0252 noise burying the guiding error. It
+  is a tie-break, not a priority order.
+- **The topic-alias worry was mis-stated in this section's first draft.** The
+  knob that matters is `auto_topic_aliases`, which is already `false` by default
+  in `0.33.3`; `TopicAliasPolicy` is inert while it is off, so its `0.34` default
+  change is not a behaviour drift. The lowering therefore sets
+  `set_auto_topic_aliases(false)` explicitly and deliberately does NOT pin the
+  policy — pinning it is what would break on the version bump. Upstream has no
+  automatic topic aliasing at all, so leaving it on would have made the two
+  backends rewrite topics differently behind one facade.
+- **The guard grew `--exclusive` and `--skip-docs-rs`.** `--exclusive` asserts a
+  mutually exclusive feature stays out of the set under test, out of its MSRV
+  subset, and (only on the run that owns the documented configuration) out of the
+  docs.rs list. Cargo features are additive, so "not this one" cannot be said in
+  a manifest; the only defence is that no list we hand to cargo or to docs.rs
+  ever names it. `--skip-docs-rs` lets the fork set keep checks 1, 2 and 6 while
+  dropping the comparison against a configuration it deliberately is not.
+- **The known root-examples `required-features` gap did not bite.** It is real,
+  but the fork set includes `macros`/`bincode`/`json`, so
+  `cargo clippy -p mqtt-typed-client --all-targets --no-default-features
+  --features "$FORK_FEATURES"` is clean. Still worth its own commit; still not
+  G's.
+- **`cargo audit` was left alone.** The four ignored RUSTSEC advisories concern
+  rustls-webpki 0.102.8, pulled via upstream rumqttc, which is what the audit job
+  builds (defaults). The fork resolves them but is not in that graph, so the
+  ignore list needs no backend conditioning yet.
+
+**H. `test(core): backend-parametric test helpers`** — DONE INSIDE G.
+The five `BackendClient` construction sites in `subscription_manager.rs` route
+through the active backend, **including the two helpers whose return type was
+`rumqttc::EventLoop` / `rumqttc::v5::EventLoop`**, which is the signature-level
+leak the §5 gate is about. Not deferrable: core's test build does not compile
+under the fork until they are parametric, so the fork could not be tested at all.
+See §3-G.
 
 **I. `docs: CHANGELOG + record what the two-backend extraction proved`**
 What the lattice caught; what stayed unexercised (event-loop ownership — the
@@ -845,6 +924,8 @@ accepted debt).
   the `compile_error!`s exist.
 - **After G:** full suite against the local dev broker under **each** backend
   separately, plus `cargo run --example 004_hello_world_tls` under each.
-- **After H:** no test constructs a backend-crate type directly — every test
-  goes through the active backend. (Revision 1 said "no rumqttc type", which is
-  unachievable once fork tests construct fork types.)
+- **After H (folded into G):** no test OUTSIDE a backend module constructs a
+  backend-crate type — every such test goes through `ActiveBackend`. (Revision 1
+  said "no rumqttc type", which is unachievable: each backend module's own tests
+  must construct that backend's types.) Verified: `core/src/routing/` and
+  `core/src/client/` name no backend crate.

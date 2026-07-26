@@ -64,15 +64,35 @@ cargo clippy --workspace --all-targets -- -D warnings
 #### Feature sets
 
 Do not use `--all-features`. It enables the topic engine's `paho-mqtt` feature,
-which links a native C library, and MQTT backends are mutually exclusive — as
-soon as a second one exists, "all features" is not a buildable configuration.
-Exactly one `backend-*` feature must be enabled (`backend-rumqttc` is the
-default); a build with none fails with an error saying so. CI names its sets
-explicitly in `.github/workflows/ci.yml` (`FULL_FEATURES`, `MSRV_FEATURES`, `CORE_FEATURES`)
-and guards them with `scripts/check-feature-coverage.py`: under `--all-targets`
+which links a native C library, and the two MQTT backends are mutually exclusive,
+so "all features" is not a buildable configuration. Exactly one `backend-*`
+feature must be enabled; a build with none, or with both, fails with an error
+saying which and how to fix it.
+
+The two backends are:
+
+- **`backend-rumqttc`** — upstream `rumqttc`. On by default, and what docs.rs
+  builds.
+- **`backend-rumqttc-next`** — the `thehouseisonfire` fork
+  (`rumqttc-v4-next` / `rumqttc-v5-next`). Experimental, and **needs Rust
+  1.89+**, above this workspace's declared `rust-version` of 1.85.1 — Cargo has
+  no per-feature MSRV, so this is documented rather than declared. Because
+  `backend-rumqttc` is a default feature, selecting the fork means turning
+  defaults off and restating what you still want.
+
+CI names its sets explicitly in `.github/workflows/ci.yml` (`FULL_FEATURES`,
+`MSRV_FEATURES`, `CORE_FEATURES`, `FORK_FEATURES`, `FORK_CORE_FEATURES`) and
+guards them with `scripts/check-feature-coverage.py`: under `--all-targets`
 cargo *skips* a target whose `required-features` are unmet, prints nothing and
 exits 0, so a hand-edited list that drops a feature would quietly stop compiling
-three of the examples and two integration tests.
+three of the examples and two integration tests. The guard also asserts that
+neither backend appears in the other's set, and that the fork never reaches the
+MSRV set or a docs.rs list.
+
+Note that `--workspace` invocations cannot reach the fork at all: they build
+every member at its own defaults, and there is no flag that turns a default off
+for one member of a workspace build. The fork therefore always needs per-package
+commands.
 
 To reproduce the CI feature run locally (use `python3` or `python`, whichever
 your platform provides):
@@ -98,6 +118,40 @@ cargo test -p mqtt-typed-client-core --features "$CORE" --lib
 
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client      --features "$FULL"
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client-core --features "$CORE"
+```
+
+And the same again for the fork backend (needs Rust 1.89+):
+
+```bash
+FORK="backend-rumqttc-next,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+FORK_CORE="backend-rumqttc-next,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+
+python scripts/check-feature-coverage.py -p mqtt-typed-client --no-default-features \
+    --features "$FORK" --skip-docs-rs --exclusive backend-rumqttc \
+    --forwards-to mqtt-typed-client-core="$FORK_CORE"
+python scripts/check-feature-coverage.py -p mqtt-typed-client-core --no-default-features \
+    --features "$FORK_CORE" --skip-docs-rs --exclusive backend-rumqttc
+
+cargo clippy -p mqtt-typed-client      --all-targets --no-default-features --features "$FORK"      -- -D warnings
+cargo clippy -p mqtt-typed-client-core --all-targets --no-default-features --features "$FORK_CORE" -- -D warnings
+
+cargo test -p mqtt-typed-client-core --no-default-features --features "$FORK_CORE" --lib
+cargo test -p mqtt-typed-client      --no-default-features --features "$FORK"      --lib
+cargo test -p mqtt-typed-client      --no-default-features --features "$FORK"      --doc
+
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client-core \
+    --no-default-features --features "$FORK_CORE"
+```
+
+Both negative cases are asserted in CI and are worth reproducing after touching
+`core/src/backend/mod.rs` — each must print exactly two `error` lines, ours plus
+cargo's summary:
+
+```bash
+cargo check -p mqtt-typed-client-core --no-default-features            # no backend
+cargo check -p mqtt-typed-client-core --features backend-rumqttc,backend-rumqttc-next
 ```
 
 ### Testing

@@ -6,6 +6,25 @@ resolver = "2"
 # `rumqttc = { workspace = true, features = [...] }` and add their own features.
 [workspace.dependencies]
 rumqttc = { version = "0.25.1", default-features = false }
+# The `thehouseisonfire/rumqtt` fork, behind `backend-rumqttc-next`. It splits
+# upstream's single crate per protocol, so the one backend needs BOTH. Stable
+# 0.33.3, not the 0.34.0-alpha the eval branch was ported onto: a published crate
+# must not put a pre-release into every downstream lockfile, and Cargo resolves
+# optional dependencies whether or not their feature is on. See
+# docs/PLAN_BACKEND_TRAIT.md §3-G.
+#
+# MSRV 1.89 (ours is 1.85.1). Cargo has no per-feature MSRV, so the fork is
+# documented as 1.89+ and the MSRV CI job builds the default backend only.
+#
+# RENAMED, and it is not cosmetic: BOTH fork crates declare `[lib] name =
+# "rumqttc"`. Cargo derives the extern name from the dependency's lib name
+# unless the manifest renames it, so keying these on their package names would
+# give two dependencies the single extern name `rumqttc` — which upstream's
+# optional dependency already occupies. Any consumer of both fork crates has to
+# rename at least one; here both are renamed, so all three backend crates can
+# coexist in one manifest.
+rumqttc_v4_next = { package = "rumqttc-v4-next", version = "0.33.3", default-features = false }
+rumqttc_v5_next = { package = "rumqttc-v5-next", version = "0.33.3", default-features = false }
 
 [package]
 name = "mqtt-typed-client"
@@ -85,8 +104,14 @@ mqtt-typed-client-macros = { path = "./macros", version = "0.3.0", optional = tr
 default = ["backend-rumqttc", "macros", "bincode", "json", "tls-rustls"]
 
 # Backend selection, passed through to core. Exactly one must be enabled; core
-# turns a wrong count into a compile error naming the fix.
+# turns either wrong count into a compile error naming the fix.
 backend-rumqttc = ["mqtt-typed-client-core/backend-rumqttc"]
+# EXPERIMENTAL, requires Rust 1.89+ (above this crate's `rust-version`; Cargo has
+# no per-feature MSRV). Because `backend-rumqttc` is in `default`, selecting the
+# fork means turning defaults off and restating what you still want:
+#   mqtt-typed-client = { version = "…", default-features = false,
+#                         features = ["backend-rumqttc-next", "macros", "json"] }
+backend-rumqttc-next = ["mqtt-typed-client-core/backend-rumqttc-next"]
 
 macros = ["mqtt-typed-client-macros"]
 bincode = ["mqtt-typed-client-core/bincode-serializer"]
