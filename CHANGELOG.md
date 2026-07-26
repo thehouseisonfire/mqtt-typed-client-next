@@ -147,6 +147,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (BREAKING)
 
+- **A backend feature is now mandatory.** The MQTT backend is selected by a
+  `backend-*` feature, exactly one of which must be enabled; `backend-rumqttc`
+  is in `default`, so a normal build is unaffected. What breaks is building
+  with defaults off: `cargo build --no-default-features`, or
+  `--no-default-features --features json`, used to work and now fails with an
+  error telling you to add `--features backend-rumqttc`. The root crate also
+  stopped inheriting the core crate's default features, so
+  `prelude::BincodeSerializer` is now gated behind the `bincode` feature — it
+  was previously reachable even without it.
+
 - Every publish now returns `Result<PublishReceipt, _>` instead of
   `Result<(), _>`. This covers `MqttPublisher::publish` / `publish_retain` /
   `publish_normal` and the generated `Topic::publish` / typed-client `publish`

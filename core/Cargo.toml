@@ -15,6 +15,7 @@ readme = "README.md"
 # buildable configuration once mutually exclusive backends exist.
 [package.metadata.docs.rs]
 features = [
+	"backend-rumqttc",
 	"bincode-serializer",
 	"json",
 	"messagepack",
@@ -32,14 +33,24 @@ features = [
 ]
 
 [features]
-default = ["bincode-serializer", "json"]
+default = ["backend-rumqttc", "bincode-serializer", "json"]
+
+# Backend selection. EXACTLY ONE must be enabled; `src/backend/mod.rs` turns a
+# wrong count into a compile error naming the fix. Building with
+# `--no-default-features` therefore requires naming a backend explicitly.
+backend-rumqttc = ["dep:rumqttc", "mqtt-topic-engine/rumqttc"]
+
 # Transport capability features: forward to the backend, never change public
 # type shapes (see docs/research/DUAL_PROTOCOL_API_DESIGN_2026.md).
-websocket = ["rumqttc/websocket"]
-tls-rustls = ["rumqttc/use-rustls"]
-tls-rustls-no-provider = ["rumqttc/use-rustls-no-provider"]
-tls-native = ["rumqttc/use-native-tls"]
-proxy = ["rumqttc/proxy"]
+#
+# `rumqttc?/…` — the `?` is load-bearing. Without it, asking for TLS would
+# silently enable `dep:rumqttc` and so decide the backend, which is the one
+# thing feature selection must not do implicitly.
+websocket = ["rumqttc?/websocket"]
+tls-rustls = ["rumqttc?/use-rustls"]
+tls-rustls-no-provider = ["rumqttc?/use-rustls-no-provider"]
+tls-native = ["rumqttc?/use-native-tls"]
+proxy = ["rumqttc?/proxy"]
 # SEMVER-EXEMPT escape hatch: raw backend options access (backend_tweak).
 unstable-backend-api = []
 bincode-serializer = ["dep:bincode"]
@@ -58,7 +69,7 @@ bincode = { version = "2.0", optional = true }
 bytes = "1.10"
 futures = "0.3"
 lru = "0.15"
-rumqttc = { workspace = true }
+rumqttc = { workspace = true, optional = true }
 url = { version = "2", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 smallvec = "1.15"
@@ -72,7 +83,10 @@ postcard = { version = "1.0", optional = true, features = ["alloc"] }
 prost = { version = "0.12", optional = true }
 ron = { version = "0.8", optional = true }
 flexbuffers = { version = "2.0", optional = true }
-mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0", features = ["rumqttc"] }
+# The engine's `rumqttc` feature (QoS conversions to rumqttc's own types) rides
+# on `backend-rumqttc`, not on the dependency: a build that selects a different
+# backend must not pull rumqttc in through the engine.
+mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
 
 
 # Dev-only: used by tests to exercise the `mqtt_topic` macro against core types.

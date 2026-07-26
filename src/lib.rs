@@ -26,13 +26,18 @@ pub use mqtt_typed_client_macros::*;
 pub mod prelude {
 	//! Convenient imports for common use cases
 
+	// Gated, because core gates it: the root crate stopped inheriting core's
+	// default features when backend selection moved here, so a build without
+	// `bincode` no longer gets the serializer for free.
+	#[cfg(feature = "bincode")]
+	pub use mqtt_typed_client_core::BincodeSerializer;
 	pub use mqtt_typed_client_core::structured::*;
 	pub use mqtt_typed_client_core::{
-		BincodeSerializer, ClientSettings, ConnectionOptions,
-		MessageSerializer, MqttClient, MqttClientConfig, MqttClientError,
-		MqttConnection, MqttPublisher, MqttSubscriber, QoS, RawBytesSerializer,
-		ReceiveEvent, Result, SessionPolicy, SubscriptionBuilder,
-		TextSerializer, Transport, TypedLastWill,
+		ClientSettings, ConnectionOptions, MessageSerializer, MqttClient,
+		MqttClientConfig, MqttClientError, MqttConnection, MqttPublisher,
+		MqttSubscriber, QoS, RawBytesSerializer, ReceiveEvent, Result,
+		SessionPolicy, SubscriptionBuilder, TextSerializer, Transport,
+		TypedLastWill,
 	};
 	#[cfg(feature = "macros")]
 	pub use mqtt_typed_client_macros::*;

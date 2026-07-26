@@ -64,9 +64,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 #### Feature sets
 
 Do not use `--all-features`. It enables the topic engine's `paho-mqtt` feature,
-which links a native C library, and it will stop being a buildable configuration
-once mutually exclusive MQTT backends land. CI names its feature sets explicitly
-in `.github/workflows/ci.yml` (`FULL_FEATURES`, `MSRV_FEATURES`, `CORE_FEATURES`)
+which links a native C library, and MQTT backends are mutually exclusive — as
+soon as a second one exists, "all features" is not a buildable configuration.
+Exactly one `backend-*` feature must be enabled (`backend-rumqttc` is the
+default); a build with none fails with an error saying so. CI names its sets
+explicitly in `.github/workflows/ci.yml` (`FULL_FEATURES`, `MSRV_FEATURES`, `CORE_FEATURES`)
 and guards them with `scripts/check-feature-coverage.py`: under `--all-targets`
 cargo *skips* a target whose `required-features` are unmet, prints nothing and
 exits 0, so a hand-edited list that drops a feature would quietly stop compiling
@@ -76,9 +78,9 @@ To reproduce the CI feature run locally (use `python3` or `python`, whichever
 your platform provides):
 
 ```bash
-FULL="macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+FULL="backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-CORE="bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+CORE="backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 python scripts/check-feature-coverage.py -p mqtt-typed-client \

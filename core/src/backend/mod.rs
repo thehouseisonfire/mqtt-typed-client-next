@@ -16,9 +16,23 @@
 //! behind a macro or a shared generic would bake in the assumption that the
 //! backends are alike, which is exactly what this abstraction exists to test.
 
+// Selecting no backend must fail HERE, with an instruction, rather than as a
+// cascade of "cannot find type `ActiveBackend`" further down. `compile_error!`
+// is reported during macro expansion, and rustc aborts after that phase, so
+// name resolution never runs and this is the only error the user sees.
+#[cfg(not(feature = "backend-rumqttc"))]
+compile_error!(
+	"no MQTT backend selected. Enable exactly one `backend-*` feature; today \
+	 the only one is `backend-rumqttc`, which is on by default — so this \
+	 means a `--no-default-features` build that did not name it. Add \
+	 `--features backend-rumqttc`, or `features = [\"backend-rumqttc\"]` in \
+	 Cargo.toml."
+);
+
 mod api;
 mod capabilities;
 mod event;
+#[cfg(feature = "backend-rumqttc")]
 pub(crate) mod rumqttc;
 
 pub(crate) use self::api::{MqttBackend, MqttBackendFactory, MqttEventSource};
@@ -29,6 +43,7 @@ pub(crate) use self::event::{BackendEvent, DisconnectInitiator};
 /// `MqttClient` is NOT generic over it (that would thread a type parameter
 /// through publisher, subscriber, RPC and the macros for no gain under the
 /// one-backend-per-build rule).
+#[cfg(feature = "backend-rumqttc")]
 pub(crate) type ActiveBackend = self::rumqttc::protocol::RumqttcFactory;
 /// The connected-client half of [`ActiveBackend`], as held by `MqttClient`,
 /// the publishers, the connection handle and the routing actor.
@@ -41,7 +56,10 @@ pub(crate) type ActiveEvents = <ActiveBackend as MqttBackendFactory>::Events;
 /// version-matched rustls dependency of their own.
 ///
 /// Canonically re-exported at the crate root as `rustls`.
-#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+#[cfg(all(
+	feature = "backend-rumqttc",
+	any(feature = "tls-rustls", feature = "tls-rustls-no-provider")
+))]
 #[doc(hidden)]
 pub use self::rumqttc::rustls;
 
@@ -51,7 +69,7 @@ pub use self::rumqttc::rustls;
 /// major version bump. See [`ConnectionOptions::backend_tweak`].
 ///
 /// [`ConnectionOptions::backend_tweak`]: crate::client::connection_options::ConnectionOptions::backend_tweak
-#[cfg(feature = "unstable-backend-api")]
+#[cfg(all(feature = "unstable-backend-api", feature = "backend-rumqttc"))]
 pub mod unstable {
 	pub use super::rumqttc::unstable::*;
 }

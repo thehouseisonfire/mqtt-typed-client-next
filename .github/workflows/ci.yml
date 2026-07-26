@@ -23,19 +23,20 @@ env:
   # steps below, which are also the only thing that compiles the examples.
   #
   # Deprecated aliases are omitted: they only forward to names already listed.
-  FULL_FEATURES: "macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  FULL_FEATURES: "backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
-  # The MSRV job builds a subset. Identical to FULL_FEATURES today, and it must
-  # stay a strict subset: Cargo has no per-feature MSRV, so a backend whose own
-  # MSRV exceeds our declared 1.85.1 can never appear here. That is why the two
-  # lists are separate variables before any such backend exists.
-  MSRV_FEATURES: "macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  # The MSRV job builds a subset. Still identical to FULL_FEATURES, because the
+  # one backend that exists is MSRV-clean; it must stay a strict subset because
+  # Cargo has no per-feature MSRV, so a backend whose own MSRV exceeds our
+  # declared 1.85.1 can never appear here. `backend-rumqttc-next` (MSRV 1.89)
+  # is what forces them apart, and it arrives with commit G.
+  MSRV_FEATURES: "backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
   # Core's own feature names (the root crate's are passthroughs, so they differ).
   # Needed because `cargo test --lib` only runs the *selected* package's tests:
   # core's feature-gated unit tests never ran under the old root-level
   # `--all-features`, they ran at core's defaults via `--workspace --lib`.
-  CORE_FEATURES: "bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  CORE_FEATURES: "backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 jobs:
   test:
@@ -114,6 +115,27 @@ jobs:
     # selects them only at core's defaults, the root pass not at all.
     - name: Run clippy (core, full feature set)
       run: cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE_FEATURES" -- -D warnings
+
+    # The backend-selection guard itself. A build with no backend must fail with
+    # our instruction and nothing else — if the `compile_error!` ever stops
+    # short-circuiting expansion, the user gets a cascade of "cannot find type
+    # `ActiveBackend`" instead, which is the failure mode it exists to prevent.
+    - name: Check the no-backend build fails with the guiding error
+      run: |
+        if cargo check -p mqtt-typed-client-core --no-default-features 2> no-backend.log; then
+          echo "expected the no-backend build to fail, but it succeeded"
+          exit 1
+        fi
+        grep -q "no MQTT backend selected" no-backend.log || {
+          echo "it failed, but not with the guiding error:"
+          cat no-backend.log
+          exit 1
+        }
+        if grep -q "ActiveBackend" no-backend.log; then
+          echo "the guiding error no longer short-circuits; type errors leaked:"
+          cat no-backend.log
+          exit 1
+        fi
 
     - name: Build
       run: cargo build --verbose -p mqtt-typed-client --features "$FEATURES"

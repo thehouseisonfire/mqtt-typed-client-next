@@ -55,6 +55,7 @@ exclude = [
 # only forward to the names already listed here.
 [package.metadata.docs.rs]
 features = [
+	"backend-rumqttc",
 	"macros",
 	"bincode",
 	"json",
@@ -73,12 +74,20 @@ features = [
 ]
 
 [dependencies]
-mqtt-typed-client-core = { path = "./core", version = "0.3.0" }
+# `default-features = false` so the backend is chosen here, by this crate's own
+# `backend-*` features, rather than inherited from core's defaults — otherwise a
+# user selecting a non-default backend would get both.
+mqtt-typed-client-core = { path = "./core", version = "0.3.0", default-features = false }
 
 mqtt-typed-client-macros = { path = "./macros", version = "0.3.0", optional = true }
 
 [features]
-default = ["macros", "bincode", "json", "tls-rustls"]
+default = ["backend-rumqttc", "macros", "bincode", "json", "tls-rustls"]
+
+# Backend selection, passed through to core. Exactly one must be enabled; core
+# turns a wrong count into a compile error naming the fix.
+backend-rumqttc = ["mqtt-typed-client-core/backend-rumqttc"]
+
 macros = ["mqtt-typed-client-macros"]
 bincode = ["mqtt-typed-client-core/bincode-serializer"]
 json = ["mqtt-typed-client-core/json"]
