@@ -7,10 +7,10 @@ tier-1/tier-2 capability machinery of §4b.
 
 Status: **revision 3** — folded two adversarial critique rounds (2026-07-25).
 
-**Implementation progress (2026-07-26): commits A, B, C, D and D′ are landed,
-reviewed and the review folded** (`7708841`, `242e48f`, `a6a25e2`, `f57c43d`,
-`1c24ace`, `d1348e0`, `e67bb4b`). **Next is commit E.** Three things the review
-changed that later commits depend on:
+**Implementation progress (2026-07-26): commits A through E are landed**
+(`7708841`, `242e48f`, `a6a25e2`, `f57c43d`, `1c24ace`, `d1348e0`, `e67bb4b`,
+`2d9a3c5`, plus E itself). A-D′ were reviewed and the review folded. **Next is
+commit F.** Three things the review changed that later commits depend on:
 
 - The `Into<MqttClientError>` bound is now honoured at the call sites, so a
   backend with its own error type compiles. It did not before.
@@ -20,12 +20,12 @@ changed that later commits depend on:
   without reopening the trait. Recorded as accepted debt in DESIGN §2; do not
   plan G around them.
 
-One local-environment fact that bears on §5's gates: `cargo test --workspace
+One local-environment fact that bore on §5's gates: `cargo test --workspace
 --all-features` does not link here, because `--all-features` turns on the
-engine's `paho` feature and `paho-mqtt3a-static.lib` is unavailable. The gate
-runs as `clippy --workspace --all-targets --all-features -D warnings` plus
-`cargo test -p mqtt-typed-client-core --all-features --lib`. Commit E's explicit
-matrix should make this a non-issue rather than a workaround.
+engine's `paho` feature and `paho-mqtt3a-static.lib` is unavailable. **Closed by
+commit E** — the gate is now the named feature sets (`FULL_FEATURES` /
+`CORE_FEATURES` in `ci.yml`, reproducible locally per `CONTRIBUTING.md`), which
+never name a paho feature, so the local and CI gates finally agree.
 Every finding was re-verified against the tree before being adopted; §0.5 and
 §0.6 record the ones that changed the plan's shape, and the checks that came
 back negative are recorded too, so they are not re-litigated.
@@ -528,14 +528,38 @@ each tier-2 rejection names its precondition.
 §2.9. Small, independently verifiable, and it removes the invariant that would
 otherwise make E and F contradict each other. Must precede E.
 
-**E. `build: explicit feature matrix replacing --all-features`**
-**Must precede any mutual exclusion.** Transport features become `rumqttc?/…`;
-the engine feature moves onto `backend-rumqttc`; root crate gains
-`default-features = false` + backend passthrough; docs.rs lists replace
+**E. `build: explicit feature matrix replacing --all-features`** — **DONE.**
+**Must precede any mutual exclusion.** docs.rs lists replace
 `all-features = true` (`core/Cargo.toml:15-16`, root `Cargo.toml:53`); CI's 8
 `--all-features` sites (`ci.yml:49,52,62,63,117,137,201,202`) become an explicit
 matrix. **No backend feature exists yet** — this commit is green under today's
 single backend, which is what keeps bisect intact.
+
+**Correction made while implementing:** revision 3 also assigned E the feature
+*plumbing* — "transport features become `rumqttc?/…`; the engine feature moves
+onto `backend-rumqttc`; root crate gains `default-features = false` + backend
+passthrough". That contradicts E's own "no backend feature exists yet", and not
+only on paper: `rumqttc?/websocket` is a **hard manifest error** while `rumqttc`
+is a non-optional dependency, and `rumqttc` only becomes optional together with
+`backend-rumqttc`. **All of it moved to F**, which is where those names first
+exist. E is CI, docs.rs metadata, and the invariant guard — nothing else.
+
+**As landed:**
+- `scripts/check-feature-coverage.py` enforces constraint 1 against
+  `cargo metadata`, plus MSRV ⊆ full and CI-list = docs.rs-list. Verified by
+  deleting a serializer from the list and watching it name the two targets that
+  would have been silently skipped.
+- `FULL_FEATURES` / `MSRV_FEATURES` / `CORE_FEATURES` in `ci.yml`. The MSRV pair
+  is two variables with identical contents *today*; that is the shape constraint
+  3 asks for, and F narrows `MSRV_FEATURES` rather than restructuring the job.
+- Constraint 2 resolved as **both**: `clippy --workspace --all-targets` at
+  default features (this is what lints core/macros/engine — a root-package
+  invocation never does), plus `-p mqtt-typed-client` at the full set.
+- **New coverage, previously absent:** core's own feature-gated unit tests and
+  per-crate `cargo doc`. Neither had ever run — root-level `--all-features`
+  selects the root package alone. The doc build immediately failed on 16 broken
+  intra-doc links in core, fixed in `2d9a3c5`.
+- Constraint 4 honoured: `ci.yml`'s engine line is untouched.
 
 Four constraints on the matrix, each of which silently breaks something if
 missed:
@@ -560,7 +584,11 @@ missed:
    bound to the upstream workspace dep.
 
 **F. `feat(core): backend feature selection + compile_error mutual exclusion`**
-`backend-rumqttc` in `default` at **both** levels (core and root),
+Carries the plumbing E could not: `rumqttc` becomes an optional dependency, the
+transport features become `rumqttc?/…`, the engine's `rumqttc` feature moves onto
+`backend-rumqttc`, and the root crate gains `default-features = false` plus a
+backend passthrough. Then `backend-rumqttc` in `default` at **both** levels
+(core and root),
 `type ActiveBackend`, both `compile_error!`s. Verify: no-backend and
 both-backends builds produce the guiding error, not a wall of type errors.
 

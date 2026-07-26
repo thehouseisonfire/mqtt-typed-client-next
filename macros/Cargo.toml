@@ -22,6 +22,10 @@ syn = "2.0.103"
 # host graph, where a mutually-exclusive backend feature cannot be selected. The
 # only compile-time types this crate needs from core are engine re-exports, so it
 # depends on the engine directly. Core stays a dev-dependency for the tests.
+#
+# Keep this requirement in step with `core/Cargo.toml`'s: a user's build can
+# resolve the two edges to different engine versions, and then patterns are
+# validated at expansion time by one engine and parsed at runtime by another.
 mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
 
 [dev-dependencies]

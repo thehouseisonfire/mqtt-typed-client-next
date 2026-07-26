@@ -48,10 +48,29 @@ exclude = [
 	"rustfmt.toml",
 ]
 
-# docs.rs builds with all features. The root crate does not depend on paho-mqtt
-# (which links a native C library), so all-features is safe here.
+# An explicit list, not `all-features = true`: once two mutually exclusive
+# backends exist, "all features" is not a buildable configuration. This list is
+# also the feature set CI builds and tests — `scripts/check-feature-coverage.py`
+# fails the build if the two drift apart. Deprecated aliases are omitted; they
+# only forward to the names already listed here.
 [package.metadata.docs.rs]
-all-features = true
+features = [
+	"macros",
+	"bincode",
+	"json",
+	"messagepack",
+	"cbor",
+	"postcard",
+	"protobuf",
+	"ron",
+	"flexbuffers",
+	"websocket",
+	"tls-rustls",
+	"tls-rustls-no-provider",
+	"tls-native",
+	"proxy",
+	"unstable-backend-api",
+]
 
 [dependencies]
 mqtt-typed-client-core = { path = "./core", version = "0.3.0" }

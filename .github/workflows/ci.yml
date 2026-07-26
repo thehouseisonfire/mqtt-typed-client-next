@@ -9,6 +9,29 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+  # `--all-features` is deliberately gone from this workflow. It stops being a
+  # buildable configuration once two mutually exclusive backends exist
+  # (docs/PLAN_BACKEND_TRAIT.md §3-E), so the feature sets are named here
+  # instead. Both lists are guarded by scripts/check-feature-coverage.py, which
+  # fails if a set stops covering some target's `required-features` — cargo
+  # SILENTLY SKIPS such targets and still exits 0 — or drifts from the root
+  # crate's docs.rs feature list.
+  #
+  # Deprecated aliases are omitted: they only forward to names already listed.
+  FULL_FEATURES: "macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+
+  # The MSRV job builds a subset. Identical to FULL_FEATURES today, and it must
+  # stay a strict subset: Cargo has no per-feature MSRV, so a backend whose own
+  # MSRV exceeds our declared 1.85.1 can never appear here. That is why the two
+  # lists are separate variables before any such backend exists.
+  MSRV_FEATURES: "macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+
+  # Core's own feature names (the root crate's are passthroughs, so they differ).
+  # Needed because `cargo test --lib` only runs the *selected* package's tests:
+  # core's feature-gated unit tests never ran under the old root-level
+  # `--all-features`, they ran at core's defaults via `--workspace --lib`.
+  CORE_FEATURES: "bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+
 jobs:
   test:
     name: Test
@@ -45,11 +68,37 @@ jobs:
         rustup toolchain install nightly --component rustfmt
         cargo +nightly fmt --all -- --check
     
-    - name: Run clippy
-      run: cargo clippy --all-targets --all-features -- -D warnings
-    
+    # The MSRV job gets the subset; everything else gets the full set.
+    - name: Select feature set
+      run: |
+        if [ "${{ matrix.rust }}" = "1.85.1" ]; then
+          echo "FEATURES=$MSRV_FEATURES" >> "$GITHUB_ENV"
+        else
+          echo "FEATURES=$FULL_FEATURES" >> "$GITHUB_ENV"
+        fi
+
+    - name: Check the feature matrix still covers every target
+      run: |
+        python3 scripts/check-feature-coverage.py \
+          --package mqtt-typed-client \
+          --features "$FULL_FEATURES" \
+          --msrv-features "$MSRV_FEATURES"
+        python3 scripts/check-feature-coverage.py \
+          --package mqtt-typed-client-core \
+          --features "$CORE_FEATURES"
+
+    # Two invocations on purpose: the workspace one lints core/macros/engine,
+    # which the root-package one never reaches (`cargo clippy` with no `-p`
+    # selects the root package alone). The root one is where the feature set
+    # matters, since every feature is a root-crate passthrough.
+    - name: Run clippy (workspace, default features)
+      run: cargo clippy --workspace --all-targets -- -D warnings
+
+    - name: Run clippy (root, full feature set)
+      run: cargo clippy -p mqtt-typed-client --all-targets --features "$FEATURES" -- -D warnings
+
     - name: Build
-      run: cargo build --verbose --all-features
+      run: cargo build --verbose -p mqtt-typed-client --features "$FEATURES"
 
     # Unit + doctests only. Integration tests (tests/) run in the
     # integration-test job, which has a live broker and enforces it.
@@ -57,10 +106,18 @@ jobs:
     - name: Run workspace unit tests (default features, incl. engine)
       run: cargo test --workspace --lib
 
-    - name: Run root unit tests and doctests (all features)
+    - name: Run root unit tests and doctests (full feature set)
       run: |
-        cargo test --all-features --lib
-        cargo test --all-features --doc
+        cargo test -p mqtt-typed-client --features "$FEATURES" --lib
+        cargo test -p mqtt-typed-client --features "$FEATURES" --doc
+
+    # Skipped on MSRV by design: the *compilation* of core under these features
+    # is already covered there, because the root build forwards them. What this
+    # step adds is running core's feature-gated tests, which is not MSRV-specific
+    # — and it saves maintaining a second MSRV subset for core's feature names.
+    - name: Run core unit tests (full feature set)
+      if: matrix.rust != '1.85.1'
+      run: cargo test -p mqtt-typed-client-core --features "$CORE_FEATURES" --lib
 
     # Engine coverage. paho-mqtt is deliberately excluded — it links a native C
     # library not present in CI; rumqttc/ntex-mqtt are pure Rust.
@@ -114,7 +171,7 @@ jobs:
     # hard failure, so a missing/broken broker can no longer pass silently.
     - name: Run integration tests
       run: |
-        cargo test --test serializers_integration --all-features -- --test-threads=1
+        cargo test --test serializers_integration --features "$FULL_FEATURES" -- --test-threads=1
         cargo test --test serializer_macro_integration --features macros,bincode,json -- --test-threads=1
       env:
         MQTT_REQUIRE_BROKER: "1"
@@ -133,8 +190,14 @@ jobs:
     - name: Cache cargo and target
       uses: Swatinem/rust-cache@v2
     
+    # Mirrors what docs.rs will do: the same explicit feature lists as the
+    # manifests' `[package.metadata.docs.rs]`, on top of default features.
     - name: Build documentation
-      run: cargo doc --all-features --no-deps
+      run: |
+        cargo doc --no-deps -p mqtt-typed-client --features "$FULL_FEATURES"
+        cargo doc --no-deps -p mqtt-typed-client-core --features "$CORE_FEATURES"
+        cargo doc --no-deps -p mqtt-topic-engine --features rumqttc,ntex-mqtt
+        cargo doc --no-deps -p mqtt-typed-client-macros
       env:
         RUSTDOCFLAGS: -D warnings
 
@@ -198,8 +261,8 @@ jobs:
 
     - name: Test basic examples
       run: |
-        timeout 30s cargo run --example 000_hello_world --all-features || echo "Example completed or timed out"
-        timeout 30s cargo run --example 001_ping_pong --all-features || echo "Example completed or timed out"
+        timeout 30s cargo run --example 000_hello_world || echo "Example completed or timed out"
+        timeout 30s cargo run --example 001_ping_pong || echo "Example completed or timed out"
       env:
         # examples/shared/config.rs reads MQTT_BROKER (not MQTT_BROKER_URL)
         MQTT_BROKER: mqtt://localhost:1883
