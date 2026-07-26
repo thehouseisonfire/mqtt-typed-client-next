@@ -50,7 +50,7 @@ pub type RpcEvent<MessageT, PayloadT, ReplyT, F> = ReceiveEvent<
 ///
 /// Created via the macro-generated `Foo::responder(client)` /
 /// `client.foo().responder()`. **v5-only**: construction fails fast with
-/// [`CapabilityError::RequiresV5`](crate::CapabilityError) on a v4 connection.
+/// [`CapabilityError::RequiresV5`](crate::errors::CapabilityError) on a v4 connection.
 pub struct MqttRpcResponder<MessageT, PayloadT, ReplyT, F> {
 	subscriber: Subscriber<Bytes>,
 	serializer: F,

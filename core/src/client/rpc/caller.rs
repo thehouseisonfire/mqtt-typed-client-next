@@ -4,7 +4,7 @@
 //! # Ownership (why the registry is its own `Arc`)
 //!
 //! The reply-dispatch task must reach the registry, but it must NOT keep the
-//! caller alive — otherwise it would pin [`CallerInner`], whose `Drop` is the
+//! caller alive — otherwise it would pin `CallerInner`, whose `Drop` is the
 //! only thing that `abort()`s the task, and the subscription/task/`Subscriber`
 //! would leak forever. So the registry is a standalone `Arc<Mutex<..>>` held by
 //! three parties, and the dispatch task holds ONLY that Arc:

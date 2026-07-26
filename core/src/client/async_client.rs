@@ -423,7 +423,7 @@ where F: Default + Clone + Send + Sync + 'static
 	/// Subscribes to a unique response topic and starts the reply-dispatch task;
 	/// the returned [`MqttRpcCaller`] is the handle every `call` goes through.
 	/// **v5-only:** fails fast with
-	/// [`CapabilityError::RequiresV5`](crate::CapabilityError) on a v4 connection.
+	/// [`CapabilityError::RequiresV5`](crate::errors::CapabilityError) on a v4 connection.
 	/// `Clone` the returned handle to share it; calling `rpc()` again opens a
 	/// second subscription and dispatch task.
 	///
@@ -571,7 +571,7 @@ impl<F> MqttClient<F> {
 	}
 
 	/// What this connection can do. Used by feature setup paths to fail fast
-	/// with a typed [`CapabilityError`](crate::CapabilityError) naming the unmet
+	/// with a typed [`CapabilityError`](crate::errors::CapabilityError) naming the unmet
 	/// precondition, instead of erroring obscurely on the first wire operation.
 	pub(crate) fn capabilities(&self) -> Capabilities {
 		self.capabilities

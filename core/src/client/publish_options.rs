@@ -3,7 +3,7 @@
 //! [`PublishOptions`] is the public, builder-constructed surface passed to
 //! [`MqttPublisher::publish_with`](crate::MqttPublisher::publish_with). Its
 //! fields are private so every future property is an additive builder method
-//! rather than a breaking struct change. The crate-internal [`PublishPropsWire`]
+//! rather than a breaking struct change. The crate-internal `PublishPropsWire`
 //! is the resolved form handed to the backend: QoS/retain flattened against the
 //! publisher's defaults, plus the v5 property block (built only when a v5 field
 //! is actually set, so a v4 connection never trips the capability check for a
@@ -15,7 +15,8 @@ use mqtt_topic_engine::QoS;
 
 use crate::message_meta::PayloadFormat;
 
-/// Per-publish options for [`MqttPublisher::publish_with`].
+/// Per-publish options for
+/// [`MqttPublisher::publish_with`](crate::MqttPublisher::publish_with).
 ///
 /// Construct via [`PublishOptions::builder`]. An unset `qos`/`retain` falls back
 /// to the publisher's configured default; the remaining fields are MQTT 5

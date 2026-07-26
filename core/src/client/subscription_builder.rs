@@ -120,7 +120,7 @@ where F: Clone
 	///
 	/// **Requires an MQTT 5 connection:** subscribing on a v4 connection with
 	/// this set fails fast with
-	/// [`CapabilityError::RequiresV5`](crate::CapabilityError).
+	/// [`CapabilityError::RequiresV5`](crate::errors::CapabilityError).
 	///
 	/// **All subscribers to the same topic filter must agree on their subscribe
 	/// options** — one connection carries one subscription per filter, so a later
@@ -184,7 +184,7 @@ where F: Clone
 	///
 	/// **Requires an MQTT 5 connection:** subscribing on a v4 connection with a
 	/// group set fails fast with
-	/// [`CapabilityError::RequiresV5`](crate::CapabilityError).
+	/// [`CapabilityError::RequiresV5`](crate::errors::CapabilityError).
 	///
 	/// **The group is part of this filter's subscription identity on this
 	/// connection.** One connection carries one subscription per filter, and an

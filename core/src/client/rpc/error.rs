@@ -40,8 +40,9 @@ pub enum RequestError<DE> {
 impl RequestError<std::convert::Infallible> {
 	/// Widen the decode-error type of a reply-wait outcome.
 	///
-	/// The caller machinery ([`PendingReply::await_reply`](crate::PendingReply::
-	/// await_reply)) can only produce `Timeout` / `Client` / `CallerClosed` — it
+	/// The caller machinery
+	/// ([`PendingReply::await_reply`](crate::PendingReply::await_reply)) can only
+	/// produce `Timeout` / `Client` / `CallerClosed` — it
 	/// never decodes, so its `DE` is [`Infallible`](std::convert::Infallible).
 	/// The macro-generated `call` body then decodes with the topic's serializer
 	/// and needs the *concrete* `DE`; this maps the payload-agnostic error across

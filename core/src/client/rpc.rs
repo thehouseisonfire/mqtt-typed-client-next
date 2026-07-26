@@ -9,7 +9,8 @@
 //! the wire. See `docs/DESIGN_RPC.md` for the full design.
 //!
 //! RPC is **v5-only**: `client.rpc()` fails fast with
-//! [`CapabilityError::RequiresV5`](crate::CapabilityError) on a v4 connection.
+//! [`CapabilityError::RequiresV5`](crate::errors::CapabilityError) on a v4
+//! connection.
 
 pub mod caller;
 pub mod error;

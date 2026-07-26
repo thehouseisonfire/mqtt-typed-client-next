@@ -20,15 +20,13 @@
 //! flag: it is part of the filter's per-connection subscription identity (all
 //! local subscribers to one filter must agree on it), it must persist across a
 //! reconnect, and it gates v4 — exactly the roles this struct already plays.
-//! The prefix is applied only at the wire boundary, by [`wire_filter`]; the
+//! The prefix is applied only at the wire boundary, by `wire_filter`; the
 //! routing engine never sees it.
 //!
 //! Still absent: subscription identifiers and subscribe-time user properties —
 //! they map to `SubscribeProperties`, not the `Filter`/path built here, so they
 //! will be added with that wiring and its reader. Adding a private field to this
 //! type is non-breaking, so nothing is lost by deferring them.
-//!
-//! [`wire_filter`]: SubscribeOptions::wire_filter
 
 use std::borrow::Cow;
 
@@ -38,7 +36,7 @@ use crate::client::share_group::ShareGroup;
 ///
 /// Set through the `with_no_local` / `with_retain_as_published` /
 /// `with_retain_handling` builder methods; threaded through the subscribe path
-/// so the v5 [`Filter`] is built from them. MQTT 5 only (v4 fails fast), and
+/// so the v5 `Filter` is built from them. MQTT 5 only (v4 fails fast), and
 /// all subscribers to one filter must agree on their options.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubscribeOptions {

@@ -5,8 +5,7 @@
 //! response subscription's channel). [`CallOptions`] tunes a single `call_with`
 //! (per-call timeout override, QoS, user properties). Both have private fields
 //! and a builder, so every future knob is an additive method rather than a
-//! breaking struct change — the same convention as
-//! [`PublishOptions`](crate::PublishOptions).
+//! breaking struct change — the same convention as [`PublishOptions`].
 
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -67,7 +66,7 @@ pub struct RpcOptionsBuilder {
 
 impl RpcOptionsBuilder {
 	/// Default deadline for calls made through this caller (overridable per call
-	/// via [`CallOptions::timeout`]).
+	/// via [`CallOptionsBuilder::timeout`]).
 	pub fn default_timeout(mut self, timeout: Duration) -> Self {
 		self.opts.default_timeout = timeout;
 		self
@@ -107,7 +106,7 @@ impl RpcOptionsBuilder {
 /// Per-call options for `call_with`.
 ///
 /// Construct via [`CallOptions::builder`]. An unset `timeout` falls back to the
-/// caller's [`RpcOptions::default_timeout`].
+/// caller's [`RpcOptionsBuilder::default_timeout`].
 #[derive(Clone, Debug)]
 pub struct CallOptions {
 	timeout: Option<Duration>,
@@ -282,7 +281,8 @@ impl ServeOptionsBuilder {
 	///
 	/// On elapse the in-flight task is dropped and **no reply is published** (the
 	/// library cannot synthesize a reply value of the handler's return type): the
-	/// caller's own RPC deadline ([`CallOptions::timeout`]) fires and it retries.
+	/// caller's own RPC deadline ([`CallOptionsBuilder::timeout`]) fires and it
+	/// retries.
 	/// The service stays alive; other requests are unaffected.
 	///
 	/// **Yield-point limitation:** this cancels the handler at an `.await` point.

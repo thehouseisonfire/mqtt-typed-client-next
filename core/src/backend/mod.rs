@@ -7,7 +7,7 @@
 //! the backend's wire types live here.
 //!
 //! One deliberate exception, documented where it is defined:
-//! [`BackendPollError`](self::rumqttc::protocol::BackendPollError) carries the
+//! `BackendPollError` (defined in `backend::rumqttc::protocol`) carries the
 //! backend's protocol-typed connection error across the facade so that
 //! `establish_connection` can recover the broker's CONNACK reason code instead
 //! of flattening it into an opaque `BackendError`.
