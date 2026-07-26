@@ -6,6 +6,14 @@
 > `IntoFuture` with a nameable future, why subscribe-grant rides `ReceiveEvent`
 > instead of a `SubscribeReceipt`, and why `IncomingMessage`/`DecodeFailure` are
 > `#[non_exhaustive]`. Those constraints are still binding.
+>
+> **One shape below did NOT ship as written.** This file spells
+> `correlation_data` as `Option<Bytes>` (§ the `PublishOptions` sketch, the
+> reserved-slot table, and the `Mqtt5Meta` sketch). What shipped is
+> `Option<Vec<u8>>` — `core/src/client/publish_options.rs:34,147,180` and
+> `core/src/message_meta.rs`. That was deliberate: keeping `bytes::Bytes` off
+> the public API, consistent with the 0.3 rumqttc de-leak, which also removed
+> `pub use bytes::Bytes`. Do not "fix" the code to match this document.
 
 *Design for the 0.4 "forward-proof foundation" of `mqtt-typed-client`.
 Supersedes the fork-first framing of the current `docs/PLAN_0.4.md` §3/§6 for the

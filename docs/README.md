@@ -38,7 +38,12 @@ and 0.4 release cycles, RPC, `serve`, shared subscriptions, and the backend-trai
 extraction. Each opens with a banner saying what shipped and when.
 
 They are kept because the plan text records *why* a shape was chosen, and several
-are cited from live files: `Cargo.toml` and `.github/workflows/ci.yml` both point
-at `archive/PLAN_BACKEND_TRAIT.md` for the feature-set and fork-pin rationale.
-Do not treat their bodies as current state — the banner is the only part
-guaranteed to be true today.
+are cited from live files: `Cargo.toml`, `.github/workflows/ci.yml` and
+`scripts/check-feature-coverage.py` all point at `archive/PLAN_BACKEND_TRAIT.md`
+for the feature-set and fork-pin rationale.
+
+Do not treat their bodies as current state — **the banner is the only part
+guaranteed to be true today.** In particular, several archived plans cite
+`ROADMAP_v5.md` section numbers (§3c, §3d, §4b) that the 2026-07-26 rewrite
+renumbered, and at least one (`PLAN_0.4_FOUNDATION.md`) shows a type that
+changed before release.

@@ -63,8 +63,11 @@ The one breaking change of the cycle was on the publish path: publish returns
   that `receive_maximum` has since acquired a second motive: it is a *gate* for
   the deferred-ack capability, not just a tuning knob
   (DESIGN_BACKEND_ABSTRACTION §4b).
-- **Enhanced auth / flow control** — niche; upstream v5 is decode-only for the
-  AUTH exchange. Wait for a concrete user need.
+- **Enhanced auth / flow control** — niche. Upstream v5 can *encode* an AUTH
+  packet (`Packet::Auth` is written and sized) but cannot **decode** one:
+  `PacketType` has no `Auth` variant, so `Packet::read` has no arm for packet
+  type 15, and nothing in `v5/state.rs` or `v5/eventloop.rs` drives the exchange.
+  So the gap is inbound, not outbound. Wait for a concrete user need.
 - **RPC follow-ups not built** — `call_to` / per-call pattern override
   (low-medium value; the RPC analogue of publish-side `with_pattern`), and
   streaming / multi-response (low: one reply per request covers the vast

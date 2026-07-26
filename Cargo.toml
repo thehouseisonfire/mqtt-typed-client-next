@@ -61,10 +61,13 @@ exclude = [
 	"dev/",
 	"docs/ROADMAP.md",
 	"docs/ROADMAP_v5.md",
-	# Finished plans for shipped releases. The glob is on the DIRECTORY, not on
-	# `docs/PLAN_*.md`: the plans moved into `docs/archive/` and a
-	# `docs/PLAN_*.md` pattern does not descend into it, so a name-based
-	# exclude would have silently started shipping all thirteen of them.
+	# BOTH patterns are needed, and dropping either one ships working docs to
+	# crates.io. `docs/archive/` covers the finished plans, which live one
+	# directory down — a `docs/PLAN_*.md` glob does not descend into it.
+	# `docs/PLAN_*.md` covers the NEXT plan: new ones are drafted at `docs/`
+	# top level, so without this line the first `docs/PLAN_0.5.md` would
+	# publish silently.
+	"docs/PLAN_*.md",
 	"docs/archive/",
 	"docs/README.md",
 	# Internal design notes, same category as the archived plans. None is an

@@ -2,7 +2,7 @@
 """Guard the explicit feature matrix that replaces `--all-features`.
 
 `--all-features` stops being usable once two mutually exclusive backends
-exist (docs/PLAN_BACKEND_TRAIT.md §3-E), so CI names its feature sets
+exist (docs/archive/PLAN_BACKEND_TRAIT.md §3-E), so CI names its feature sets
 explicitly. A hand-written list has one dangerous failure mode: under
 *implicit* target selection — `--all-targets`, or a bare `cargo build` —
 cargo skips a target whose `required-features` are not met, says nothing,

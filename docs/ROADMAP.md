@@ -15,7 +15,9 @@
   [archive/PLAN_0.4_FOUNDATION.md](./archive/PLAN_0.4_FOUNDATION.md). Shipped beyond the original
   scope: typed RPC (`call` / `responder` / `serve` / `serve_shared`) built on the
   correlation primitives, and `$share` on the subscription builder. **Not in 0.4:**
-  enhanced AUTH exchange (upstream v5 is decode-only); addressable ack correlation
+  enhanced AUTH exchange (upstream v5 encodes `Packet::Auth` but cannot decode
+  one — `PacketType` has no `Auth` variant; "decode-only" here was backwards
+  until 2026-07-26); addressable ack correlation
   (the ack track below).
 
 - [x] **Add retain, qos, dup flags to incoming message metadata** — **DONE (shipped 0.3 as `MessageMeta`)**  
