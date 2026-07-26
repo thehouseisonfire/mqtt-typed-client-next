@@ -924,6 +924,37 @@ connect. The lowering now decides both halves together (`BrokerPlan` beside
 `TransportPlan`). **Carry into step 2: `ConnectionOptions`' connection target
 wants to be one value, not three fields.**
 
+**1a. "The public API is identical either way" is FALSE, and the three
+exceptions are worth naming** — the first draft of this section (and of the
+CHANGELOG and README entries) claimed identity; review refuted it.
+
+- `mqtt_topic_engine::QoS`, publicly re-exported at `core/src/lib.rs:199`,
+  carries `to_rumqttc()`, `to_rumqttc_v5()` and `From<rumqttc::QoS>` behind the
+  engine's `rumqttc` feature, which rides on `backend-rumqttc` alone. So methods
+  whose signatures literally name the backend crate appear and disappear with the
+  backend — on a normal, semver-covered re-export, not on the escape hatch. This
+  is the last documented v5-era API leak (CHANGELOG 0.3, "three documented
+  exemptions") and it is now also a backend-visibility leak. **Step 2 inherits
+  it: a third backend either grows a third pair of conversions in the engine or
+  these come off the public surface.**
+- `unstable::BackendOptions` differs in *shape*, not just in type — two variants
+  over two crates on the fork, two over one crate upstream — and it is reachable
+  from `ConnectionOptions::backend_tweak`. That is what the escape hatch exempts,
+  so it is permitted; but permitted is not absent.
+- Consequence for docs: docs.rs builds the default backend, so the fork's version
+  of both surfaces is rendered nowhere. CI's separate `cargo doc` run for the
+  fork is the only place it is even checked.
+
+**1b. One live behavioural divergence on today's API.** A v4 PUBLISH whose topic
+is not UTF-8: the fork hands the topic over as `Bytes`, so
+`backend/rumqttc_next/protocol.rs` gates it and normalizes the failure to
+`BackendEvent::Progress` — message dropped, connection survives. Upstream cannot
+reach that path at all; it rejects the topic at decode and the connection fails.
+Narrow (it takes a non-conforming broker), the fork's behaviour is the better
+one, and neither is wrong — but "behaviourally equivalent" is not literally true,
+and a facade that cannot express "message discarded" is the more interesting half
+of that.
+
 **2. The capability lattice earned its keep, and gained a variant doing so.**
 Reporting the fork's ack axes as `NotImplementedByBackend` would have been
 false — the fork *does* implement both — and would have erased the single

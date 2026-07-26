@@ -145,13 +145,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   **Caveats, all deliberate.** The fork's MSRV is 1.89, above this crate's
   1.85.1, so the feature is not covered by the MSRV job and is not part of the
-  documented (docs.rs) configuration; the whole public API is identical either
-  way, so nothing is missing from the rendered docs. The feature buys no new
-  capability yet — the fork's manual-ack and publish-tracking facilities are not
-  reachable through the current backend seam (see below) — so on today's API the
-  two backends are behaviourally equivalent, and the default (`backend-rumqttc`,
-  upstream) remains the supported choice. It exists so the backend seam is proven
-  by a real second implementation rather than by a single-implementation trait.
+  documented (docs.rs) configuration. The typed client API — topics, publish,
+  subscribe, RPC, options — is the same either way and names no backend type.
+  Three surfaces do differ, and docs.rs renders only the default backend's
+  version of them: `QoS::to_rumqttc()` / `to_rumqttc_v5()` / `From<rumqttc::QoS>`
+  exist only under `backend-rumqttc`; the semver-exempt
+  `unstable-backend-api` escape hatch (`backend_tweak`, the backend re-export)
+  necessarily has the shape of whichever backend is selected — two crates on the
+  fork, one on upstream; and a v4 PUBLISH with a non-UTF-8 topic is dropped with
+  a log line on the fork, where upstream fails the connection at decode.
+  Otherwise the two are behaviourally equivalent: the feature buys no new
+  capability yet, because the fork's manual-ack and publish-tracking facilities
+  are not reachable through the current backend seam. The default
+  (`backend-rumqttc`, upstream) remains the supported choice; the fork exists so
+  the backend seam is proven by a real second implementation rather than by a
+  single-implementation trait.
 
 ### Changed
 
