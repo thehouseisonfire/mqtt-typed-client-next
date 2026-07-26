@@ -171,10 +171,16 @@ jobs:
     # rather than assumed — an identifier-based check (e.g. grepping for
     # `ActiveBackend`) would stop meaning anything as soon as the leaked names
     # change. Expect exactly two `error` lines: ours, plus cargo's summary.
+    # `--color never` and `|| true` are both load-bearing, and this step taught us
+    # why the hard way: the workflow sets CARGO_TERM_COLOR=always, so cargo
+    # prefixes every diagnostic line with an ANSI escape and `grep -c "^error"`
+    # matches NOTHING. `grep -c` then exits 1 on zero matches, and the step shell
+    # is `bash -e`, so the assignment killed the step with no output at all —
+    # failing for a reason that had nothing to do with the assertion.
     - name: Check the no-backend build fails with the guiding error
       run: |
         for pkg in mqtt-typed-client-core mqtt-typed-client; do
-          if cargo check -p "$pkg" --no-default-features 2> no-backend.log; then
+          if cargo check -p "$pkg" --no-default-features --color never 2> no-backend.log; then
             echo "$pkg: expected the no-backend build to fail, but it succeeded"
             exit 1
           fi
@@ -183,7 +189,7 @@ jobs:
             cat no-backend.log
             exit 1
           }
-          errors=$(grep -c "^error" no-backend.log)
+          errors=$(grep -c "^error" no-backend.log || true)
           if [ "$errors" -ne 2 ]; then
             echo "$pkg: expected 2 error lines (ours + cargo's summary), got $errors:"
             cat no-backend.log
@@ -230,7 +236,7 @@ jobs:
       if: matrix.rust != '1.85.1'
       run: |
         for pkg in mqtt-typed-client-core mqtt-typed-client; do
-          if cargo check -p "$pkg" \
+          if cargo check -p "$pkg" --color never \
                --features backend-rumqttc,backend-rumqttc-next,unstable-backend-api \
                2> both.log; then
             echo "$pkg: expected the both-backends build to fail, but it succeeded"
@@ -241,7 +247,7 @@ jobs:
             cat both.log
             exit 1
           }
-          errors=$(grep -c "^error" both.log)
+          errors=$(grep -c "^error" both.log || true)
           if [ "$errors" -ne 2 ]; then
             echo "$pkg: expected 2 error lines (ours + cargo's summary), got $errors:"
             cat both.log
