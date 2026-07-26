@@ -145,6 +145,26 @@ impl From<crate::backend::rustls::ClientConfig> for TlsConfig {
 /// `ws` → `Ws`, `wss` → `Wss`). Scheme parsing always succeeds; if the needed
 /// transport support is not compiled in, `connect` returns a configuration
 /// error naming the missing feature.
+///
+/// # WebSocket needs a URL in `host`, not a host name
+///
+/// `Ws` and `Wss` are the one case where
+/// [`ConnectionOptions::host`](ConnectionOptions#structfield.host) is NOT a bare
+/// host: the broker's WebSocket endpoint has a path, so `host` must carry the
+/// whole `ws://host:port/path` URL (use the `ws://` scheme even for `Wss` — the
+/// TLS is stated by the variant, not by the scheme):
+///
+/// ```no_run
+/// # use mqtt_typed_client_core::client::connection_options::{ConnectionOptions, Transport};
+/// let mut options =
+///     ConnectionOptions::new("client-id", "ws://broker.example:8000/mqtt", 8000);
+/// options.transport = Transport::Ws;
+/// ```
+///
+/// **[`ConnectionOptions::from_url`] cannot produce this** — it stores
+/// `url.host_str()`, so the scheme and path are lost and the resulting options
+/// do not connect. Build them by hand for WebSocket. See the "known defects"
+/// entry in `docs/ROADMAP.md`.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default)]
 pub enum Transport {
@@ -153,9 +173,11 @@ pub enum Transport {
 	Tcp,
 	/// TLS over TCP (requires a `tls-rustls*` feature)
 	Tls(TlsConfig),
-	/// WebSocket (requires the `websocket` feature)
+	/// WebSocket (requires the `websocket` feature). `host` must be a full
+	/// `ws://…` URL — see the type-level note above.
 	Ws,
-	/// WebSocket over TLS (requires `websocket` + a `tls-rustls*` feature)
+	/// WebSocket over TLS (requires `websocket` + a `tls-rustls*` feature).
+	/// `host` must be a full `ws://…` URL — see the type-level note above.
 	Wss(TlsConfig),
 }
 
@@ -181,7 +203,9 @@ pub struct ConnectionOptions {
 	/// MQTT client identifier. May be empty only with
 	/// [`SessionPolicy::CleanPerConnection`].
 	pub client_id: String,
-	/// Broker host name or IP address
+	/// Broker host name or IP address — except under
+	/// [`Transport::Ws`]/[`Transport::Wss`], where it must be the full
+	/// `ws://host:port/path` URL of the WebSocket endpoint (see [`Transport`]).
 	pub host: String,
 	/// Broker port
 	pub port: u16,
@@ -252,6 +276,12 @@ impl ConnectionOptions {
 	/// - schemes: `tcp`/`mqtt` (port 1883), `ssl`/`mqtts` (8883), `ws`/`wss`
 	///   (8000 — rumqttc-compat quirk). All schemes parse regardless of
 	///   compiled features; transport availability is checked at connect.
+	///
+	/// **The `ws`/`wss` schemes parse but do not yield a working configuration**
+	/// — only the host survives (`url.host_str()`), while a WebSocket connection
+	/// needs the whole URL in [`host`](Self::host) (see [`Transport`]). Build
+	/// WebSocket options by hand until the connection target stops being three
+	/// separate fields; tracked in `docs/ROADMAP.md`.
 	/// - userinfo: `mqtt://user:pass@host` sets credentials.
 	/// - query: `client_id` (required), `keep_alive_secs`, `clean_session`
 	///   (`true` → [`SessionPolicy::CleanPerConnection`], `false` →

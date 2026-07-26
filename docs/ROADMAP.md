@@ -239,3 +239,23 @@ below are self-contained and not.*
   Full exactly-once stays out of scope (application-level state). Optional
   companion knob: `CallOptions::message_expiry` (v5) to bound staleness
   broker-side (`DESIGN_RPC §8`).
+## Known Defects
+
+*Not planned work — shipped behaviour that is wrong or misleading, recorded so
+it is not rediscovered. Each names where the fix belongs.*
+
+- [ ] **`from_url` cannot configure WebSocket, and `host` is not a host there**
+  ([#12](https://github.com/holovskyi/mqtt-typed-client/issues/12))
+  A WebSocket connection needs the whole `ws://host:port/path` URL in
+  `ConnectionOptions::host` — the endpoint has a path, and neither backend can
+  reconstruct one from a bare host. But `from_url` stores `url.host_str()`, so
+  `from_url("ws://broker:8000/mqtt?client_id=c")` silently drops the scheme and
+  the path and yields options that do not connect: a clear `ConfigurationValue`
+  error at connect on `backend-rumqttc-next`, an opaque failure inside the event
+  loop on the default backend. Documented on `Transport`, `host` and `from_url`
+  as of 0.4; **not** fixed there, because the honest fix is the one
+  `DESIGN_BACKEND_ABSTRACTION.md` §11.1 already names — the connection target
+  wants to be **one value**, not `host` + `port` + `transport`, which the fork
+  proved by moving the WebSocket target into its `Broker` type. Fix it with §5
+  step 2, not before: a point patch to `from_url` would harden exactly the shape
+  that is due to change.
