@@ -50,7 +50,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-mqtt-topic-engine = "0.1.0"
+mqtt-topic-engine = "0.2"
 ```
 
 ### Feature Flags
@@ -59,21 +59,21 @@ The library is highly modular with optional features:
 
 ```toml
 # Default: all features enabled
-mqtt-topic-engine = "0.1.0"
+mqtt-topic-engine = "0.2"
 
 # Minimal: only pattern matching and validation
-mqtt-topic-engine = { version = "0.1.0", default-features = false }
+mqtt-topic-engine = { version = "0.2", default-features = false }
 
 # Pattern matching + routing (without LRU cache)
-mqtt-topic-engine = { version = "0.1.0", default-features = false, features = ["router"] }
+mqtt-topic-engine = { version = "0.2", default-features = false, features = ["router"] }
 
 # Pattern matching + LRU cache (without routing)
-mqtt-topic-engine = { version = "0.1.0", default-features = false, features = ["lru-cache"] }
+mqtt-topic-engine = { version = "0.2", default-features = false, features = ["lru-cache"] }
 
 # With specific MQTT client integration
-mqtt-topic-engine = { version = "0.1.0", features = ["rumqttc"] }
-mqtt-topic-engine = { version = "0.1.0", features = ["paho-mqtt"] }
-mqtt-topic-engine = { version = "0.1.0", features = ["ntex-mqtt"] }
+mqtt-topic-engine = { version = "0.2", features = ["rumqttc"] }
+mqtt-topic-engine = { version = "0.2", features = ["paho-mqtt"] }
+mqtt-topic-engine = { version = "0.2", features = ["ntex-mqtt"] }
 ```
 
 **Available features:**
@@ -673,7 +673,7 @@ For resource-constrained environments, use only the core pattern matching withou
 
 ```toml
 [dependencies]
-mqtt-topic-engine = { version = "0.1.0", default-features = false }
+mqtt-topic-engine = { version = "0.2", default-features = false }
 ```
 
 ```rust,no_run
@@ -735,16 +735,16 @@ The library includes its own QoS type and provides optional integration with pop
 
 ```toml
 # With rumqttc integration
-mqtt-topic-engine = { version = "0.1.0", features = ["rumqttc"] }
+mqtt-topic-engine = { version = "0.2", features = ["rumqttc"] }
 
 # With paho-mqtt integration
-mqtt-topic-engine = { version = "0.1.0", features = ["paho-mqtt"] }
+mqtt-topic-engine = { version = "0.2", features = ["paho-mqtt"] }
 
 # With ntex-mqtt integration
-mqtt-topic-engine = { version = "0.1.0", features = ["ntex-mqtt"] }
+mqtt-topic-engine = { version = "0.2", features = ["ntex-mqtt"] }
 
 # Zero-dependency (no features)
-mqtt-topic-engine = "0.1.0"
+mqtt-topic-engine = "0.2"
 ```
 
 The core matching and routing logic is already client-agnostic and works with any MQTT client library.
