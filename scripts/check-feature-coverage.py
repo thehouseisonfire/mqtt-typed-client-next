@@ -30,8 +30,8 @@ It asserts, against `cargo metadata`:
    two hand-written lists that must stay equivalent, and nothing else
    relates them;
 6. with `--exclusive`, that features which CANNOT be combined with the
-   set under test stay out of it — out of the full set, out of the MSRV
-   set, and out of the docs.rs list. Mutually exclusive backends are the
+   set under test stay out of it — out of the full set's resolved
+   closure, out of the MSRV set's closure, and out of the docs.rs list. Mutually exclusive backends are the
    case this exists for: `backend-rumqttc-next` must never join the
    documented set (it would trip the both-backends `compile_error!`) and
    must never join the MSRV set (its own MSRV is 1.89, ours is 1.85.1).
@@ -190,6 +190,7 @@ def check_exclusive(
 	exclusive: list[str],
 	full: list[str],
 	msrv_raw: str | None,
+	with_default: bool,
 	check_docs: bool,
 ) -> list[str]:
 	"""Assert incompatible features stay out of the set under test.
@@ -204,14 +205,27 @@ def check_exclusive(
 	configuration. On a `--skip-docs-rs` run the set under test is
 	deliberately not the documented one, so the documented list naming the
 	other backend is the expected state, not a violation.
+
+	The cargo-side checks go through `resolve()`, like every other check
+	here, because what cargo enables is the transitive closure and not the
+	literal list. Comparing the literal list was the first version and it
+	was blind to both `default = [..., "backend-rumqttc-next"]` and to a
+	`some-feature = ["backend-rumqttc-next"]` alias named in the set —
+	either of which trips the both-backends `compile_error!` on every
+	invocation while the guard reports OK.
 	"""
 	problems = []
 	banned = set(exclusive)
 	checks = [
-		("the full set", set(full) & banned),
+		("the full set", resolve(package, full, with_default) & banned),
 		(
 			"the MSRV set",
-			(set(parse_list(msrv_raw)) if msrv_raw else set()) & banned,
+			(
+				resolve(package, parse_list(msrv_raw), with_default)
+				if msrv_raw
+				else set()
+			)
+			& banned,
 		),
 	]
 	if check_docs:
@@ -303,6 +317,7 @@ def main() -> int:
 			exclusive,
 			full,
 			args.msrv_features,
+			with_default=with_default,
 			check_docs=not args.skip_docs_rs,
 		)
 

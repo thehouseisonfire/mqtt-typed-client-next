@@ -77,7 +77,9 @@ pub(crate) enum Support {
 /// `NotExposedByFacade` — so every build leaves at least one unbuilt. The
 /// vocabulary is shared on purpose; narrowing it per backend would defeat the
 /// point of a common lattice.
-#[allow(dead_code)]
+///
+/// The `allow` sits on those two variants rather than on the enum, so a variant
+/// added later and constructed by NO backend is still reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnsupportedReason {
 	/// The feature is not representable on MQTT 3.1.1.
@@ -85,6 +87,7 @@ pub(crate) enum UnsupportedReason {
 	/// The feature needs the broker to keep session state across connections.
 	RequiresPersistentSession,
 	/// The active backend does not implement it at all.
+	#[allow(dead_code)]
 	NotImplementedByBackend,
 	/// The backend implements it, but this facade has nowhere to put it — the
 	/// trait signatures carry no slot for the value it would produce.
@@ -94,6 +97,7 @@ pub(crate) enum UnsupportedReason {
 	/// genuine absence would erase the only difference the two-backend exercise
 	/// was built to surface. See `backend/rumqttc_next/protocol.rs` and DESIGN
 	/// §2 "accepted debt".
+	#[allow(dead_code)]
 	NotExposedByFacade,
 }
 

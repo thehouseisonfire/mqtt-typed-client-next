@@ -65,18 +65,21 @@ pub(super) fn connect_reason_v5(
 	}
 }
 
-// FINDING (commit G): `Request(_)` is LOSSY here in a way it is not upstream.
-// The fork validates the topic inside `publish`/`subscribe` and reports a
-// rejected topic filter as `ClientError::Request(..)` — the same variant it uses
-// for "the event loop is gone" (`client.rs`, `handle_publish_bytes`). The facade
-// has `RequestChannelClosed` / `RequestChannelFull` and no third thing to say,
-// so an invalid topic is reported here as a closed channel.
+// FINDING (commit G, CORRECTED by review): `Request(_)` is lossy — an invalid
+// topic and "the event loop is gone" arrive as the same variant, and the facade
+// has only `RequestChannelClosed` / `RequestChannelFull` to offer, so an invalid
+// topic is reported as a closed channel.
 //
-// Not fixed inside G: a new `ClientOperationError` variant is public API, and
-// the honest fix needs both backends to agree on what the variant means.
-// Recorded in PLAN §3-G and carried into commit I. `TrackingUnavailable` cannot
-// occur — it is raised only for clients built via `from_senders`, and this
-// backend always goes through the builder.
+// My first version of this comment called that a fork divergence. It is not:
+// upstream rumqttc 0.25.1 does exactly the same (`client.rs:84-86`, `:154-156`).
+// This is a facade-wide gap, live on the DEFAULT backend today, which changes
+// who owns the fix. Not fixed inside G — a new `ClientOperationError` variant is
+// public API and both backends must agree on its meaning. Carried to commit I.
+// (Fork 0.34 splits it out as `InvalidRequest`, so the later bump makes the fork
+// half of it easy.)
+//
+// `TrackingUnavailable` cannot occur: it is raised only for clients built via
+// `from_senders`, and this backend always goes through the builder.
 fn client_op_error_v4(
 	err: ::rumqttc_v4_next::ClientError,
 ) -> ClientOperationError {

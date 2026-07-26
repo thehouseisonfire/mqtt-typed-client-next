@@ -17,12 +17,17 @@ rumqttc = { version = "0.25.1", default-features = false }
 # documented as 1.89+ and the MSRV CI job builds the default backend only.
 #
 # RENAMED, and it is not cosmetic: BOTH fork crates declare `[lib] name =
-# "rumqttc"`. Cargo derives the extern name from the dependency's lib name
-# unless the manifest renames it, so keying these on their package names would
-# give two dependencies the single extern name `rumqttc` — which upstream's
-# optional dependency already occupies. Any consumer of both fork crates has to
-# rename at least one; here both are renamed, so all three backend crates can
-# coexist in one manifest.
+# "rumqttc"`. Cargo derives the extern name from the dependency's lib name unless
+# the manifest renames it, so keying these on their package names would give two
+# dependencies the single extern name `rumqttc`.
+#
+# Precisely (an earlier version of this comment overstated it, and review caught
+# that): cargo resolves such a manifest happily — the failure is rustc's E0464,
+# "multiple candidates for `rmeta` dependency `rumqttc`", raised at the use site.
+# And the binding conflict is fork-vs-fork, not fork-vs-upstream: the two
+# backends are mutually exclusive, so upstream's `rumqttc` is never co-compiled
+# with these. One rename would therefore be enough. Both are renamed anyway, so
+# that neither fork crate is the one silently claiming the bare name.
 rumqttc_v4_next = { package = "rumqttc-v4-next", version = "0.33.3", default-features = false }
 rumqttc_v5_next = { package = "rumqttc-v5-next", version = "0.33.3", default-features = false }
 

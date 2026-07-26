@@ -142,8 +142,10 @@ fn validate_keep_alive(o: &ConnectionOptions) -> Result<(), MqttClientError> {
 	Ok(())
 }
 
-/// A persistent session is keyed by `client_id`; an empty id is meaningless
-/// and rumqttc's clean-session/clean-start setters assert on it.
+/// A persistent session is keyed by `client_id`; an empty id is meaningless.
+/// Only v4's `set_clean_session` actually asserts on it — `set_clean_start` is a
+/// plain setter — so this is half panic-prevention and half refusing to send a
+/// request no broker can honour.
 fn validate_persistent_client_id(
 	o: &ConnectionOptions,
 	is_persistent: bool,

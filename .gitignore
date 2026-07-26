@@ -38,6 +38,12 @@ lcov.info
 *.bak
 *.orig
 
+# Python bytecode. `scripts/check-feature-coverage.py` is part of the documented
+# local gate (CONTRIBUTING.md -> "Feature sets"), so anyone following it produces
+# this directory.
+__pycache__/
+*.pyc
+
 # Local dev TLS certs — throwaway self-signed material for the localhost broker.
 # Generate with dev/certs/generate-certs.sh; NEVER commit private keys.
 dev/certs/*.pem

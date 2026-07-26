@@ -705,12 +705,32 @@ not an option at all: Cargo features are additive, so a user cannot switch off
 would enable both and trip the mutual-exclusion error. Do not revisit inside G;
 document the fork's invocation instead.
 
-**G. `feat(core): backend-rumqttc-next impl`** — IN PROGRESS (opened 2026-07-26)
+**G. `feat(core): backend-rumqttc-next impl`** — DONE (2026-07-26), reviewed and
+folded
 
-The fork behind its own feature: options lowering with `TransportPlan`, QoS free
-functions, cfg-branched `unstable-backend-api`, duplicated normalizer tests, its
-own `Capabilities`. Verify: full suite green under the fork feature against the
-dev broker, TLS example included.
+The fork behind its own feature: options lowering with `TransportPlan` +
+`BrokerPlan`, QoS free functions, cfg-branched `unstable-backend-api`,
+duplicated normalizer tests, its own `Capabilities`.
+
+**Verification status.** Green under the fork feature: clippy `-D warnings` with
+`--all-targets`, 112 core unit tests, the root lib and doc tests, a dedicated
+`cargo doc` build, the guard on the fork feature sets, and both negative cases at
+2 error lines.
+
+**The live-broker half is now done too**, after review pointed out it was the
+plan's own criterion and was unmet. Against the dev broker on the fork backend:
+**all nine suites in `tests/`, 38 tests, pass** — every RPC suite (caller,
+responder, serve, macro), `$share`, subscribe options, both serializer suites —
+and `cargo run --example 004_hello_world_tls` completes end to end over TLS on
+8883.
+
+**And CI now enforces it rather than trusting this transcript.** The
+`integration-test` job used to run TWO of the nine suites (§4 flagged it); it now
+runs `--tests`, once per backend. That closes the gap the WebSocket bug came
+through: no unit test opens a socket, so no unit test could have caught a broker
+built with the wrong constructor. The examples job still cannot run the TLS
+example — `dev/` (certs included) is gitignored and excluded from the package —
+so that one stays a local gate, stated rather than assumed.
 
 **Divergence 1 — the version is `0.33.3`, not `0.34.0-alpha`.** Decided
 2026-07-26 (Artem), after checking the registry: the fork maintainer cut BOTH
@@ -752,14 +772,19 @@ Cost of switching to `0.34` later, all of it inside `backend/rumqttc_next/`:
 `Filter` → `SubscribeFilter`/`SubscribeFilterInput`; the `ClientError` match arms
 plus a wildcard for `#[non_exhaustive]`; the version in
 `[workspace.dependencies]`. Roughly 50-80 lines, no trait change. **If that
-switch ever needs an edit OUTSIDE `backend/rumqttc_next/`, that is a finding
-about the trait, and it gets recorded here rather than quietly patched.**
+switch ever needs a RUST edit outside `backend/rumqttc_next/`, that is a finding
+about the trait, and it gets recorded here rather than quietly patched.** Carve-out,
+added after review pointed out the rule would fire spuriously: the version pin in
+`[workspace.dependencies]` and the prose that quotes it are part of every bump by
+construction and are not findings. The line-count estimate is unverifiable until
+the port is done; treat it as an order of magnitude.
 
-**Pre-empted behavioural drift:** `TopicAliasPolicy` defaults to `Monotonic`
-(automatic client-side topic aliasing ON) in `0.33.3`, and `0.34` adds a
-`Disabled` variant and makes IT the default. The fork's options lowering
-therefore sets the policy EXPLICITLY, so a later version bump does not silently
-change on-the-wire behaviour.
+**~~Pre-empted behavioural drift: `TopicAliasPolicy` defaults to `Monotonic`
+(automatic client-side topic aliasing ON) in `0.33.3` … the lowering sets the
+policy EXPLICITLY.~~ WRONG on both halves — see the topic-alias bullet at the end
+of this section.** The live switch is `auto_topic_aliases`, already `false` in
+`0.33.3`, and the lowering deliberately does NOT pin the policy. Kept struck
+rather than deleted because it is the kind of claim that gets re-derived.
 
 **Divergence 2 — G is preceded by a pure refactor (commit G1).** `backend/rumqttc/`
 writes its conversions as **inherent methods on neutral facade types**:
@@ -819,31 +844,55 @@ not be hanging inherent methods off the neutral facade types.
   `default()` call is correct. The fork calls `default_rustls()` explicitly,
   which is also what this crate documents (`Transport::Tls` maps to rustls only;
   native TLS is reachable through `backend_tweak`).
-- **`ClientError::Request(_)` is lossy on the fork in a way it is not upstream.**
-  The fork validates topics inside `publish`/`subscribe` and reports a rejected
-  topic as `Request(..)` — the same variant it uses for "the event loop is gone".
-  `ClientOperationError` has `RequestChannelClosed` / `RequestChannelFull` and no
-  third thing to say, so an invalid topic is reported as a closed channel. NOT
-  fixed in G: a new variant is public API and the honest fix needs both backends
-  to agree on its meaning. Carried to commit I. (`0.34` splits it out as
-  `InvalidRequest`, which is one concrete argument for the later version bump.)
-- **The fork dropped `MqttOptions::credentials()`.** The upstream sibling asserts
-  that credentials reached the options; that assertion has no equivalent on the
-  fork, so a mapping bug in the credentials path would go uncaught by unit tests
-  there. Raised with the maintainer in `thehouseisonfire/rumqtt#10`.
+- **`ClientError::Request(_)` is lossy — but NOT as a fork divergence.** An
+  invalid topic and "the event loop is gone" arrive as the same variant, and
+  `ClientOperationError` has only `RequestChannelClosed` / `RequestChannelFull`
+  to say, so an invalid topic is reported as a closed channel. The first version
+  of this bullet blamed the fork; **review refuted it** — upstream rumqttc 0.25.1
+  does exactly the same (`client.rs:84-86`, `:154-156`). So this is a facade-wide
+  gap, live on the DEFAULT backend today, and the fix belongs to the facade
+  rather than to the fork module. NOT fixed in G: a new variant is public API and
+  both backends must agree on its meaning. Carried to commit I. (`0.34` splits it
+  out as `InvalidRequest`, so the later bump makes the fork half easy.)
+- **~~The fork dropped `MqttOptions::credentials()`, so the "did the mapping
+  apply" assertion has no equivalent.~~ REFUTED by review.** The getter is gone,
+  but both fork crates expose `auth() -> &ConnectAuth` (v4 `lib.rs:791`, v5
+  `lib.rs:1080`), so the assertion is writable and is now written — swapping
+  username and password in the lowering fails a test. The missing coverage was
+  mine, not the fork's. What was correctly raised in
+  `thehouseisonfire/rumqtt#10` is the ergonomics of losing the getter; that is a
+  wish, not a blocker.
 - **`UnsupportedReason` gained `NotExposedByFacade`.** Reporting the fork's ack
   axes as `NotImplementedByBackend` would have been false — the fork implements
   both — and would have erased the one difference the two-backend step was built
   to surface. Both variants map onto the same public `CapabilityError`; the
   distinction is for this crate's own reasoning. Consequence: every build leaves
   one variant unconstructed, hence `#[allow(dead_code)]` on the enum.
-- **Backend selection is now ONE binding.** Both factories are named
-  `protocol::Factory` and `backend/mod.rs` resolves `use self::<backend> as
-  active;` once, so the three type aliases and the two re-exports carry no `cfg`
-  at all. The fork's `use` needs `not(feature = "backend-rumqttc")` — reached
-  only in a configuration the `compile_error!` has already rejected, where an
-  unconditional second `use` would be E0252 noise burying the guiding error. It
-  is a tie-break, not a priority order.
+- **Backend selection is ONE binding, and the tie-break sits at the MODULE
+  declaration.** Both factories are named `protocol::Factory` and
+  `backend/mod.rs` resolves `use self::<backend> as active;` once, so the three
+  type aliases and the two re-exports carry no `cfg` at all.
+
+  The first version gated only the `use`, on the E0252 argument. Review found
+  that insufficient: with both backends on, `ConnectionOptions`' tweak callback
+  is typed against `crate::backend::unstable::BackendOptions` — i.e. against
+  whichever backend `active` won — so the OTHER backend's options lowering fails
+  with **E0308**, giving 4 error lines instead of 2. Verified: the both-backends
+  build with `unstable-backend-api` printed the guiding error plus two E0308s.
+  CI missed it because that step did not enable `unstable-backend-api`, which is
+  in `FULL_FEATURES`. Now the `not(feature = "backend-rumqttc")` gates the MODULE
+  itself, so in the already-rejected configuration only one backend compiles and
+  no cross-backend collision can arise at all; the CI step enables
+  `unstable-backend-api` so the assertion has teeth.
+
+  It is a tie-break, not a priority order — it is unreachable in any valid build.
+
+- **The trait SIGNATURES did not move; their vocabulary gained a variant.** The
+  stronger phrasing "the seam did not move" is not quite honest, as review
+  pointed out: `api.rs` and `event.rs` are byte-identical across G, but
+  `static_capabilities() -> Capabilities` means `UnsupportedReason` is part of
+  the seam's return vocabulary, and it gained `NotExposedByFacade` because of the
+  fork. Additive, and the right call — but a change.
 - **The topic-alias worry was mis-stated in this section's first draft.** The
   knob that matters is `auto_topic_aliases`, which is already `false` by default
   in `0.33.3`; `TopicAliasPolicy` is inert while it is off, so its `0.34` default
@@ -852,6 +901,51 @@ not be hanging inherent methods off the neutral facade types.
   policy — pinning it is what would break on the version bump. Upstream has no
   automatic topic aliasing at all, so leaving it on would have made the two
   backends rewrite topics differently behind one facade.
+- **THE FUNCTIONAL BUG THIS STEP EXISTED TO FIND: WebSocket lives in the
+  BROKER on the fork, not in the transport.** Upstream keeps one `broker_addr`
+  string and reads the ws URL straight out of it
+  (`rumqttc-0.25.1/src/eventloop.rs:387-392`), so the neutral triple
+  `host` + `port` + `transport` is faithful to it. The fork moved the target:
+  `network_connect` resolves ws/wss through `options.broker().websocket_url()`
+  and returns `ConnectionError::BrokerTransportMismatch` when that is `None`,
+  while `From<(S, u16)> for Broker` always yields `Broker::tcp`. G's first
+  version built the broker from `(host, port)` unconditionally, so a
+  `Transport::Ws` connection did not fail at construction — it failed on EVERY
+  `poll()`, forever, flattened into a generic `Network` error, with the client
+  reconnect-looping. Found by code review, not by any test, because **no unit
+  test opens a socket**.
+
+  Fixed by deciding both halves together: `BrokerPlan` alongside `TransportPlan`,
+  lowered per protocol. Also normalizes `wss://` to `ws://`, because
+  `Broker::websocket` rejects a `wss://` URL outright
+  (`OptionError::WssRequiresExplicitTransport` — it wants the scheme to say `ws`
+  and the TLS to be stated by `Transport::Wss`) whereas upstream `split_url`s
+  either. Without that normalization one `host` string could not serve both
+  backends. Three unit tests now assert the broker kind, which is the only
+  defence available below the integration line.
+
+  **This is a trait-level finding, not just a bug:** the neutral
+  `(host, port, transport)` shape does not survive this backend. It is the first
+  concrete evidence that `ConnectionOptions`' connection target wants to be one
+  value rather than three fields — worth carrying into §5 step 2 rather than
+  patching and forgetting.
+
+- **Pre-existing and NOT introduced here:** `ConnectionOptions::from_url` stores
+  `url.host_str()`, stripping the scheme, so `from_url("ws://h:8000?client_id=c")`
+  cannot produce a working WebSocket configuration on EITHER backend. Its own
+  issue; named here so it is not rediscovered as fork fallout.
+
+- **`--workspace` CAN reach the fork, contrary to the comment G first shipped
+  in `ci.yml`.** `cargo check --workspace --no-default-features --features
+  backend-rumqttc-next` builds, with no upstream `rumqttc` in the tree —
+  refuted by review, confirmed by me. `--no-default-features` applies to the
+  whole selection and `--features` binds to the workspace ROOT package, which
+  forwards to core. The per-package fork steps stay, for a different and real
+  reason: `--workspace` drags the engine and macros into a build that has nothing
+  to do with the backend, and per-package is what lets the 1.85.1 leg skip the
+  fork cleanly. **Third time in this track I asserted a plausible mechanism
+  without running the command. Run the command.**
+
 - **The guard grew `--exclusive` and `--skip-docs-rs`.** `--exclusive` asserts a
   mutually exclusive feature stays out of the set under test, out of its MSRV
   subset, and (only on the run that owns the documented configuration) out of the

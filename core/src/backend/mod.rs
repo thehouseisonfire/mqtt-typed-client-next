@@ -58,23 +58,35 @@ compile_error!(
 mod api;
 mod capabilities;
 mod event;
+// In the both-backends configuration — which the `compile_error!` above has
+// ALREADY rejected — compile only the first backend. Every cross-backend
+// collision then simply cannot arise, and the guiding error stays the only
+// error.
+//
+// This is not a priority order between backends; it is a tie-break that never
+// runs in a valid build. It has to live at the MODULE declaration rather than
+// only on the `active` binding below, because the collisions are not limited to
+// that binding: `ConnectionOptions`' tweak callback is typed against
+// `crate::backend::unstable::BackendOptions`, i.e. against whichever backend
+// `active` resolves to, so with both features on the OTHER backend's options
+// lowering fails with E0308 — two extra errors, found by review after the first
+// attempt gated only the binding.
 #[cfg(feature = "backend-rumqttc")]
 pub(crate) mod rumqttc;
-#[cfg(feature = "backend-rumqttc-next")]
+#[cfg(all(feature = "backend-rumqttc-next", not(feature = "backend-rumqttc")))]
 pub(crate) mod rumqttc_next;
 
 pub(crate) use self::api::{MqttBackend, MqttBackendFactory, MqttEventSource};
 pub(crate) use self::capabilities::{Capabilities, Support, UnsupportedReason};
 pub(crate) use self::event::{BackendEvent, DisconnectInitiator};
-// The ONE place a backend is selected. Everything below names `active::…` with
-// no `cfg` of its own, so adding a backend touches these two lines rather than
-// every alias and re-export.
+// The ONE place a backend is named. Everything below says `active::…` with no
+// `cfg` of its own, so adding a backend touches the declarations above and these
+// two lines rather than every alias and re-export.
 //
-// The `not(...)` is reached only in a configuration the `compile_error!` above
-// has ALREADY rejected: with both features on, an unconditional second `use`
-// would be E0252 (name defined twice) and would bury the guiding error under
-// the noise it exists to prevent. It is not a priority order between backends —
-// it is a tie-break that never runs in a valid build.
+// The conditions MIRROR the module gates above and must keep mirroring them: an
+// unconditional second `use` would be E0252 (name defined twice) in the
+// both-backends configuration, and a `use` of a module that the gate above left
+// out would be E0432.
 #[cfg(feature = "backend-rumqttc")]
 use self::rumqttc as active;
 #[cfg(all(

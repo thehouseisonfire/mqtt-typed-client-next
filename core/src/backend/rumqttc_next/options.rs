@@ -5,11 +5,12 @@
 //! Free functions for the same reason as in the upstream sibling — see
 //! `error.rs`.
 //!
-//! Three fork-specific shapes drive the differences from that sibling:
-//! `MqttOptions::new` takes the broker as one `impl Into<Broker>` value rather
-//! than a host and a port; keep-alive is set as whole `u16` seconds rather than
-//! a `Duration`; and the password is `impl Into<Bytes>`, with no `credentials()`
-//! getter to read the mapping back.
+//! Fork-specific shapes that drive the differences from that sibling:
+//! `MqttOptions::new` takes ONE broker value rather than a host and a port — and
+//! for WebSocket it is that value, not the transport, that carries the URL (see
+//! [`BrokerPlan`]); keep-alive is set as whole `u16` seconds rather than a
+//! `Duration`; credentials are read back through `auth() -> &ConnectAuth`
+//! instead of a `credentials()` getter; and the password is `impl Into<Bytes>`.
 
 use std::time::Duration;
 
@@ -85,6 +86,99 @@ impl TransportPlan {
 	}
 }
 
+/// Where to connect, decided ALONGSIDE the transport rather than derived from
+/// `(host, port)`.
+///
+/// This is the sharpest finding of the two-backend exercise so far. Upstream
+/// keeps one `broker_addr` string and reads the WebSocket URL straight out of it
+/// (`rumqttc-0.25.1/src/eventloop.rs:387-392`), so `host` + `port` + `transport`
+/// is a faithful neutral shape for it. The fork moved the WebSocket target OUT
+/// of the transport and INTO the broker: `network_connect` resolves ws/wss
+/// through `options.broker().websocket_url()` and returns
+/// `ConnectionError::BrokerTransportMismatch` when that is `None`, and
+/// `From<(S, u16)> for Broker` always produces `Broker::tcp`. A `Transport::Ws`
+/// paired with a TCP broker therefore does not fail at construction — it fails
+/// on every `poll()`, forever, as a generic network error.
+///
+/// So the neutral triple does NOT survive this backend, and the lowering has to
+/// decide both halves together.
+enum BrokerPlan {
+	Tcp,
+	#[cfg(feature = "websocket")]
+	Websocket(String),
+}
+
+/// The transport and the broker target are one decision; see [`BrokerPlan`].
+struct ConnectionPlan {
+	transport: TransportPlan,
+	broker: BrokerPlan,
+}
+
+impl BrokerPlan {
+	#[cfg(feature = "websocket")]
+	fn websocket_url(url: &str) -> Result<Self, MqttClientError> {
+		// `Broker::websocket` REJECTS a `wss://` URL outright
+		// (`OptionError::WssRequiresExplicitTransport`): the fork wants the
+		// scheme to say `ws` and the TLS to be stated by `Transport::Wss`.
+		// Upstream `split_url`s whatever it is given, so it accepts both. Rather
+		// than push that difference onto callers — who would then need a
+		// different `host` per backend — normalize here.
+		let normalized = match url.strip_prefix("wss://") {
+			| Some(rest) => format!("ws://{rest}"),
+			| None => url.to_owned(),
+		};
+		Ok(Self::Websocket(normalized))
+	}
+}
+
+impl ConnectionPlan {
+	fn into_v4(
+		self,
+		o: &ConnectionOptions,
+	) -> Result<
+		(::rumqttc_v4_next::Broker, ::rumqttc_v4_next::Transport),
+		MqttClientError,
+	> {
+		let broker = match self.broker {
+			| BrokerPlan::Tcp => {
+				::rumqttc_v4_next::Broker::tcp(o.host.clone(), o.port)
+			}
+			#[cfg(feature = "websocket")]
+			| BrokerPlan::Websocket(url) => ::rumqttc_v4_next::Broker::websocket(url)
+				.map_err(websocket_url_error)?,
+		};
+		Ok((broker, self.transport.into_v4()))
+	}
+
+	fn into_v5(
+		self,
+		o: &ConnectionOptions,
+	) -> Result<
+		(::rumqttc_v5_next::Broker, ::rumqttc_v5_next::Transport),
+		MqttClientError,
+	> {
+		let broker = match self.broker {
+			| BrokerPlan::Tcp => {
+				::rumqttc_v5_next::Broker::tcp(o.host.clone(), o.port)
+			}
+			#[cfg(feature = "websocket")]
+			| BrokerPlan::Websocket(url) => ::rumqttc_v5_next::Broker::websocket(url)
+				.map_err(websocket_url_error)?,
+		};
+		Ok((broker, self.transport.into_v5()))
+	}
+}
+
+/// `Broker::websocket` fails on a malformed URL. Both crates have their own
+/// `OptionError`, so this takes the message rather than the type.
+#[cfg(feature = "websocket")]
+fn websocket_url_error(err: impl std::fmt::Display) -> MqttClientError {
+	MqttClientError::ConfigurationValue(format!(
+		"a WebSocket transport needs `host` to be a full `ws://…` URL (the \
+		 backend rejected it: {err})"
+	))
+}
+
 /// The fork sets keep-alive as whole seconds in a `u16`, not a `Duration`.
 /// `validate_keep_alive` has already rejected everything under a second, and
 /// `u16::MAX` seconds is ~18 hours, well past any usable keep-alive — so the
@@ -117,13 +211,12 @@ pub(super) fn to_v4_options(
 	};
 	validate_persistent_client_id(o, !clean_session)?;
 
-	let mut opts = ::rumqttc_v4_next::MqttOptions::new(
-		o.client_id.clone(),
-		(o.host.clone(), o.port),
-	);
+	let (broker, transport) = connection_plan(o)?.into_v4(o)?;
+	let mut opts =
+		::rumqttc_v4_next::MqttOptions::new(o.client_id.clone(), broker);
 	opts.set_keep_alive(keep_alive_secs(o.keep_alive));
 	opts.set_clean_session(clean_session);
-	opts.set_transport(backend_transport(o)?.into_v4());
+	opts.set_transport(transport);
 	if let Some(creds) = &o.credentials {
 		opts.set_credentials(creds.username.clone(), creds.password.clone());
 	}
@@ -170,14 +263,13 @@ pub(super) fn to_v5_options(
 	};
 	validate_persistent_client_id(o, !clean_start)?;
 
-	let mut opts = ::rumqttc_v5_next::MqttOptions::new(
-		o.client_id.clone(),
-		(o.host.clone(), o.port),
-	);
+	let (broker, transport) = connection_plan(o)?.into_v5(o)?;
+	let mut opts =
+		::rumqttc_v5_next::MqttOptions::new(o.client_id.clone(), broker);
 	opts.set_keep_alive(keep_alive_secs(o.keep_alive));
 	opts.set_clean_start(clean_start);
 	opts.set_session_expiry_interval(Some(session_expiry));
-	opts.set_transport(backend_transport(o)?.into_v5());
+	opts.set_transport(transport);
 	if let Some(creds) = &o.credentials {
 		opts.set_credentials(creds.username.clone(), creds.password.clone());
 	}
@@ -226,8 +318,10 @@ fn validate_keep_alive(o: &ConnectionOptions) -> Result<(), MqttClientError> {
 	Ok(())
 }
 
-/// A persistent session is keyed by `client_id`; an empty id is meaningless and
-/// the backend's clean-session/clean-start setters assert on it.
+/// A persistent session is keyed by `client_id`; an empty id is meaningless.
+/// Only v4's `set_clean_session` actually asserts on it — `set_clean_start` is a
+/// plain setter on both this backend and upstream — so this is half
+/// panic-prevention and half refusing to send a request no broker can honour.
 fn validate_persistent_client_id(
 	o: &ConnectionOptions,
 	is_persistent: bool,
@@ -240,18 +334,24 @@ fn validate_persistent_client_id(
 	Ok(())
 }
 
-fn backend_transport(
+fn connection_plan(
 	o: &ConnectionOptions,
-) -> Result<TransportPlan, MqttClientError> {
+) -> Result<ConnectionPlan, MqttClientError> {
 	match &o.transport {
-		| Transport::Tcp => Ok(TransportPlan::Tcp),
+		| Transport::Tcp => Ok(ConnectionPlan {
+			transport: TransportPlan::Tcp,
+			broker: BrokerPlan::Tcp,
+		}),
 		| Transport::Tls(tls) => {
 			#[cfg(any(
 				feature = "tls-rustls",
 				feature = "tls-rustls-no-provider"
 			))]
 			{
-				Ok(TransportPlan::Tls(rustls_configuration(tls)))
+				Ok(ConnectionPlan {
+					transport: TransportPlan::Tls(rustls_configuration(tls)),
+					broker: BrokerPlan::Tcp,
+				})
 			}
 			#[cfg(not(any(
 				feature = "tls-rustls",
@@ -265,7 +365,10 @@ fn backend_transport(
 		| Transport::Ws => {
 			#[cfg(feature = "websocket")]
 			{
-				Ok(TransportPlan::Ws)
+				Ok(ConnectionPlan {
+					transport: TransportPlan::Ws,
+					broker: BrokerPlan::websocket_url(&o.host)?,
+				})
 			}
 			#[cfg(not(feature = "websocket"))]
 			{
@@ -285,7 +388,10 @@ fn backend_transport(
 				)
 			))]
 			{
-				Ok(TransportPlan::Wss(rustls_configuration(tls)))
+				Ok(ConnectionPlan {
+					transport: TransportPlan::Wss(rustls_configuration(tls)),
+					broker: BrokerPlan::websocket_url(&o.host)?,
+				})
 			}
 			#[cfg(all(
 				feature = "websocket",
@@ -467,12 +573,21 @@ mod tests {
 
 		let v5 = to_v5_options(&opts).unwrap();
 		assert_eq!(v5.keep_alive(), Duration::from_secs(42));
-		// FINDING (commit G): the upstream sibling also asserts the credentials
-		// reached the options. The fork dropped the `credentials()` getter from
-		// `MqttOptions` (only `last_will()` and `client_id()` survive), so that
-		// assertion has no equivalent here — a mapping bug in the credentials
-		// path would go uncaught by unit tests on this backend. Raised with the
-		// maintainer in thehouseisonfire/rumqtt#10.
+		// The fork has no `credentials()` getter, but it does have
+		// `auth() -> &ConnectAuth`, so the "did the mapping actually apply"
+		// assertion the upstream sibling makes IS writable here. My first version
+		// of this test said it was not, and blamed the fork; review caught it.
+		// Swapping username and password in the lowering now fails a test.
+		match v5.auth() {
+			| ::rumqttc_v5_next::ConnectAuth::UsernamePassword {
+				username,
+				password,
+			} => {
+				assert_eq!(username, "user");
+				assert_eq!(password.as_ref(), b"pass");
+			}
+			| other => panic!("expected username/password auth, got {other:?}"),
+		}
 		let will = v5.last_will().unwrap();
 		assert_eq!(will.qos, qos::to_backend(QoS::AtLeastOnce));
 		assert!(will.retain);
@@ -487,6 +602,70 @@ mod tests {
 			to_v5_options(&opts),
 			Err(MqttClientError::ConfigurationValue(_))
 		));
+	}
+
+	/// The WebSocket target lives in the BROKER on this backend, not in the
+	/// transport. Building it from `(host, port)` yields a TCP broker, and the
+	/// mismatch is invisible until `poll()` — every poll, forever, as
+	/// `BrokerTransportMismatch` flattened into a generic network error. These
+	/// assertions are the whole defence, because no unit test opens a socket.
+	#[cfg(feature = "websocket")]
+	#[test]
+	fn websocket_transport_produces_a_websocket_broker() {
+		let mut opts = ConnectionOptions::new(
+			"c",
+			"ws://broker.example.com:8000/mqtt",
+			8000,
+		);
+		opts.protocol = ProtocolVersion::V5;
+		opts.transport = Transport::Ws;
+		let v5 = to_v5_options(&opts).unwrap();
+		assert_eq!(
+			v5.broker().websocket_url(),
+			Some("ws://broker.example.com:8000/mqtt")
+		);
+
+		opts.protocol = ProtocolVersion::V4;
+		let v4 = to_v4_options(&opts).unwrap();
+		assert_eq!(
+			v4.broker().websocket_url(),
+			Some("ws://broker.example.com:8000/mqtt")
+		);
+	}
+
+	/// `Broker::websocket` rejects a `wss://` URL outright — it wants `ws://`
+	/// plus an explicit `Transport::Wss`. Upstream accepts either, so this
+	/// normalization is what keeps ONE `host` string working on both backends.
+	#[cfg(all(
+		feature = "websocket",
+		any(feature = "tls-rustls", feature = "tls-rustls-no-provider")
+	))]
+	#[test]
+	fn wss_url_is_normalized_for_the_broker() {
+		let mut opts = ConnectionOptions::new(
+			"c",
+			"wss://broker.example.com:8084/mqtt",
+			8084,
+		);
+		opts.protocol = ProtocolVersion::V5;
+		opts.transport = Transport::Wss(TlsConfig::Default);
+		let v5 = to_v5_options(&opts).unwrap();
+		assert_eq!(
+			v5.broker().websocket_url(),
+			Some("ws://broker.example.com:8084/mqtt")
+		);
+	}
+
+	/// A plain TCP connection must NOT become a websocket broker.
+	#[test]
+	fn tcp_transport_produces_a_tcp_broker() {
+		let mut opts = ConnectionOptions::new("c", "broker.example.com", 1883);
+		opts.protocol = ProtocolVersion::V5;
+		let v5 = to_v5_options(&opts).unwrap();
+		assert_eq!(
+			v5.broker().tcp_address(),
+			Some(("broker.example.com", 1883))
+		);
 	}
 
 	/// Automatic topic aliasing must stay off: upstream cannot do it at all, and
