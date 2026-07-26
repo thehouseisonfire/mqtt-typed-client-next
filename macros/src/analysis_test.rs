@@ -1,6 +1,6 @@
 //! Tests for struct analysis and validation logic
 
-use mqtt_typed_client_core::topic::CacheStrategy;
+use mqtt_topic_engine::CacheStrategy;
 use quote::quote;
 use syn::parse_quote;
 
@@ -31,9 +31,12 @@ enum AnalysisResult {
 /// Helper to create a topic pattern for testing
 fn create_topic_pattern(
 	pattern: &str,
-) -> mqtt_typed_client_core::topic::topic_pattern_path::TopicPatternPath {
-	mqtt_typed_client_core::topic::topic_pattern_path::TopicPatternPath::new_from_string(pattern, CacheStrategy::NoCache)
-		.expect("Invalid test pattern")
+) -> mqtt_topic_engine::topic_pattern_path::TopicPatternPath {
+	mqtt_topic_engine::topic_pattern_path::TopicPatternPath::new_from_string(
+		pattern,
+		CacheStrategy::NoCache,
+	)
+	.expect("Invalid test pattern")
 }
 
 /// Helper to create a test struct
@@ -329,7 +332,7 @@ fn test_topic_field_validation() {
 			name: "fully_qualified_arc_topic_match",
 			type_tokens: quote!(
 				std::sync::Arc<
-					mqtt_typed_client_core::topic::topic_match::TopicMatch,
+					mqtt_topic_engine::topic_match::TopicMatch,
 				>
 			),
 			should_be_valid: true,

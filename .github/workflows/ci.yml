@@ -38,6 +38,12 @@ env:
   # `--all-features`, they ran at core's defaults via `--workspace --lib`.
   CORE_FEATURES: "backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
+  # Core's MSRV twin of the pair above. Identical today; it exists so that
+  # `backend-rumqttc-next` (MSRV 1.89) can join CORE_FEATURES alone. The backend
+  # features live on core, so without this twin the MSRV job has no way to
+  # decline the fork.
+  MSRV_CORE_FEATURES: "backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+
 jobs:
   test:
     name: Test
@@ -79,8 +85,10 @@ jobs:
       run: |
         if [ "${{ matrix.rust }}" = "1.85.1" ]; then
           echo "FEATURES=$MSRV_FEATURES" >> "$GITHUB_ENV"
+          echo "CORE_SELECTED=$MSRV_CORE_FEATURES" >> "$GITHUB_ENV"
         else
           echo "FEATURES=$FULL_FEATURES" >> "$GITHUB_ENV"
+          echo "CORE_SELECTED=$CORE_FEATURES" >> "$GITHUB_ENV"
         fi
 
     - name: Check the feature matrix still covers every target
@@ -92,7 +100,8 @@ jobs:
           --forwards-to mqtt-typed-client-core="$CORE_FEATURES"
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client-core \
-          --features "$CORE_FEATURES"
+          --features "$CORE_FEATURES" \
+          --msrv-features "$MSRV_CORE_FEATURES"
         # The engine is published standalone, so its docs.rs drift is the one
         # users would see. Its list is a literal in the two steps below.
         python3 scripts/check-feature-coverage.py \
@@ -114,28 +123,33 @@ jobs:
     # Core's feature-gated test modules. Linted nowhere else: the workspace pass
     # selects them only at core's defaults, the root pass not at all.
     - name: Run clippy (core, full feature set)
-      run: cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE_FEATURES" -- -D warnings
+      run: cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE_SELECTED" -- -D warnings
 
     # The backend-selection guard itself. A build with no backend must fail with
-    # our instruction and nothing else — if the `compile_error!` ever stops
-    # short-circuiting expansion, the user gets a cascade of "cannot find type
-    # `ActiveBackend`" instead, which is the failure mode it exists to prevent.
+    # our instruction and NOTHING ELSE. rustc's suppression of resolution errors
+    # once an error exists is an implementation detail, so the count is asserted
+    # rather than assumed — an identifier-based check (e.g. grepping for
+    # `ActiveBackend`) would stop meaning anything as soon as the leaked names
+    # change. Expect exactly two `error` lines: ours, plus cargo's summary.
     - name: Check the no-backend build fails with the guiding error
       run: |
-        if cargo check -p mqtt-typed-client-core --no-default-features 2> no-backend.log; then
-          echo "expected the no-backend build to fail, but it succeeded"
-          exit 1
-        fi
-        grep -q "no MQTT backend selected" no-backend.log || {
-          echo "it failed, but not with the guiding error:"
-          cat no-backend.log
-          exit 1
-        }
-        if grep -q "ActiveBackend" no-backend.log; then
-          echo "the guiding error no longer short-circuits; type errors leaked:"
-          cat no-backend.log
-          exit 1
-        fi
+        for pkg in mqtt-typed-client-core mqtt-typed-client; do
+          if cargo check -p "$pkg" --no-default-features 2> no-backend.log; then
+            echo "$pkg: expected the no-backend build to fail, but it succeeded"
+            exit 1
+          fi
+          grep -q "no MQTT backend selected" no-backend.log || {
+            echo "$pkg: it failed, but not with the guiding error:"
+            cat no-backend.log
+            exit 1
+          }
+          errors=$(grep -c "^error" no-backend.log)
+          if [ "$errors" -ne 2 ]; then
+            echo "$pkg: expected 2 error lines (ours + cargo's summary), got $errors:"
+            cat no-backend.log
+            exit 1
+          fi
+        done
 
     - name: Build
       run: cargo build --verbose -p mqtt-typed-client --features "$FEATURES"
@@ -154,10 +168,9 @@ jobs:
     # Runs on MSRV too. The root build forwards these features to core's *lib*,
     # but never compiles core's `#[cfg(test)]` code, so skipping this on 1.85.1
     # would let an edition-2024-ism inside a feature-gated test module break
-    # `cargo test` for MSRV users while CI stayed green. Commit F splits
-    # CORE_FEATURES the way FULL/MSRV_FEATURES are already split.
+    # `cargo test` for MSRV users while CI stayed green.
     - name: Run core unit tests (full feature set)
-      run: cargo test -p mqtt-typed-client-core --features "$CORE_FEATURES" --lib
+      run: cargo test -p mqtt-typed-client-core --features "$CORE_SELECTED" --lib
 
     # Engine coverage. paho-mqtt is deliberately excluded — it links a native C
     # library not present in CI; rumqttc/ntex-mqtt are pure Rust.

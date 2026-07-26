@@ -28,7 +28,12 @@ syn = "2.0.103"
 # validated at expansion time by one engine and parsed at runtime by another.
 mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
 
+# NO core dev-dependency. It would carry core's DEFAULT features, and since
+# those now include a backend, that edge force-selected `backend-rumqttc` for
+# every workspace build that touches dev targets — `default-features = false`
+# on the root->core edge cannot undo it, and a fork-only workspace build would
+# have unified both backends and tripped the mutual-exclusion error. The tests
+# only ever wanted engine re-exports, so they use the engine directly.
 [dev-dependencies]
 tokio = "1.45.1"
-mqtt-typed-client-core = { path = "../core", version = "0.3.0" }
 

@@ -1,6 +1,6 @@
 //! Tests for code generation logic
 
-use mqtt_typed_client_core::topic::CacheStrategy;
+use mqtt_topic_engine::CacheStrategy;
 use quote::quote;
 use syn::parse_quote;
 
@@ -60,9 +60,12 @@ enum CodeCheck {
 /// Helper to create a topic pattern for testing
 fn create_topic_pattern(
 	pattern: &str,
-) -> mqtt_typed_client_core::topic::topic_pattern_path::TopicPatternPath {
-	mqtt_typed_client_core::topic::topic_pattern_path::TopicPatternPath::new_from_string(pattern, CacheStrategy::NoCache)
-		.expect("Invalid test pattern")
+) -> mqtt_topic_engine::topic_pattern_path::TopicPatternPath {
+	mqtt_topic_engine::topic_pattern_path::TopicPatternPath::new_from_string(
+		pattern,
+		CacheStrategy::NoCache,
+	)
+	.expect("Invalid test pattern")
 }
 
 /// Helper to create a test struct

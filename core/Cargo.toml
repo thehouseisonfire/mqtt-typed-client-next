@@ -43,9 +43,11 @@ backend-rumqttc = ["dep:rumqttc", "mqtt-topic-engine/rumqttc"]
 # Transport capability features: forward to the backend, never change public
 # type shapes (see docs/research/DUAL_PROTOCOL_API_DESIGN_2026.md).
 #
-# `rumqttc?/…` — the `?` is load-bearing. Without it, asking for TLS would
-# silently enable `dep:rumqttc` and so decide the backend, which is the one
-# thing feature selection must not do implicitly.
+# `rumqttc?/…` — the `?` keeps the dependency GRAPH clean, which is the point.
+# Without it, asking for TLS would build the rumqttc crate even in a build that
+# selected a different backend. (It would not select the backend: that keys on
+# `feature = "backend-rumqttc"`, and `dep:` syntax means no implicit `rumqttc`
+# feature exists at all — such a build would still hit the no-backend error.)
 websocket = ["rumqttc?/websocket"]
 tls-rustls = ["rumqttc?/use-rustls"]
 tls-rustls-no-provider = ["rumqttc?/use-rustls-no-provider"]
@@ -90,10 +92,9 @@ mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
 
 
 # Dev-only: used by tests to exercise the `mqtt_topic` macro against core types.
-# Path-only (NO version) on purpose. `macros` carries a versioned dev-dep back on
-# `core`, so core must publish first; a versioned dev-dep here would demand the
-# reverse at the same time. Cargo strips path-only dev-deps from the published
-# manifest, so core publishes without needing macros in the index at all.
+# Path-only (NO version) on purpose: cargo strips path-only dev-deps from the
+# published manifest, so core publishes without needing macros in the index at
+# all — which keeps the publish order engine -> core -> macros -> root.
 [dev-dependencies]
 mqtt-typed-client-macros = { path = "../macros" }
 serde_json = "1.0.140"

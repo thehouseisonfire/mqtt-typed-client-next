@@ -152,10 +152,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is in `default`, so a normal build is unaffected. What breaks is building
   with defaults off: `cargo build --no-default-features`, or
   `--no-default-features --features json`, used to work and now fails with an
-  error telling you to add `--features backend-rumqttc`. The root crate also
-  stopped inheriting the core crate's default features, so
-  `prelude::BincodeSerializer` is now gated behind the `bincode` feature — it
-  was previously reachable even without it.
+  error telling you to add `--features backend-rumqttc`.
+
+- **Serializer re-exports now follow this crate's own features.** The root crate
+  stopped inheriting the core crate's default features, which used to leak
+  `bincode-serializer` and `json` in regardless of what you asked for. So under
+  `default-features = false`, `mqtt_typed_client::BincodeSerializer` and
+  `mqtt_typed_client::JsonSerializer` (crate root *and* prelude) now require the
+  `bincode` / `json` features. A default build is unaffected — both are in
+  `default`.
 
 - Every publish now returns `Result<PublishReceipt, _>` instead of
   `Result<(), _>`. This covers `MqttPublisher::publish` / `publish_retain` /
