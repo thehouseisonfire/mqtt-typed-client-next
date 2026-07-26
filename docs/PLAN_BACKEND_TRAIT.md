@@ -6,6 +6,26 @@ the start (`backend-rumqttc` upstream, `backend-rumqttc-next` fork), plus the
 tier-1/tier-2 capability machinery of §4b.
 
 Status: **revision 3** — folded two adversarial critique rounds (2026-07-25).
+
+**Implementation progress (2026-07-26): commits A, B, C, D and D′ are landed,
+reviewed and the review folded** (`7708841`, `242e48f`, `a6a25e2`, `f57c43d`,
+`1c24ace`, `d1348e0`, `e67bb4b`). **Next is commit E.** Three things the review
+changed that later commits depend on:
+
+- The `Into<MqttClientError>` bound is now honoured at the call sites, so a
+  backend with its own error type compiles. It did not before.
+- The persistence predicate excludes `ResumeFor(Duration::ZERO)`.
+- `publish` returns `()`, not `PublishHandle`, and `BackendEvent::Message`
+  carries no ack token — so **commit G cannot exercise the two ack axes**
+  without reopening the trait. Recorded as accepted debt in DESIGN §2; do not
+  plan G around them.
+
+One local-environment fact that bears on §5's gates: `cargo test --workspace
+--all-features` does not link here, because `--all-features` turns on the
+engine's `paho` feature and `paho-mqtt3a-static.lib` is unavailable. The gate
+runs as `clippy --workspace --all-targets --all-features -D warnings` plus
+`cargo test -p mqtt-typed-client-core --all-features --lib`. Commit E's explicit
+matrix should make this a non-issue rather than a workaround.
 Every finding was re-verified against the tree before being adopted; §0.5 and
 §0.6 record the ones that changed the plan's shape, and the checks that came
 back negative are recorded too, so they are not re-litigated.
