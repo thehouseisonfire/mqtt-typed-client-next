@@ -6,14 +6,17 @@
 
 ## Core Protocol Enhancements
 
-- [ ] **MQTT 5 protocol support** (0.4) — on **upstream `rumqttc::v5`** (already in the
+- [x] **MQTT 5 protocol support** — **DONE (shipped 0.4.0)**, on **upstream `rumqttc::v5`** (already in the
   0.3 dependency tree; no MSRV/edition bump), via Design A: one unified surface, protocol
   chosen at connect, internal `enum BackendClient { V4, V5 }`. Delivers user properties,
   session expiry, subscription identifiers, shared-subs `$share`, topic aliases (internal),
   correlation data / response topic, retain handling, receive-maximum, and v5 reason codes.
   Public v5 receive data rides `MessageMeta.v5` (the slot shipped in 0.3). See
-  [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md). **Not in 0.4:** enhanced AUTH exchange
-  (upstream v5 is decode-only); addressable ack correlation (the ack track below).
+  [PLAN_0.4_FOUNDATION.md](./PLAN_0.4_FOUNDATION.md). Shipped beyond the original
+  scope: typed RPC (`call` / `responder` / `serve` / `serve_shared`) built on the
+  correlation primitives, and `$share` on the subscription builder. **Not in 0.4:**
+  enhanced AUTH exchange (upstream v5 is decode-only); addressable ack correlation
+  (the ack track below).
 
 - [x] **Add retain, qos, dup flags to incoming message metadata** — **DONE (shipped 0.3 as `MessageMeta`)**  
   Delivered as `MessageMeta` (`qos`, `retain`, `dup`, plus a reserved `v5` slot),
@@ -21,7 +24,9 @@
   `#[mqtt_topic]` structs — the auto-populated `topic: Arc<TopicMatch>` pattern
   this item anticipated.
 
-- [ ] **Subscription acknowledgment — non-addressable surfacing** (0.4)  
+- [x] **Subscription acknowledgment — non-addressable surfacing** — **DONE (shipped
+  0.4.0)**, as a connection-level `warn!` on the failed reason codes rather than a
+  typed event; the reserved `ReceiveEvent` variants stay unproduced.
   On upstream v5 the `SubAck` reason codes are observable in `Event::Incoming(SubAck)`
   (source-verified `v5/mqttbytes/v5/suback.rs:5-10,81-94`), so 0.4 stops silently dropping
   them and surfaces "broker rejected / downgraded a subscription (reason codes)" — on both
@@ -44,8 +49,11 @@
   the tracked-notice API (`*_tracked` + the `notice` module). We ported the workspace onto
   the alpha on a local eval branch 2026-07-25 and the whole suite is green (see
   DESIGN_BACKEND_ABSTRACTION §10 for the structure recon + the breaking-change list).
-  Remaining gate is only that 0.34 is still a pre-release, so it must arrive as an opt-in
-  `backend-rumqttc-next` feature, never the default. **Two further gates found 2026-07-25
+  **Status 2026-07-26: the backend seam LANDED in 0.4.0** — `MqttBackend` plus two
+  impls, with `backend-rumqttc-next` shipping as an opt-in feature on the fork's
+  *stable* `0.33.3` (not the alpha). What did NOT land is the acks themselves: our
+  own seam blocks them (`publish_raw` returns `()`, `BackendEvent::Message` has no
+  ack-token slot), which is deliberate — see DESIGN_BACKEND_ABSTRACTION §11.3. **Two further gates found 2026-07-25
   while planning the extraction:** the fork requires Rust **1.89** against our declared
   1.85.1 (Cargo has no per-feature MSRV, so the MSRV CI job builds the default backend
   only), and `macros` must stop depending on `core` first or the mutually-exclusive
@@ -162,7 +170,10 @@
   `publish(..)` is unaffected. Low effort, no public API change; not tied to the
   v5+RPC launch.
 
-- [ ] **Built-in `TextSerializer` + `RawBytesSerializer` for interop** ([#8](https://github.com/holovskyi/mqtt-typed-client/issues/8))
+- [x] **Built-in `TextSerializer` + `RawBytesSerializer` for interop** — **DONE
+  (shipped 0.4.0)**, with `examples/016_custom_payload_formats.rs` as the
+  demonstration; issue [#8](https://github.com/holovskyi/mqtt-typed-client/issues/8)
+  is closed.
   A survey of real rumqttc consumers shows the dominant payload shape when talking
   to an existing (non-Rust) MQTT system is a **bare** value — `21.5`, `ON`, a
   comma-separated `255,0,0`, or opaque bytes — which JSON (quotes) and bincode

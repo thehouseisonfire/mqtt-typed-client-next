@@ -73,7 +73,7 @@ tokio::select! {
 - **Typed parameters** — `{device_id}` can be `u32`, `Uuid`, or your own enum, not just `String`
 - **Automatic routing** — one broker stream fanned out to typed subscribers; the hand-written `poll()` + `match` + `starts_with(...)` dispatch loop goes away
 - **Reconnect that keeps subscriptions** — automatic resubscribe on reconnect (happy path), graceful shutdown, LWT
-- **MQTT 5** — connect with protocol 5 for typed publish properties, request/response fields, and per-message v5 metadata (on `main`, landing in the next release; see [MQTT 5](#mqtt-5) below)
+- **MQTT 5** — connect with protocol 5 for typed publish properties, request/response fields, and per-message v5 metadata (see [MQTT 5](#mqtt-5) below)
 
 **MSRV**: Rust 1.85.1 (driven by default `bincode` serializer; can be lowered with alternative serializers)
 
@@ -165,9 +165,6 @@ async fn main() -> Result<()> {
 
 Connect with protocol 5 to send MQTT 5 PUBLISH properties. MQTT 3.1.1 stays the
 default; the v5 stack ships in the same crate with no MSRV or edition bump.
-
-> Available on `main`, landing in the next release. The `"0.3.0"` dependency
-> above does not include it yet.
 
 ```rust,ignore
 use mqtt_typed_client::{BincodeSerializer, MqttClient, PublishOptions};

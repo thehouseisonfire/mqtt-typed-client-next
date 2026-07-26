@@ -89,10 +89,14 @@ three of the examples and two integration tests. The guard also asserts that
 neither backend appears in the other's set, and that the fork never reaches the
 MSRV set or a docs.rs list.
 
-Note that `--workspace` invocations cannot reach the fork at all: they build
-every member at its own defaults, and there is no flag that turns a default off
-for one member of a workspace build. The fork therefore always needs per-package
-commands.
+The fork commands below are per-package, and it is worth knowing why — an
+earlier version of this file gave the wrong reason. `--workspace` *can* reach
+the fork, as long as `--no-default-features` comes with it: that flag applies to
+the whole selection, and `--features` binds to the workspace root package, which
+forwards to core. The real reasons for per-package commands are that
+`--workspace` also drags the engine and macros through a build that has nothing
+to do with the backend, and that per-package is what lets the MSRV leg skip the
+fork cleanly (its MSRV is 1.89, above this workspace's 1.85.1).
 
 To reproduce the CI feature run locally (use `python3` or `python`, whichever
 your platform provides):
