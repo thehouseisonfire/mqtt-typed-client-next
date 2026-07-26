@@ -7,6 +7,11 @@ tier-1/tier-2 capability machinery of §4b.
 
 Status: **revision 3** — folded two adversarial critique rounds (2026-07-25).
 
+**Current position (2026-07-26): commit G is OPEN.** A-F are landed and reviewed;
+see §3-G for what G is doing and the two divergences it opens with (the fork
+version is `0.33.3`, not `0.34.0-alpha`; and G is preceded by a pure refactor,
+G1, that turns the backend conversions into free functions).
+
 **Implementation progress (2026-07-26): commits A through F are landed**
 (`7708841`, `242e48f`, `a6a25e2`, `f57c43d`, `1c24ace`, `d1348e0`, `e67bb4b`,
 `2d9a3c5`, `52a1269`, `0fd4ff3`, `7aa06e8`, `fb3545e`). A-F were reviewed and
@@ -700,11 +705,92 @@ not an option at all: Cargo features are additive, so a user cannot switch off
 would enable both and trip the mutual-exclusion error. Do not revisit inside G;
 document the fork's invocation instead.
 
-**G. `feat(core): backend-rumqttc-next impl`**
+**G. `feat(core): backend-rumqttc-next impl`** — IN PROGRESS (opened 2026-07-26)
+
 The fork behind its own feature: options lowering with `TransportPlan`, QoS free
 functions, cfg-branched `unstable-backend-api`, duplicated normalizer tests, its
 own `Capabilities`. Verify: full suite green under the fork feature against the
 dev broker, TLS example included.
+
+**Divergence 1 — the version is `0.33.3`, not `0.34.0-alpha`.** Decided
+2026-07-26 (Artem), after checking the registry: the fork maintainer cut BOTH
+`0.34.0-alpha` (2026-07-20T01:42Z) and a stable `0.33.3` (2026-07-20T04:16Z, two
+and a half hours later) in response to our issue #10. §2.1/§2.8 name the alpha
+because that is what existed when they were written and what the eval branch was
+ported onto. `0.33.3` is the better target:
+
+- Artem's own public position in `thehouseisonfire/rumqtt#10` is that depending
+  on an alpha from a published crate "would pull that alpha into everyone
+  downstream of us". Cargo resolves optional dependencies into `Cargo.lock` even
+  when their feature is off, so that applies here despite the fork being
+  non-default.
+- `0.33.3` already carries every *structural* divergence from upstream that G
+  exists to exercise, verified against the fetched sources: split v4/v5 crates,
+  builder-only `AsyncClient`, `MqttOptions::new(id, impl Into<Broker>)`,
+  `set_keep_alive(u16)` whole seconds, `set_credentials(_, impl Into<Bytes>)`
+  with no `credentials()` getter, `QoS` unified in `mqttbytes-core`,
+  `Publish.topic: Bytes` **on v4 too**, a per-crate `Transport` (hence
+  `TransportPlan`), a per-crate `Outgoing`.
+- **Both ack axes are present in `0.33.3`**: `outbound_ack_correlation` via the
+  `*_tracked` methods + `PublishNotice`/`SubscribeNotice`, and
+  `deferred_inbound_ack` via `MqttOptions::set_manual_acks(bool)` +
+  `ManualAck`/`ack()`/`prepare_ack()`. `0.34` only re-spells the latter as a
+  typed `AckMode { Automatic, Manual }`. So the fork's reason for existing
+  survives the version choice — which matters because §5 step 2 is the consumer.
+
+What `0.34.0-alpha` adds that `0.33.3` lacks, none of it on the current path:
+session persistence (`SessionStore`, `SessionStoreKey` + 17 `Persisted*` types),
+event-loop diagnostics (`EventLoopDiagnostics`, `QueueDiagnostics`,
+`RuntimeConfigDiagnostics`, `SessionDiagnostics`, `OutboundDiagnostics`,
+`ProtocolViolation`), the restructured publish/subscribe surface
+(`PublishOptions`, `SubscribeFilterInput`, `TopicFilter`, `IntoPublishPayload`,
+`unsubscribe_many*`), `ClientError` renamed + `#[non_exhaustive]`,
+`ClientBuildError`/`try_build()`, and the `stream`/`tracing` features.
+
+Cost of switching to `0.34` later, all of it inside `backend/rumqttc_next/`:
+`publish_bytes_with_properties(..)` → `publish(topic, payload, PublishOptions)`;
+`Filter` → `SubscribeFilter`/`SubscribeFilterInput`; the `ClientError` match arms
+plus a wildcard for `#[non_exhaustive]`; the version in
+`[workspace.dependencies]`. Roughly 50-80 lines, no trait change. **If that
+switch ever needs an edit OUTSIDE `backend/rumqttc_next/`, that is a finding
+about the trait, and it gets recorded here rather than quietly patched.**
+
+**Pre-empted behavioural drift:** `TopicAliasPolicy` defaults to `Monotonic`
+(automatic client-side topic aliasing ON) in `0.33.3`, and `0.34` adds a
+`Disabled` variant and makes IT the default. The fork's options lowering
+therefore sets the policy EXPLICITLY, so a later version bump does not silently
+change on-the-wire behaviour.
+
+**Divergence 2 — G is preceded by a pure refactor (commit G1).** `backend/rumqttc/`
+writes its conversions as **inherent methods on neutral facade types**:
+`ConnectionOptions::to_backend_v4/v5` (+ four private helpers),
+`BackendEvent::from_v4/from_v5`, `ConnectReasonCode::from_v4/from_v5`,
+`ClientOperationError::from_backend{,_v5}`,
+`ConnectionEstablishmentError::from_backend{,_v5}`,
+`MqttClientError::from_backend{,_v5}_client_error`,
+`DisconnectReasonCode::from_v5`, `SubReasonCode::from_v4/from_v5`,
+`Mqtt5Meta::from_v5_properties`. A sibling backend defining the same set is
+**E0592, duplicate definitions** — the types are crate-local, so the two impls
+collide even though the modules are `cfg`'d apart. In the both-backends
+configuration that would bury F's guiding `compile_error!` under a cascade of
+E0592s, which is exactly what F exists to prevent.
+
+Rejected alternative: gating the fork module on `all(feature =
+"backend-rumqttc-next", not(feature = "backend-rumqttc"))` so only one module
+ever compiles. It works and is one line, but it encodes a silent priority order
+between backends and scales as `not(...)` for every earlier backend.
+
+**Decision: the conversions become module-scoped free functions** in each backend
+module. Every call site is already inside `backend/rumqttc/` — verified by grep —
+with one exception: `client/connection_options.rs:458`
+(`from_url_protocol_param`) asserts `opts.to_backend_v5().is_ok()` from the
+neutral module. It is re-pointed at `ActiveBackend::connect(&opts, 10)`, which
+keeps the coverage ("a URL with `protocol=5` produces options the backend
+accepts") and makes it backend-parametric — commit H's theme, arriving early
+because G forces it.
+
+This also removes a layering smell commit B introduced: a backend module should
+not be hanging inherent methods off the neutral facade types.
 
 **H. `test(core): backend-parametric test helpers`**
 The five `BackendClient` construction sites in `subscription_manager.rs`
