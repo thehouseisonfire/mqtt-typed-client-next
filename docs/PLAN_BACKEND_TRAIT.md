@@ -971,9 +971,21 @@ leak the §5 gate is about. Not deferrable: core's test build does not compile
 under the fork until they are parametric, so the fork could not be tested at all.
 See §3-G.
 
-**I. `docs: CHANGELOG + record what the two-backend extraction proved`**
-What the lattice caught; what stayed unexercised (event-loop ownership — the
-accepted debt).
+**I. `docs: CHANGELOG + record what the two-backend extraction proved`** — DONE
+2026-07-26, and it closes §5 step 1.
+CHANGELOG gains the `backend-rumqttc-next` entry (experimental, opt-in, MSRV
+1.89, no new capability today); README gains an "MQTT backend" table, since the
+feature is user-facing and README had no backend section at all. The findings
+land in the design doc as **§11**, not here, because they outlive this plan:
+the connection target wants to be one value rather than `host`+`port`+`transport`
+(the WebSocket/`Broker` break); the lattice gained `NotExposedByFacade` and that
+is what makes the gap legible; both ack axes and event-loop ownership stay
+unexercised BY CONSTRUCTION — our own `publish_raw -> ()` and ack-tokenless
+`BackendEvent::Message` block the first, and two poll-loop backends cannot test
+the second; `ClientError::Request` conflation is facade-wide and live on the
+DEFAULT backend; and a backend can be wrong below the integration line in a way
+no unit test sees. §10's pre-release caveat is marked resolved by the 0.33.3
+pin.
 
 ---
 

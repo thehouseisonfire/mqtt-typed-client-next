@@ -399,6 +399,31 @@ Transport security and extras are opt-in via feature flags:
 (The 0.2 `rumqttc-*` feature names still work as deprecated aliases and will be
 removed in 0.4 — except `rumqttc-url`, which is gone: URL parsing is built in.)
 
+## MQTT backend
+
+The MQTT stack underneath is chosen at compile time by a `backend-*` feature.
+Exactly one must be enabled — enabling none or both is a compile error with a
+message saying so.
+
+| Feature | Backend |
+| --- | --- |
+| `backend-rumqttc` *(default)* | upstream [`rumqttc`](https://crates.io/crates/rumqttc) — the supported choice |
+| `backend-rumqttc-next` | the maintained [fork](https://github.com/thehouseisonfire/rumqtt) (`rumqttc-v4-next` / `rumqttc-v5-next`) — **experimental**, requires Rust 1.89 |
+
+Since `backend-rumqttc` is a default feature, picking the other one means
+turning defaults off:
+
+```toml
+mqtt-typed-client = { version = "0.4", default-features = false,
+                      features = ["backend-rumqttc-next", "macros", "json"] }
+```
+
+The public API is identical either way; the backend is not visible in any
+signature. Today the two are also behaviourally equivalent — the fork's extra
+facilities (manual acks, publish tracking) are not yet reachable through the
+crate's API — so there is no reason to switch unless you are helping to exercise
+the second backend.
+
 For custom TLS setups you can build the rustls config yourself. The crate
 re-exports the backend's `rustls` (version-matched, so you don't add a
 separate `rustls` dependency that could drift out of sync):

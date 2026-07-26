@@ -131,6 +131,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CallOptions::builder().timeout(d).build()`), so `call_with(&req,
   CallOptions::with_timeout(d))` reads cleanly without the full builder chain.
 
+- **Second MQTT backend behind a feature: `backend-rumqttc-next`
+  (EXPERIMENTAL).** The client's transport stack is now selected at compile time
+  through a `backend-*` feature, and a second implementation ships alongside the
+  default one: `rumqttc-v4-next` / `rumqttc-v5-next` 0.33.3, the maintained fork
+  of rumqttc. Enable it *instead of* the default backend — the two are mutually
+  exclusive and enabling both is a compile error:
+
+  ```toml
+  mqtt-typed-client = { version = "0.4", default-features = false,
+                        features = ["backend-rumqttc-next", "macros", "json"] }
+  ```
+
+  **Caveats, all deliberate.** The fork's MSRV is 1.89, above this crate's
+  1.85.1, so the feature is not covered by the MSRV job and is not part of the
+  documented (docs.rs) configuration; the whole public API is identical either
+  way, so nothing is missing from the rendered docs. The feature buys no new
+  capability yet — the fork's manual-ack and publish-tracking facilities are not
+  reachable through the current backend seam (see below) — so on today's API the
+  two backends are behaviourally equivalent, and the default (`backend-rumqttc`,
+  upstream) remains the supported choice. It exists so the backend seam is proven
+  by a real second implementation rather than by a single-implementation trait.
+
 ### Changed
 
 - The `mqtt-typed-client`, `-core`, and `-macros` crates now compile on Rust

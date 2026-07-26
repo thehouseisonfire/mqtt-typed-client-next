@@ -515,10 +515,12 @@ the mqtt5 event-loop prototype before the extraction (maintainer decision #3, so
 trait shape would not be frozen around a single backend). We keep the *intent* and
 change the *route*:
 
-1. **Extract `MqttBackend`/`MqttEventSource`/`MqttBackendFactory` with TWO impls
-   from the start** — `backend-rumqttc` (upstream) and `backend-rumqttc-next` — plus
-   the tier-1/tier-2 capability machinery (§4b). No behaviour change on the default
-   backend.
+1. **~~Extract `MqttBackend`/`MqttEventSource`/`MqttBackendFactory` with TWO impls
+   from the start~~ — DONE 2026-07-26.** `backend-rumqttc` (upstream) and
+   `backend-rumqttc-next` (fork 0.33.3, not the alpha), plus the tier-1/tier-2
+   capability machinery (§4b). No behaviour change on the default backend. What it
+   proved — and what it deliberately left unproven — is §11; read that before
+   starting step 2.
 2. **Prototype the mqtt5 event-loop adapter** (§6 #1) — validate that
    `poll() -> BackendEvent` is the right LCD.
 3. **Add `backend-mqtt5` impl + capability markers** (§4).
@@ -891,6 +893,72 @@ whole point of §4b:**
   on outstanding messages**. §5a correction #2 (hard local backstop cap) is mandatory
   there, not merely prudent.
 
-**Release-shape caveat:** `0.34.0-alpha` is a pre-release. Depending on it from a
-published release pulls an alpha into every downstream, so `backend-rumqttc-next`
-must be an opt-in feature, never the default, until a stable `0.34.0` exists.
+**Release-shape caveat — resolved by taking `0.33.3` instead (2026-07-26).**
+`0.34.0-alpha` is a pre-release, and depending on it from a published release
+pulls an alpha into every downstream. The fork has since cut a *stable* `0.33.3`
+carrying both ack axes, so the implementation pins that and the caveat no longer
+binds. `backend-rumqttc-next` stays opt-in anyway, for the MSRV reason (§2.8 of
+the plan), not the pre-release one. What `0.34` adds on top and we forgo for now:
+the `ClientError::InvalidRequest` split (see §11), `TopicAliasPolicy`'s changed
+default (inert while `auto_topic_aliases` is `false`, which it is), and the
+`0.34` API churn generally. The bump is a version change in
+`[workspace.dependencies]` plus whatever `core/src/backend/rumqttc_next/` needs —
+by construction nothing outside that module can be affected.
+
+## 11. What the two-backend extraction proved (2026-07-26)
+
+§5 step 1 is done: two backends, one seam, both green against a live broker.
+This section records what the exercise *established*, as distinct from what it
+built — the part that would otherwise have to be rediscovered in step 2.
+
+**1. The seam held, and the one place it did not is a design finding, not a
+patch.** `backend/api.rs` and `backend/event.rs` are byte-identical from before
+the second backend to after it. Nothing outside `core/src/backend/` names a
+backend crate — including test helpers and their *return types*, which is where
+the leak had actually survived (§5 gate "after H"). But the neutral connection
+target — `host` + `port` + `transport` as three independent fields — **does not
+survive this backend.** Upstream keeps a single `broker_addr` string and reads a
+ws URL straight out of it; the fork moved the WebSocket target into the *broker*
+value (`Broker::websocket`), so `transport` alone can no longer say where to
+connect. The lowering now decides both halves together (`BrokerPlan` beside
+`TransportPlan`). **Carry into step 2: `ConnectionOptions`' connection target
+wants to be one value, not three fields.**
+
+**2. The capability lattice earned its keep, and gained a variant doing so.**
+Reporting the fork's ack axes as `NotImplementedByBackend` would have been
+false — the fork *does* implement both — and would have erased the single
+difference the pair exists to surface, so `UnsupportedReason` gained
+`NotExposedByFacade`: the backend has it, our seam cannot reach it. That
+distinction is internal (both map to the same public `CapabilityError`) but it is
+the honest one, and it is what makes point 3 legible rather than invisible.
+
+**3. What stayed unexercised, and why that is the accepted debt.** Both ack axes
+the lattice declares are still **unconsumable**, and the fork proves it is our
+seam and not the backend that blocks them: `publish_raw` returns `()` with no
+slot for an outbound handle, and `BackendEvent::Message` carries no ack token, so
+`*_tracked` / `Notice` and `set_manual_acks` / `ManualAck` have nowhere to land.
+Adding those slots is precisely what step 2 (the mqtt5 adapter) is for — §2's
+divergence 3 forbids freezing their shape around rumqttc. Likewise
+**event-loop ownership** is untested by this pair by construction: both backends
+are poll loops and reconnect stays ours, which is exactly why the pair was safe
+to take first (§5) and exactly why it proves nothing about a backend that owns
+its own reconnect.
+
+**4. A facade-wide gap, surfaced by the port but not caused by it.** An invalid
+topic and "the event loop is gone" arrive as the same `ClientError::Request`, and
+`ClientOperationError` can only say `RequestChannelClosed` / `RequestChannelFull`
+— so a caller publishing to an invalid topic is told the channel is closed. This
+was first written up as a fork divergence; review refuted it — upstream 0.25.1
+conflates identically (`client.rs:84-86`), so the gap is **live on the default
+backend today**. Not fixed here: a new variant is public API and both backends
+must agree on its meaning. `0.34` splits the fork half out as `InvalidRequest`,
+so the eventual fix is cheap on that side and a facade decision on ours.
+
+**5. Below the integration line, a backend can be wrong in a way no unit test
+sees.** The WebSocket break in point 1 did not fail at construction — it failed
+on every `poll()`, forever, flattened into a generic network error, because no
+unit test opens a socket. It was found by code review, and the gate that would
+have caught it (the full suite against a live broker, per backend) had no CI
+equivalent: of nine integration files, CI ran two. CI now runs `--tests` per
+backend. **The lesson for step 2 is procedural: a new backend is not "green"
+until it has talked to a broker.**
