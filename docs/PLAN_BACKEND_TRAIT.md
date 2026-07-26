@@ -7,10 +7,11 @@ tier-1/tier-2 capability machinery of §4b.
 
 Status: **revision 3** — folded two adversarial critique rounds (2026-07-25).
 
-**Implementation progress (2026-07-26): commits A through E are landed**
+**Implementation progress (2026-07-26): commits A through F are landed**
 (`7708841`, `242e48f`, `a6a25e2`, `f57c43d`, `1c24ace`, `d1348e0`, `e67bb4b`,
-`2d9a3c5`, plus E itself). A-D′ were reviewed and the review folded. **Next is
-commit F.** Three things the review changed that later commits depend on:
+`2d9a3c5`, `52a1269`, `0fd4ff3`, `7aa06e8`). A-E were reviewed and both reviews
+folded; **F has not been reviewed yet.** **Next is commit G.** Three things the
+A-D′ review changed that later commits depend on:
 
 - The `Into<MqttClientError>` bound is now honoured at the call sites, so a
   backend with its own error type compiles. It did not before.
@@ -626,7 +627,7 @@ missed:
    bound to the upstream workspace dep.
 
 **F. `feat(core): backend feature selection + compile_error mutual exclusion`**
-Carries the plumbing E could not: `rumqttc` becomes an optional dependency, the
+— **DONE** (`7aa06e8`). Carries the plumbing E could not: `rumqttc` becomes an optional dependency, the
 transport features become `rumqttc?/…`, the engine's `rumqttc` feature moves onto
 `backend-rumqttc`, and the root crate gains `default-features = false` plus a
 backend passthrough. Then `backend-rumqttc` in `default` at **both** levels
@@ -638,7 +639,25 @@ both-backends builds produce the guiding error, not a wall of type errors.
 `cargo build -p mqtt-typed-client-core --no-default-features` and root
 `--no-default-features --features json` both build. After F they hit the
 no-backend `compile_error!`. That is a real break for anyone building the
-published crate with defaults off.
+published crate with defaults off. **Recorded** in the CHANGELOG's Unreleased
+`Changed (BREAKING)`.
+
+**As landed, with two divergences:**
+
+- **Only the no-backend `compile_error!` exists.** The both-backends case is not
+  expressible yet: `#[cfg(feature = "backend-rumqttc-next")]` on a feature no
+  manifest declares fires `unexpected_cfgs`, which `-D warnings` turns fatal.
+  It lands with the feature, in G.
+- The no-backend error is genuinely the *only* error, and that is not luck:
+  `compile_error!` is reported during macro expansion and rustc aborts after
+  that phase, so name resolution never runs and no `ActiveBackend` type error
+  can leak. CI asserts both halves, because that property is what the guiding
+  error depends on.
+- **A latent bug surfaced**, unrelated to backends but only reachable once the
+  root took core with `default-features = false`: `prelude::BincodeSerializer`
+  was re-exported unconditionally while core gates it behind
+  `bincode-serializer`, so `--no-default-features --features
+  backend-rumqttc,json` did not build. Now gated on the root's `bincode`.
 
 **G. `feat(core): backend-rumqttc-next impl`**
 The fork behind its own feature: options lowering with `TransportPlan`, QoS free
