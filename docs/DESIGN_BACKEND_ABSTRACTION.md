@@ -727,6 +727,18 @@ handler that drops tokens is a bug you can see.
    and `ack_common` is not version-parameterized, so a rejected or dropped token on
    v4 emitted a malformed v3.1.1 PUBACK (our issue #121 → our PR #126, which makes
    the gate v5-only upstream too).
+8. **The broker's GRANTED QoS is discarded — pre-existing, all backends, found
+   2026-07-27 during the QoS-decoupling review.** `backend/rumqttc/grant.rs:17,49`
+   match `Success(_) => None` on both protocols, so a SUBACK that grants a LOWER
+   QoS than requested (entirely legal: MQTT-3.9.3-2, and brokers do it under
+   policy) is indistinguishable from one that granted what we asked. A
+   subscription silently downgraded from QoS 2 to QoS 0 keeps reporting the
+   requested level. Not introduced by the decoupling — it is simply the one QoS
+   path in the backend that never reaches a converter, which is why nobody had
+   looked at it. Two decisions owed: whether granted QoS becomes part of
+   `BackendEvent`/the subscription handle at all, and whether a downgrade is an
+   error, a warning, or observable state. Deliberately NOT folded into the
+   decoupling commit; it is a behaviour change with a public surface.
 
 ## 7. no_std considerations
 
