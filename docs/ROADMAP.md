@@ -257,6 +257,26 @@ below are self-contained and not.*
 *Not planned work — shipped behaviour that is wrong or misleading, recorded so
 it is not rediscovered. Each names where the fix belongs.*
 
+- [ ] **The documented WebSocket-over-TLS recipe silently disables TLS on the
+  default backend** (found 2026-07-27, while planning the connection-target
+  reshape)
+  `Transport`'s rustdoc says to "use the `ws://` scheme even for `Wss` — the TLS
+  is stated by the variant, not by the scheme"
+  (`core/src/client/connection_options.rs:300-313`). That is true on the fork
+  and **false on upstream rumqttc, which is the default backend and what
+  docs.rs renders.** Upstream hands the request to
+  `client_async_tls_with_connector`, which selects the mode from the URI scheme:
+  `uri_mode` maps `ws` → `Mode::Plain` (`tungstenite-0.26.2/src/client.rs:144-150`)
+  and `wrap_stream` then returns a plain stream, **discarding the TLS connector**
+  (`async-tungstenite-0.29.1/src/tokio/rustls.rs:34-36`). No error is raised. The
+  fork is the opposite — it runs `tls_connect` itself and its `Broker::websocket`
+  *rejects* `wss://`.
+  Net: `wss://` in `host` works on both backends; `ws://` + `Transport::Wss` —
+  the spelling the docs recommend — gives an **unencrypted** connection on the
+  default one. The reshape makes this unrepresentable from 0.5 (the target holds
+  the parts and each backend renders its own scheme), but the wrong advice is
+  already published. **Decide: 0.4.x doc patch, or wait for 0.5.**
+
 - [ ] **`from_url` cannot configure WebSocket, and `host` is not a host there**
   ([#12](https://github.com/holovskyi/mqtt-typed-client/issues/12))
   A WebSocket connection needs the whole `ws://host:port/path` URL in
