@@ -184,7 +184,9 @@ jobs:
             echo "$pkg: expected the no-backend build to fail, but it succeeded"
             exit 1
           fi
-          grep -q "no MQTT backend selected" no-backend.log || {
+          # Same rule as the both-backends step below: assert on the sentence
+          # that carries the fix, not on the opening words.
+          grep -q 'Enable exactly one `backend-\*` feature' no-backend.log || {
             echo "$pkg: it failed, but not with the guiding error:"
             cat no-backend.log
             exit 1
@@ -242,7 +244,11 @@ jobs:
             echo "$pkg: expected the both-backends build to fail, but it succeeded"
             exit 1
           fi
-          grep -q "two MQTT backends selected" both.log || {
+          # Match the invariant, not the prose: the opening sentence had to
+          # change when a third backend landed ("two" stopped being true) and
+          # this assertion did not, which went unnoticed because CI had not run
+          # since. Everything grepped for here is load-bearing in the message.
+          grep -q 'Exactly one `backend-\*` feature may be enabled' both.log || {
             echo "$pkg: it failed, but not with the guiding error:"
             cat both.log
             exit 1

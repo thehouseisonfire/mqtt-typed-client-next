@@ -44,6 +44,12 @@ compile_error!(
 	 backend-rumqttc`, or `features = [\"backend-rumqttc\"]` in Cargo.toml."
 );
 
+// CI asserts on both messages above and below — it greps for "Enable exactly
+// one `backend-*` feature" and "Exactly one `backend-*` feature may be enabled"
+// respectively. Rewording those two clauses means editing
+// `.github/workflows/ci.yml` in the same commit; the opening sentence is free
+// to change, which is why the assertion no longer matches it.
+//
 // Pairwise rather than a count, because `cfg` has no arithmetic. Three backends
 // mean three pairs; a fourth would mean six, at which point this wants a build
 // script instead. The message stays the same for every pair: the cause is nearly
