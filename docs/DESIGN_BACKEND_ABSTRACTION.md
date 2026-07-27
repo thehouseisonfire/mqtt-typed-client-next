@@ -521,9 +521,19 @@ change the *route*:
    capability machinery (§4b). No behaviour change on the default backend. What it
    proved — and what it deliberately left unproven — is §11; read that before
    starting step 2.
-2. **Prototype the mqtt5 event-loop adapter** (§6 #1) — validate that
-   `poll() -> BackendEvent` is the right LCD.
-3. **Add `backend-mqtt5` impl + capability markers** (§4).
+2. **Build the mqtt5 adapter, PoC first** (§6 #1, §9a). Scope agreed 2026-07-27:
+   it lives at `core/src/backend/mqtt5/` behind `backend-mqtt5` from the first
+   commit — not a throwaway spike, and not the full release apparatus either. v0
+   is connect / publish / subscribe / poll, auto-ack, v5 only, no TLS, minimum
+   capability markers, marked experimental; CI, the feature matrix, docs.rs and
+   publishing all wait until `MqttEventSource`'s shape has stopped moving. The
+   question it must answer is **whether a trustworthy `BackendEvent::Disconnected`
+   can be synthesized at all**, not whether we can live with their event loop.
+   **Two prerequisites, both cheap and both better done first:** `TlsConfig::Pem`
+   (§8 #4, a MINOR while mqtt5 is still absent) and cutting the engine's QoS
+   feature link (§11 1a, breaking, rides 0.5.0).
+3. **Add capability markers + the ack axis** (§4), TLS, and v4 support; then the
+   release apparatus.
 4. **no_std runtime abstraction** — much later, separate (§7).
 
 **Why this pair first.** It splits the two axes of difficulty instead of taking both
@@ -536,14 +546,21 @@ each, so the narrowing lattice gets a real workout **without touching mqtt5**. T
 port is also de-risked: the whole workspace was ported to the fork and the suite ran
 green against a live broker on 2026-07-25 (§10).
 
-**Standing condition, carried over from decision #3.** Do NOT freeze the shape of
-`MqttEventSource` or the reconnect seam around this pair. mqtt5 owns its own
-reconnect/backoff/session-restore (§6 #1), so **reconnect must be designed as a
-backend-provided policy from the start**, not as the current hardwired assumption
-that the library owns the loop. This is the one thing the dropped mqtt5-first
-ordering was protecting, and it stays protected by construction rather than by
-sequencing. What remains genuinely unexercised until step 2 is event-loop ownership —
-a known, accepted debt.
+**Standing condition, carried over from decision #3 — DISCHARGED 2026-07-27, and
+not the way it was written.** It said: do not freeze `MqttEventSource` or the
+reconnect seam around this pair, because mqtt5 owns its own reconnect and so
+**reconnect must be designed as a backend-provided policy from the start**. The
+premise turned out to be false. mqtt5's reconnect is a default, not a constraint:
+one flag disables it, and on custom TLS it is absent regardless (§6 #1). So the
+seam does not need to invert. **Reconnect stays the library's in v0; backend-owned
+reconnect becomes a capability a backend may later claim, and mqtt5 cannot claim
+it uniformly today.**
+
+What survives of the condition is the caution, not the prescription: do not
+harden `MqttEventSource` around the two poll-loop backends, because the thing
+step 2 actually stresses is **event synthesis, not event-loop ownership**. mqtt5
+emits nothing on an unexpected disconnect, so `BackendEvent::Disconnected` has to
+be manufactured from a 1 Hz liveness poll. That is the debt step 2 pays down.
 
 ## 5a. Deferred-ack consumer-half plan (rumqttc prototype — step 1′)
 
@@ -627,28 +644,65 @@ handler that drops tokens is a bug you can see.
 
 ## 6. Hard problems & risks
 
-1. **Event-loop ownership mismatch (deepest; prototype first per decision #3).**
-   The library assumes IT owns a pollable loop and drives reconnect: `run()` polls,
-   backs off exponentially, and calls `resubscribe_all()` on a fresh session
-   (async_client.rs:201-344). rumqttc fits. **mqtt5 does not** — callback-per-
-   subscription through a single unbounded mpsc, and it owns reconnect/backoff/
-   session-restore/resubscribe itself. The mqtt5 adapter must forward callbacks
-   into a channel to synthesize `BackendEvent`s AND be able to SUPPRESS the
-   library's own backoff loop. → make the run-loop's reconnect a backend-provided
-   policy (or a capability a self-reconnecting backend opts out of).
+1. **Event-loop ownership mismatch — REASSESSED 2026-07-27, and it is much
+   smaller than this entry claimed.** The library assumes IT owns a pollable loop
+   and drives reconnect: `run()` polls, backs off exponentially, and calls
+   `resubscribe_all()` on a fresh session (async_client.rs:201-344). rumqttc fits.
+   mqtt5 delivers per-subscription callbacks and owns reconnect/backoff/
+   session-restore/resubscribe — **by default**. Read against 0.38.0 source:
+
+   - **Its reconnect is disableable.** `ConnectOptions::with_automatic_reconnect(false)`
+     (`types.rs:125`); the monitor task is spawned *only* under
+     `reconnect_config.enabled` (`client/inner.rs:639-647`), so with it off the task
+     does not exist. "mqtt5 owns the event loop" was a default we mistook for a
+     constraint.
+   - **On custom TLS it is off whether we ask or not.**
+     `connect_with_tls_and_options_internal` never spawns the monitor at all, only
+     `tracing::warn!("Automatic reconnection with custom TLS config is not yet
+     supported")` (`client/inner.rs:686`). Any TLS connection is passive by
+     construction.
+
+   **Decision: reconnect ownership is a per-backend CAPABILITY, and v0 keeps it
+   OURS** (theirs disabled). Not for de-risking — because delegating would give one
+   backend two different reconnect semantics depending on transport, which cannot be
+   documented honestly. `BackendOwnedReconnect` stays in the lattice for a backend
+   that can do it uniformly; mqtt5 today cannot. Filed upstream as W2-A (see
+   `EXTERNAL_ISSUES.md`).
+
+   **What the adapter must still solve, and it is the real work:** synthesizing
+   `BackendEvent::Disconnected`. mqtt5 emits no event on an unexpected drop, a broker
+   DISCONNECT, or a keepalive timeout — the reader task stores an `AtomicBool` and
+   nothing else. Our only source is a 1 Hz `is_connected()` poll. This, not
+   reconnect, is what the PoC exists to measure. Filed upstream as issue #123.
 2. ~~**Neutralize wire types first**~~ — **resolved**, step 0 is complete: the wire
    form is the neutral `PublishPropsNeutral` and the trait can be spelled today.
    The residual coupling is `BackendPollError` (§1), which is deliberate.
 3. **Capabilities are non-monotonic** — see §4 table; a single ack bit gates the
    wrong things.
-4. **TLS is backend-coupled → breaking.** `RustlsClientConfig` wraps rumqttc's
-   rustls; backends pin different rustls majors (mqtt5 is rustls/ring-only, no
-   native-tls). Custom-TLS users are exposed to the backend's rustls identity;
-   the `rustls` re-export must become backend-conditional.
+4. **TLS is backend-coupled → breaking. PREMISE CORRECTED 2026-07-27.** The
+   version-skew story was wrong: mqtt5 0.38.0 pins `rustls = "0.23.41"` and our
+   tree already resolves `rustls 0.23.41` via rumqttc → tokio-rustls 0.26. Same
+   major, Cargo unifies, **no skew exists today**.
+
+   The real blocker is structural and worse: mqtt5's `build_tls_config()` is
+   private (`transport/tls.rs:360`) and its public custom-TLS surface is
+   PEM/DER bytes only (`transport::tls::TlsConfig`, supplied to
+   `connect_with_tls[_and_options]`). **There is no injection point for a prebuilt
+   `rustls::ClientConfig` at any version**, so our `TlsConfig::Rustls` is
+   *unrepresentable* on this backend rather than merely version-coupled. Two
+   corollaries: its `addr` is a `SocketAddr`, so we resolve DNS ourselves; and
+   mqtt5 is rustls/ring-only with no native-tls, so `tls-native` +
+   `backend-mqtt5` must become a `compile_error!`. See §8 #4 for the resolution.
 5. **Backpressure semantics diverge.** `event_loop_capacity` feeds rumqttc's
    bounded flume channel (config.rs:72, async_client.rs:79); mqtt5's inbound path
    is unbounded — the setting is meaningless there. `ClientSettings` doc comments
    make rumqttc-specific promises.
+   **Refined 2026-07-27:** "unbounded" is precise — `mpsc::unbounded_channel` at
+   `callback.rs:62` and `client/direct/ack.rs:301`. On the auto-ack path there is
+   no backpressure at all; real backpressure exists only via `subscribe_with_ack`,
+   where a withheld PUBACK holds a Receive-Maximum slot. So on mqtt5 the choice of
+   ack mode *is* the choice of whether backpressure exists — another place where
+   our two supposedly orthogonal axes are coupled on this backend (cf. §9 #108).
 6. **`0`/panic handling is rumqttc-specific.** `to_backend_v4`/`v5` validate to
    avoid rumqttc assert-panics (connection_options.rs:395,510); each backend has
    its own panic surface → validation must go per-backend.
@@ -661,8 +715,18 @@ handler that drops tokens is a bug you can see.
    **narrowing input** to the capability lattice (§4b). `ProtocolVersion` stays a
    runtime field — that decision is **confirmed, not threatened**. The real question
    is which capabilities survive a given connection, and the answer is a tier-2 typed
-   error at CONNECT. Concretely for mqtt5 + a v4 request: reject at connect while its
-   v3.1.1 path is unproven, rather than silently speaking an untested protocol.
+   error at CONNECT.
+   **Policy sharpened 2026-07-27: reject the CAPABILITY, not the CONNECTION.**
+   mqtt5 + v4 is allowed; tier 2 withholds `DeferredAck`. Rejecting the whole
+   connection is too blunt — basic pub/sub on their v4 path is plausible, it is
+   merely untested, and our own integration suite is what turns "unproven" into
+   either "proven" or a bug report with a reproduction. The policy holds while that
+   suite is green on v4 + mqtt5; if it fails we hard-reject until fixed, which is a
+   decision by evidence rather than by caution. Withholding `DeferredAck` is not
+   conservatism but safety: upstream's own gate did not check `protocol_version`
+   and `ack_common` is not version-parameterized, so a rejected or dropped token on
+   v4 emitted a malformed v3.1.1 PUBACK (our issue #121 → our PR #126, which makes
+   the gate v5-only upstream too).
 
 ## 7. no_std considerations
 
@@ -693,18 +757,51 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
    compile error would require typestate on `ConnectionOptions`, whose `session` and
    `protocol` fields are public and assigned in-tree — a hard break of shipped 0.3
    API that still would not cover broker-side revocation.
-2. **Self-reconnecting backend policy (highest leverage).** Suppress the library's
-   `run()` reconnect entirely for mqtt5 and adopt the backend's, or force backends
-   into the "library owns reconnect" model (which mqtt5 fights)?
+2. **~~Self-reconnecting backend policy~~ — RESOLVED OURSELVES 2026-07-27, and it
+   was never his question to answer.** The dilemma assumed mqtt5 *fights* the
+   "library owns reconnect" model. It does not: its reconnect is one flag
+   (`with_automatic_reconnect(false)`), and on custom TLS it is absent regardless
+   (§6 #1). So the library keeps reconnect for v0, and backend-owned reconnect
+   becomes a capability a future backend may claim rather than a fork in the road.
+   What *is* genuinely hard on mqtt5 is the opposite direction — getting a reliable
+   *disconnect* signal out of it — and that is an upstream defect (#123), not a
+   design question for us.
 3. **~~Are the two ack axes both first-class now~~ — FULLY ANSWERED, CLOSED
    (`#110` completed 2026-07-24, mqtt5 0.38.0).** Deferred inbound ack shipped as
    the TLA+-checked `AckToken`; Drop behaviour = **ack-on-drop** with a reason code
    + warn log (§4). Nothing left open with him on this axis.
-4. **TLS: accept backend-version-coupled `TlsConfig::Rustls`** (switching backend is
-   breaking for custom-TLS users), or invest in a fully neutral TLS config (larger,
-   lossy against backend-specific TLS features)?
+4. **~~TLS: accept coupling or invest in neutrality~~ — REFRAMED AND ANSWERED
+   2026-07-27.** The question rested on a false premise (no rustls major skew
+   exists, §6 #4) and missed the real one (mqtt5 accepts no prebuilt
+   `ClientConfig` at all). Neither original option survives contact with that.
+
+   **Answer: a portable bytes variant plus a semver-exempt hatch.** Add
+   `TlsConfig::Pem { ca, client_auth, alpn }` as the documented portable surface —
+   it lowers natively on all three backends (an exact field match to
+   `rumqttc::TlsConfiguration::Simple`, and to `set_tls_config`/DER fields on
+   mqtt5). Keep `TlsConfig::Rustls` as an explicitly semver-exempt escape hatch
+   that yields a typed connect-time capability error on mqtt5 — the lattice's
+   existing "not exposed by the facade" shape, consistent with tier 2. Gate the
+   `crate::rustls` re-export behind a private umbrella feature covering the two
+   rumqttc backends (widening the predicate at the `From` impls and the lowering
+   too, not only the re-export — `backend/mod.rs:112-118` documents the opposite
+   rule today for a real reason).
+
+   This is the shape `rumqttc::TlsConfiguration` and `reqwest::tls` both arrived at
+   independently. Rejected: full neutrality (largest and lossiest — custom
+   `ServerCertVerifier`, cipher suites, resumption, SNI all die), and reqwest's
+   `Box<dyn Any>` hatch (it exists because reqwest's TLS features are *additive*
+   and dispatch at runtime; ours are exclusive, so `Any` converts a compile error
+   into a runtime one for nothing).
+
+   **Semver: MINOR.** `TlsConfig` is already `#[non_exhaustive]`, so this ships in
+   a 0.4.x, and gating the re-export is observable only in a configuration that
+   does not exist yet. **Doing it before mqtt5 lands is what keeps it minor.**
 
 ## 9. mqtt5 integration strategy (audited against v0.37.1 source, 2026-07-11; ack story + protocol coverage updated for 0.38.0)
+
+> **Line numbers below are 0.37.1 and several are stale. §9a re-audits the whole
+> thing against 0.38.0 and lists four claims here that are wrong. Read §9a first.**
 
 **Protocol correction (2026-07-25):** earlier drafts of this doc called mqtt5 a
 "v5-only backend". That is wrong — v3.1.1 landed in 0.12.0 (2025-12-07) for client,
@@ -825,6 +922,73 @@ low-level stream (#109) is closed — so engine adoption is now the *only* live
 lever on double routing, and it is still goodwill first: it helps him more than
 us.
 
+## 9a. Re-audit against 0.38.0 (2026-07-27) — read this, not §9's line numbers
+
+§9 was written against 0.37.1. Everything below was read in the published
+`mqtt5` 0.38.0 / `mqtt5-protocol` 0.14.x archives and verified a second time by
+an adversarial pass. **0.38.0 is head**: `main` is one commit ahead
+(`5d7b154`), touching only the CLI and CHANGELOG.
+
+**Versions and constraints.** `mqtt5` 0.38.0, `mqtt5-protocol` 0.14.2 (0.38.0
+declares `0.14.0`). MSRV **1.88**, edition 2021 — ours is 1.85.1, so the mqtt5
+backend inherits a higher MSRV exactly as the fork backend does. `tokio 1.47`
+with `features = ["full"]`, `rustls 0.23.41` (ring), `tokio-rustls 0.26`.
+**Default features are `["broker", "transport-websocket", "transport-quic"]` —
+depend with `default-features = false`.**
+
+**Four §9 claims are wrong or materially incomplete:**
+
+1. **"A single reader task both delivers PUBLISH and fulfils control-plane acks,
+   same await point" — HALF WRONG, and it was load-bearing.** It was the reason
+   #109 was refused. The reader still handles SUBACK/UNSUBACK/PUBACK/PUBCOMP and
+   PINGRESP inline, but `CallbackManager::dispatch` is a non-blocking enqueue onto
+   a lazily spawned FIFO worker (`callback.rs:60-69,234`). A blocking consumer can
+   no longer starve keepalive or our own acks — only other subscriptions, plus
+   unbounded memory. **This is our strongest lever if we ever reopen #109**
+   (PARKED-1 in `EXTERNAL_ISSUES.md`).
+2. **§9 is silent on `on_connection_event`.** It exists
+   (`client/mod.rs:196`, `ConnectionEvent` at
+   `mqtt5-protocol/src/connection.rs:53-71`) but only `Connected` and
+   `Reconnecting` ever fire — see §6 #1 and issue #123.
+3. **§9 is silent on reconnect being disableable** — see §6 #1.
+4. **§9 is silent on the TLS injection gap** — see §6 #4.
+
+**Stale citations whose claims survive:** publish-ack timeout
+`direct/mod.rs:631` → **`:656`**, and there are **three** of them, all 10s and
+unconfigurable (`:656` PUBACK/PUBCOMP, `:1002` SUBACK, `:1151` UNSUBACK);
+`validate_deferred_ack` `types.rs:56-82` → `:57-82`; wildcard scan
+`callback.rs:207-215` → `:209-215`; `with_protocol_version` `types.rs:144` →
+`:140-144`. `message.rs:183` (the payload `to_vec`) is unchanged but now lives
+in the published `mqtt5-protocol`.
+
+**New facts that shape the adapter:**
+
+- **The connection target is a separate `&str` argument to `connect()`**, not a
+  field of `ConnectOptions`. Second backend in a row confirming §11 point 1: the
+  target wants to be one value.
+- **Only `client_id` is mandatory.** Ours with no counterpart: `TlsConfig::Rustls`
+  (§6 #4). Theirs unmapped, all optional: `receive_maximum`,
+  `maximum_packet_size`, `topic_alias_maximum`, CONNECT user properties, auth
+  method/data, `session_config`, `keepalive_config`, `codec_registry`,
+  `deferred_ack`, `reconnect_config`. Note `deferred_ack` needs a
+  `receive_maximum` **our `ConnectionOptions` cannot express today** — the
+  first-class-field decision from §4b is now load-bearing, not tidiness.
+- **`publish` awaits its ack internally** and returns
+  `PublishResult::{QoS0, QoS1Or2{packet_id}}` — there is **no outbound
+  ack-correlation handle**, so nothing fills the slot our `Notice` equivalent
+  would occupy. Publish also takes `impl Into<Vec<u8>>`: we pay a copy outbound
+  as well as inbound.
+- **Deferred ack does not fan out** — `AckCallbackManager::find_one` returns
+  exactly one callback, exact beating wildcard (`ack.rs:339-352`). Our fan-out
+  ack accounting (§5a) therefore has no upstream counterpart to lean on.
+- **v3.1.1 remains untested upstream** — zero `V311` hits across 84 test files.
+  Our policy is §6 #7: allow, withhold `DeferredAck`, and let our own suite
+  generate the evidence.
+
+**Issues we filed off this audit:** #123 (connection events), #124 (a panicking
+callback permanently kills delivery), #125 (`on_error` never invoked), and PR
+#126 closing #121. Register: `EXTERNAL_ISSUES.md`.
+
 ## 10. rumqttc-next fork: structure recon (0.34.0-alpha, 2026-07-25)
 
 Read from the published `.crate` archives, not docs.rs (which has no build for
@@ -937,6 +1101,26 @@ CHANGELOG and README entries) claimed identity; review refuted it.
   exemptions") and it is now also a backend-visibility leak. **Step 2 inherits
   it: a third backend either grows a third pair of conversions in the engine or
   these come off the public surface.**
+  **RESOLVED 2026-07-27 — neither, and the engine is not touched.** The leak is
+  one line in `core/Cargo.toml:46`: `backend-rumqttc = ["dep:rumqttc",
+  "mqtt-topic-engine/rumqttc"]`. Cut the feature link and add
+  `core/src/backend/rumqttc/qos.rs`, mirroring the fork backend's already-shipped
+  `rumqttc_next/qos.rs` (~35 lines of free functions — the orphan rule forbids
+  `From` between two foreign types). Engine semver: **no change, no release**;
+  the conversions stay available to standalone users who enable the feature
+  themselves. Our semver: **breaking**, so 0.5.0, which is already breaking for
+  the connection-target reshape (point 1 above); the conversions are un-enabled
+  rather than removed, so a user restores them with one manifest line.
+  Rejected: removing them from the engine (costs an engine major and a legitimate
+  standalone interop feature to achieve what cutting one line achieves), and a
+  third pair in the engine (that shape already failed once — the fork's unified
+  `mqttbytes-core` QoS collapses the two `From` impls into a duplicate — and it
+  would put mqtt5's semver, 0.35.1 → 0.38.0 in two weeks, inside a topic-matching
+  crate's public contract).
+  **Do this BEFORE the mqtt5 adapter**, or "just add a third pair" wins by
+  inertia once the adapter is mid-flight. Rule it establishes: every backend's
+  QoS mapping lives in `backend/<name>/qos.rs`, and adding a backend never
+  touches the engine.
 - `unstable::BackendOptions` differs in *shape*, not just in type — two variants
   over two crates on the fork, two over one crate upstream — and it is reachable
   from `ConnectionOptions::backend_tweak`. That is what the escape hatch exempts,
