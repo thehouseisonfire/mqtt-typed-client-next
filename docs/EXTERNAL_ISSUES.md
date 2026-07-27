@@ -233,9 +233,39 @@ Our **default** backend, `backend-rumqttc`, against **`rumqttc` 0.25.1**. A new
 addressee: everything below was found on 2026-07-27 while designing
 `ConnectionTarget`, and nothing has been sent yet.
 
-**R1. WebSocket-over-TLS fails OPEN: a `ws://` address discards the TLS
-connector and connects in cleartext.** PLANNED. Adversarially checked
-2026-07-27 — the mechanism survived, three of the wordings did not.
+| # | Subject | Status | Outcome |
+|---|---------|--------|---------|
+| #1065 | `Transport::Wss` with a `ws://` broker address connects in cleartext, silently | OPEN | Filed 2026-07-27 (was R1) |
+
+**R1 → #1065. WebSocket-over-TLS fails OPEN: a `ws://` address discards the TLS
+connector and connects in cleartext.** Adversarially checked twice; the
+mechanism survived both, several wordings did not.
+
+**Reproduced live before filing**, against the dev EMQX (plaintext ws on 8083,
+TLS ws on 8084), v4 and v5:
+
+| # | transport | address | listener | result |
+|---|---|---|---|---|
+| A | `Wss(tls)` | `ws://…:8083/mqtt` | plaintext | **CONNECTED** |
+| B | `Ws` | `ws://…:8083/mqtt` | plaintext | CONNECTED (control) |
+| C | `Wss(tls)` | `wss://…:8084/mqtt` | TLS | CONNECTED (control) |
+| D | `Wss(tls)` | `ws://…:8084/mqtt` | TLS | `invalid HTTP version` |
+| E | `Wss(tls)` v5 | `ws://…:8083/mqtt` | plaintext | **CONNECTED** |
+
+**A alone proves nothing** — that was the second check's sharpest point. C rules
+out a bad `TlsConfiguration`, and D shows the same configuration writing plain
+HTTP into a TLS port. Only A+C+D together establish that no TLS is applied.
+Generalise it: a positive result needs the controls that kill the alternative
+readings, or it is an anecdote.
+
+Three over-claims the check removed, all of which had survived the first pass:
+"no log line" (the repro installs no logger, so we never observed that);
+`websocket` described as implied by the defaults (it is opt-in; only
+`use-rustls-no-provider` is implied); and the reason `parse_url` cannot reach
+the state (it is not guarded — it stores `host_str()` with no scheme, which
+`split_url` then rejects, i.e. #808). Also cut: the section on the fork, since
+#1029 is the fork author posting in *their* tracker, so praising it there reads
+as a dig, and we are not a neutral party.
 
 `Transport::Wss(tls_config)` paired with a `broker_addr` whose scheme is `ws://`
 connects **in cleartext** wherever a plaintext WebSocket listener answers that
@@ -263,44 +293,47 @@ byte-identical code.**
   `v5/eventloop.rs`, `websockets.rs` or `tls.rs` — every one in the crate is in
   `state.rs`.
 
-So the transport variant states TLS and the scheme silently overrules it. Note
-the mismatch is **unreachable through `parse_url`** (`lib.rs:799-809` maps
-`wss` → `wss_with_default_config()`); it takes `MqttOptions::new(id, "ws://…",
-port)` plus an explicit `set_transport(Transport::wss(..))` — which is exactly
-what our own 0.4.0 rustdoc advised.
+Verified unchanged on `main` at `e886a78` before filing, so it cannot be closed
+as fixed-in-a-later-release. So the transport variant states TLS and the scheme
+silently overrules it. The mismatch is unreachable through `parse_url`, but NOT
+because that path is guarded: it stores `url.host_str()` with no scheme at all
+(`lib.rs:797-811`), which `split_url` then rejects at connect time — #808. It
+takes `MqttOptions::new(id, "ws://…", port)` plus an explicit
+`set_transport(Transport::wss(..))`, which is exactly what our own 0.4.0 rustdoc
+advised.
 
 *Ask, in preference order:* derive the mode from the transport variant rather
 than from the scheme; or error when `Wss` meets a non-`wss` scheme; or, at
 minimum, document that the scheme is load-bearing.
 
-*For reference, in the issue body, neutrally worded:* the maintained fork
-(`rumqttc-v4-next` / `rumqttc-v5-next` 0.33.3) resolves the same ambiguity the
-other way — it rejects a `wss://` URL at construction
-(`OptionError::WssRequiresExplicitTransport`, `src/lib.rs:406`, and again in
-`parse_url` at `:1276`) and performs the TLS handshake itself before the
-WebSocket upgrade (`src/eventloop.rs:1138-1140`). The practical effect is that
-the same intent is spelled `ws://` there and must be spelled `wss://` here.
-Do **not** carry our "same class as W2-E" shorthand into the issue — that is
-register-internal and means nothing to a rumqtt maintainer.
+*The fork comparison was CUT from the issue, and the reason generalises.* The
+fork resolves the same ambiguity the other way — it rejects `wss://` at
+construction (`OptionError::WssRequiresExplicitTransport`, v4-next
+`src/lib.rs:406`, v5-next `:364`) and does the TLS handshake before the upgrade
+(`src/eventloop.rs:1138-1140`). Useful information, but `#1029` in *their*
+tracker is the fork author announcing it, and we ship that fork as a backend —
+so praising it there is a dig from a party with an interest. **Rule: when the
+useful context involves a competing project we depend on, leave it out.**
+Likewise our "same class as W2-E" shorthand: register-internal, meaningless to a
+rumqtt maintainer.
 
 *Blocks us:* no, and that is deliberate — from 0.5.0 `ConnectionTarget` renders
 the scheme per backend, so the state becomes unrepresentable through our API.
 But it was **our own shipped defect until 0.4.1**: our rustdoc advised exactly
 the spelling that silently disables encryption, which is how this was found.
 
-*Before sending (rule 5), three things:*
-1. A live reproduction — a `Wss` connection to the dev broker on 8084 with a
-   `ws://` address, observed landing on the plaintext listener. **S7 of
-   `PLAN_0.5_CONNECTION_TARGET.md` performs the first live WebSocket run in this
-   repo's history; that is the moment.**
-2. A search of their tracker for a duplicate. Not done yet, and a duplicate link
-   is the cheapest way to spend the credibility rule 1 exists to protect.
-3. The issue body must itself say, verbatim: *"Found by reading the published
-   sources of `rumqttc` 0.25.1, `async-tungstenite` 0.29.1 and `tungstenite`
-   0.26.2. We have not yet reproduced it against a live broker; if you want a
-   packet capture before acting on it, we will attach one."* Also state that it
-   is misconfiguration-triggered rather than remotely exploitable, so a public
-   issue is the right venue and nobody feels ambushed.
+*Done before sending:* the live reproduction above; a duplicate search across
+five phrasings including closed issues and PRs (#808, #982, #881, #789, #742,
+#870, #193 are adjacent, none a duplicate); and a note in the body that this
+needs a specific address/transport pairing rather than being remotely
+triggerable, with an offer of a packet capture and of a PR.
+
+*Repro program:* not kept in-tree (throwaway, needs the dev broker). It is a
+four-case matrix over `rumqttc 0.25.1` with `websocket,use-rustls`; rebuild from
+the table above if it is ever needed again.
+
+*Owed if he engages:* a PR. We offered one for whichever of the three options he
+prefers, and option 1 is a small change at the two `Wss` arms.
 
 **R2. IPv6 hosts cannot work over WebSocket.** ~~PARKED~~ **REFUTED
 2026-07-27 — do not file.**
