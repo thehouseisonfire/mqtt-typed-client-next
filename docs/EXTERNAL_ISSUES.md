@@ -46,15 +46,18 @@ below is against **`mqtt5` 0.38.0 / `mqtt5-protocol` 0.14.x**.
 | #108 | Make `subscribe_with_options_raw` public | LANDED (not planned) | Refused. `Message` stays the only public delivery type → **on mqtt5, zero-copy is reachable only through the deferred-ack path**; our two ack axes, orthogonal by design, are coupled on this backend |
 | #109 | Low-level inbound-PUBLISH stream bypassing `CallbackManager` | LANDED (not planned) | Refused as a second delivery path. **Reopenable with measured numbers** — and one of his stated reasons has since become half-false, see PARKED-1 |
 | #110 | Opt-in manual inbound acks | LANDED | Shipped in 0.38.0 as deferred ack: `with_deferred_ack(true)`, `subscribe_with_ack`, move-only `AckToken`, ack-on-drop. TLA+ model at `specs/tla/deferred-ack/` |
-| #121 | `deferred_ack` accepts `ProtocolVersion::V311`, where its Receive Maximum precondition can't be signalled | OPEN | **Author invited a PR from us on 2026-07-27**: make it a v5-only gate in `validate_deferred_ack` plus a test asserting V311 + `deferred_ack` is rejected. He notes the malformed-PUBACK path (`ack_common.rs` not being version-parameterized) closes for free that way. **Decision owed: do we send it.** |
+| #121 | `deferred_ack` accepts `ProtocolVersion::V311`, where its Receive Maximum precondition can't be signalled | OPEN, PR owed | **Author invited a PR from us on 2026-07-27**: make it a v5-only gate in `validate_deferred_ack` plus a test asserting V311 + `deferred_ack` is rejected. He notes the malformed-PUBACK path (`ack_common.rs` not being version-parameterized) closes for free that way. **Accepted 2026-07-27 — PR is ours to write.** Consequence we accept: deferred ack on v4 + mqtt5 becomes formally closed upstream, not merely unreachable, which matches our own tier-2 policy |
+| #123 | The client never reports that a connection was lost, or why | OPEN | Filed 2026-07-27 (was W1-A) |
+| #124 | A panicking subscription callback permanently and silently stops message delivery | OPEN | Filed 2026-07-27 (was W1-B) |
+| #125 | `MqttClient::on_error` registers callbacks that are never invoked | OPEN | Filed 2026-07-27 (was W1-C) |
 
-### Wave 1 — DRAFT (adversarially checked 2026-07-27, three issues)
+### Wave 1 — FILED 2026-07-27 as #123, #124, #125
 
 Re-cut from two drafts to three after the check. Verified against 0.38.0 and
 against `main` at `5d7b154`, which touches none of these files. No duplicates in
 the tracker.
 
-**W1-A. The client never reports that a connection was lost, or why.**
+**W1-A → #123. The client never reports that a connection was lost, or why.**
 Four findings, one root: the public `ConnectionEvent` contract is unfulfilled.
 - `Disconnected` fires only from `disconnect()` (`src/client/mod.rs:341`) and
   from a custom-TLS connect failure (`src/client/inner.rs:681`). Not on a
@@ -78,7 +81,7 @@ synthesized from except a 1 Hz `is_connected()` poll (`state.rs:140-144`). This
 is the single hardest thing in the mqtt5 adapter and the one the PoC exists to
 measure.
 
-**W1-B. A panicking subscription callback silently kills delivery, forever.**
+**W1-B → #124. A panicking subscription callback silently kills delivery, forever.**
 A FIFO worker task serves the plain-subscribe callbacks (`src/callback.rs:60-69`)
 and **a second, structurally identical one serves `subscribe_with_ack`**
 (`src/client/direct/ack.rs:299-309`). A panic in a user callback unwinds the
@@ -92,7 +95,7 @@ Reproducible with no broker: `callback` is a public module.
 a typed API that promises delivery. We can catch unwind at our own callback
 boundary, but only for callbacks we own.
 
-**W1-C. `on_error` registers callbacks that are never invoked.**
+**W1-C → #125. `on_error` registers callbacks that are never invoked.**
 Four references to `error_callbacks` in the whole crate, none of them a read
 (`builders.rs:58`, `mod.rs:114`, `:214`, `:826`). The test that should have
 caught it (`tests/error_recovery.rs:184`) asserts nothing. Three lines to
