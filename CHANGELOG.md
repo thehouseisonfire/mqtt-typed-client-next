@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`TlsConfig::Pem { ca, client_auth, alpn }`** — configure TLS from
+  PEM bytes instead of a rustls `ClientConfig`. `TlsConfig::Rustls` still exists
+  and still gives you full control, but it names a type from the backend's TLS
+  stack; `Pem` names nothing, so it means the same thing on every backend and is
+  the variant to reach for first. Client material is a named `PemClientAuth
+  { cert_chain, key }` rather than a bare pair of byte vectors, and its `Debug`
+  redacts the key.
+
+  `ca` is required and *replaces* the platform root store rather than adding to
+  it. Authenticating a client against the platform roots is not expressible this
+  way — that case keeps `TlsConfig::Rustls`.
+
 ### Removed
 
 - **BREAKING: `QoS::to_rumqttc()`, `QoS::to_rumqttc_v5()` and the two

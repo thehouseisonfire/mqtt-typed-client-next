@@ -457,6 +457,19 @@ fn rustls_configuration(
 		| TlsConfig::Default => {
 			::rumqttc_v5_next::TlsConfiguration::default_rustls()
 		}
+		// Field-for-field, as upstream — the fork shares `TlsConfiguration`
+		// through `rumqttc-core` and did not reshape it.
+		| TlsConfig::Pem {
+			ca,
+			client_auth,
+			alpn,
+		} => ::rumqttc_v5_next::TlsConfiguration::Simple {
+			ca: ca.clone(),
+			alpn: alpn.clone(),
+			client_auth: client_auth
+				.as_ref()
+				.map(|auth| (auth.cert_chain.clone(), auth.key.clone())),
+		},
 		| TlsConfig::Rustls(config) => {
 			::rumqttc_v5_next::TlsConfiguration::Rustls(config.config.clone())
 		}
@@ -469,6 +482,42 @@ mod tests {
 
 	use super::*;
 	use crate::client::connection_options::{Credentials, LastWillMessage};
+
+	/// The fork's sibling of the upstream test: same risk (transposing the
+	/// client-auth pair), same shape, asserted separately because the two
+	/// backends deliberately do not share a lowering.
+	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+	#[test]
+	fn pem_lowers_onto_simple_without_transposing_the_client_auth_pair() {
+		use crate::client::connection_options::PemClientAuth;
+
+		let lowered = rustls_configuration(&TlsConfig::Pem {
+			ca: vec![1, 1, 1],
+			client_auth: Some(PemClientAuth {
+				cert_chain: vec![2, 2, 2],
+				key: vec![3, 3, 3],
+			}),
+			alpn: Some(vec![b"mqtt".to_vec()]),
+		});
+
+		let ::rumqttc_v5_next::TlsConfiguration::Simple {
+			ca,
+			alpn,
+			client_auth,
+		} = lowered
+		else {
+			panic!("Pem must lower onto TlsConfiguration::Simple");
+		};
+		assert_eq!(ca, vec![1, 1, 1]);
+		assert_eq!(alpn, Some(vec![b"mqtt".to_vec()]));
+		let (cert_chain, key) = client_auth.expect("client auth must survive");
+		assert_eq!(
+			cert_chain,
+			vec![2, 2, 2],
+			"cert must land in the cert slot"
+		);
+		assert_eq!(key, vec![3, 3, 3], "key must land in the key slot");
+	}
 
 	#[test]
 	fn to_backend_validates_instead_of_panicking() {

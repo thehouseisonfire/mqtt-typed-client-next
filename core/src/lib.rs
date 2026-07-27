@@ -151,8 +151,8 @@ pub use client::{
 };
 pub use client::{
 	ClientSettings, ConnectionOptions, Credentials, MqttClient,
-	MqttClientConfig, MqttClientError, ProtocolVersion, RustlsClientConfig,
-	SessionPolicy, TlsConfig, Transport, TypedLastWill,
+	MqttClientConfig, MqttClientError, PemClientAuth, ProtocolVersion,
+	RustlsClientConfig, SessionPolicy, TlsConfig, Transport, TypedLastWill,
 };
 // High-level typed publishers and subscribers
 pub use client::{

@@ -69,8 +69,13 @@ compile_error!(
 // re-export near the bottom of this file), and mqtt5 exposes no rustls of its
 // own to re-export — it accepts PEM/DER bytes only, with `build_tls_config`
 // private. Without this the combination fails as an unresolved import pointing
-// at a line that explains nothing. See DESIGN §6 #4 and §8 #4 for the
-// `TlsConfig::Pem` design that lifts this.
+// at a line that explains nothing.
+//
+// `TlsConfig::Pem` (landed) removes the *representability* half of that: PEM
+// bytes are exactly what mqtt5's `set_tls_config` takes. What remains is the
+// re-export above and an unwritten lowering, so this stays a compile error and
+// the two are what lifting it means. See DESIGN §8 #4 for why neither was built
+// speculatively.
 #[cfg(all(
 	feature = "backend-mqtt5",
 	any(
@@ -81,8 +86,9 @@ compile_error!(
 ))]
 compile_error!(
 	"`backend-mqtt5` does not support TLS yet. It is an experimental proof of \
-	 concept: MQTT 5 only, plaintext only, auto-ack. Drop the `tls-*` \
-	 features for this backend, or use `backend-rumqttc`."
+	 concept: MQTT 5 only, plaintext only, auto-ack. `TlsConfig::Pem` is the \
+	 shape it will eventually take there, but the lowering is not written. \
+	 Drop the `tls-*` features for this backend, or use `backend-rumqttc`."
 );
 
 mod api;

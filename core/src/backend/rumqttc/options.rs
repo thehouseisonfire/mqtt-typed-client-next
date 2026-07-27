@@ -257,6 +257,19 @@ fn tls_missing_error() -> MqttClientError {
 fn rustls_configuration(tls: &TlsConfig) -> ::rumqttc::TlsConfiguration {
 	match tls {
 		| TlsConfig::Default => ::rumqttc::TlsConfiguration::default(),
+		// Field-for-field, which is why `Pem` has the shape it has — see
+		// DESIGN §8 #4.
+		| TlsConfig::Pem {
+			ca,
+			client_auth,
+			alpn,
+		} => ::rumqttc::TlsConfiguration::Simple {
+			ca: ca.clone(),
+			alpn: alpn.clone(),
+			client_auth: client_auth
+				.as_ref()
+				.map(|auth| (auth.cert_chain.clone(), auth.key.clone())),
+		},
 		| TlsConfig::Rustls(config) => {
 			::rumqttc::TlsConfiguration::Rustls(config.config.clone())
 		}
@@ -378,6 +391,60 @@ mod tests {
 		let will = v5.last_will().unwrap();
 		assert_eq!(will.qos, qos::to_backend_v5(QoS::AtLeastOnce));
 		assert!(will.retain);
+	}
+
+	/// The mapping is field-for-field, so the risk is not arithmetic — it is
+	/// putting the key where the certificate belongs, which upstream's
+	/// `(Vec<u8>, Vec<u8>)` makes easy and which a handshake failure would not
+	/// name. Distinct byte patterns per field are what makes that visible here.
+	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+	#[test]
+	fn pem_lowers_onto_simple_without_transposing_the_client_auth_pair() {
+		use crate::client::connection_options::PemClientAuth;
+
+		let lowered = rustls_configuration(&TlsConfig::Pem {
+			ca: vec![1, 1, 1],
+			client_auth: Some(PemClientAuth {
+				cert_chain: vec![2, 2, 2],
+				key: vec![3, 3, 3],
+			}),
+			alpn: Some(vec![b"mqtt".to_vec()]),
+		});
+
+		let ::rumqttc::TlsConfiguration::Simple {
+			ca,
+			alpn,
+			client_auth,
+		} = lowered
+		else {
+			panic!("Pem must lower onto TlsConfiguration::Simple");
+		};
+		assert_eq!(ca, vec![1, 1, 1]);
+		assert_eq!(alpn, Some(vec![b"mqtt".to_vec()]));
+		let (cert_chain, key) = client_auth.expect("client auth must survive");
+		assert_eq!(
+			cert_chain,
+			vec![2, 2, 2],
+			"cert must land in the cert slot"
+		);
+		assert_eq!(key, vec![3, 3, 3], "key must land in the key slot");
+	}
+
+	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+	#[test]
+	fn pem_without_client_auth_stays_none() {
+		let lowered = rustls_configuration(&TlsConfig::Pem {
+			ca: vec![1],
+			client_auth: None,
+			alpn: None,
+		});
+		assert!(matches!(
+			lowered,
+			::rumqttc::TlsConfiguration::Simple {
+				client_auth: None,
+				..
+			}
+		));
 	}
 
 	#[test]

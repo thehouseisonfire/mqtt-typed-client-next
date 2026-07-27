@@ -33,8 +33,8 @@ pub mod subscription_builder;
 pub use async_client::MqttClient;
 pub use config::{ClientSettings, MqttClientConfig};
 pub use connection_options::{
-	ConnectionOptions, Credentials, ProtocolVersion, RustlsClientConfig,
-	SessionPolicy, TlsConfig, Transport,
+	ConnectionOptions, Credentials, PemClientAuth, ProtocolVersion,
+	RustlsClientConfig, SessionPolicy, TlsConfig, Transport,
 };
 pub use error::{
 	BackendError, CapabilityError, ClientOperationError, ConnectReasonCode,

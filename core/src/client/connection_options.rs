@@ -74,7 +74,7 @@ pub enum ProtocolVersion {
 
 /// TLS configuration for encrypted transports.
 #[non_exhaustive]
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub enum TlsConfig {
 	/// Backend defaults: rustls with the platform's native root certificates.
 	/// Requires the `tls-rustls` (or `tls-rustls-no-provider`) feature.
@@ -86,8 +86,101 @@ pub enum TlsConfig {
 	/// stay in full control.
 	#[default]
 	Default,
+	/// PEM bytes: a private CA to trust, optional client authentication and
+	/// optional ALPN. **The portable variant** — it carries no backend type, so
+	/// it means the same thing on every backend.
+	///
+	/// Prefer this to [`TlsConfig::Rustls`] whenever it is enough. `Rustls` is
+	/// the escape hatch, and it costs portability: a backend that accepts
+	/// certificate bytes but exposes no rustls of its own cannot honour it at
+	/// all.
+	///
+	/// ```no_run
+	/// # use mqtt_typed_client_core::client::connection_options::{TlsConfig, PemClientAuth};
+	/// let tls = TlsConfig::Pem {
+	///     ca: std::fs::read("ca.pem").unwrap(),
+	///     client_auth: Some(PemClientAuth {
+	///         cert_chain: std::fs::read("client.pem").unwrap(),
+	///         key: std::fs::read("client.key").unwrap(),
+	///     }),
+	///     alpn: None,
+	/// };
+	/// ```
+	///
+	/// The bytes are not parsed here; malformed PEM surfaces as a connect-time
+	/// error from the backend, like every other lowered field.
+	Pem {
+		/// PEM-encoded CA certificate(s) to trust, **instead of** the platform
+		/// root store — not in addition to it.
+		///
+		/// Required, because the one lowering target every backend shares
+		/// (`rumqttc::TlsConfiguration::Simple`) has no optional-CA form. To
+		/// authenticate a client against the *platform* roots, use
+		/// [`TlsConfig::Rustls`].
+		ca: Vec<u8>,
+		/// Client certificate and key, for brokers that require mutual TLS.
+		client_auth: Option<PemClientAuth>,
+		/// ALPN protocol names, in preference order (e.g. `[b"mqtt".to_vec()]`).
+		alpn: Option<Vec<Vec<u8>>>,
+	},
 	/// A caller-supplied rustls `ClientConfig` (custom roots, client auth, …).
+	///
+	/// The full-control variant, and the **least portable** one: it names a type
+	/// from the backend's TLS stack, so it is only constructible under a
+	/// `tls-rustls*` feature and only meaningful on a backend built against
+	/// rustls. See [`TlsConfig::Pem`] for the portable alternative.
 	Rustls(RustlsClientConfig),
+}
+
+impl std::fmt::Debug for TlsConfig {
+	/// Hand-written rather than derived so that `Pem` reports its certificate
+	/// as a length. `ConnectionOptions` is `Debug` and gets logged; a derived
+	/// impl would spill kilobytes of PEM into the log line.
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			| TlsConfig::Default => f.write_str("Default"),
+			| TlsConfig::Pem {
+				ca,
+				client_auth,
+				alpn,
+			} => f
+				.debug_struct("Pem")
+				.field("ca", &format_args!("{} bytes", ca.len()))
+				.field("client_auth", client_auth)
+				.field("alpn", alpn)
+				.finish(),
+			| TlsConfig::Rustls(config) => {
+				f.debug_tuple("Rustls").field(config).finish()
+			}
+		}
+	}
+}
+
+/// Client-side material for mutual TLS, PEM-encoded.
+///
+/// A named struct rather than upstream's `(Vec<u8>, Vec<u8>)`: both fields are
+/// byte vectors, so swapping them is a compile-clean mistake that fails at
+/// handshake time with an error that does not name the cause.
+#[derive(Clone)]
+pub struct PemClientAuth {
+	/// PEM-encoded client certificate chain, leaf first.
+	pub cert_chain: Vec<u8>,
+	/// PEM-encoded private key for the leaf certificate.
+	pub key: Vec<u8>,
+}
+
+impl std::fmt::Debug for PemClientAuth {
+	/// Hand-written for the same reason as [`Credentials`]: the key is a secret,
+	/// and `ConnectionOptions` ends up in logs.
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("PemClientAuth")
+			.field(
+				"cert_chain",
+				&format_args!("{} bytes", self.cert_chain.len()),
+			)
+			.field("key", &"***")
+			.finish()
+	}
 }
 
 /// Opaque holder for a rustls client configuration.
