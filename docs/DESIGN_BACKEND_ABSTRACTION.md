@@ -821,7 +821,16 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
    a 0.4.x, and gating the re-export is observable only in a configuration that
    does not exist yet. **Doing it before mqtt5 lands is what keeps it minor.**
 
-   **IN PROGRESS 2026-07-27, and deliberately narrower than the answer above.**
+   **LANDED 2026-07-27** — `f513c27` (scope), `f95af0d` (variant + both
+   lowerings), `cec5100` (review fold: the opaque reshape and the walked-back
+   claims). Verified live against the dev broker on :8883 via example 004, which
+   now demonstrates `PemTls` instead of hand-assembling a rustls `ClientConfig`.
+   What is still owed on this axis: the `system_roots + client_auth`
+   constructor, `tls-native` lowering onto `SimpleNative`, and mqtt5 TLS — all
+   three now minor additions rather than breaking ones, which was the point of
+   the reshape.
+
+   **Scope taken, deliberately narrower than the answer above.**
    Scope taken: the `Pem` variant plus its lowering on the two rumqttc backends.
    Explicitly NOT in scope: mqtt5 TLS itself, and therefore neither the umbrella
    feature nor the typed capability error for `Rustls`-on-mqtt5. Both of those
