@@ -75,6 +75,7 @@ exclude = [
 	# one README link into this set (`ROADMAP_v5.md`) is an absolute GitHub URL,
 	# so nothing in the package points at a file the package does not have.
 	"docs/DESIGN_*.md",
+	"docs/EXTERNAL_ISSUES.md",
 	"docs/FUTURE_WORK_RESEARCH.md",
 	"docs/research/",
 	"scripts/",
