@@ -235,6 +235,30 @@ accessors in the same change, undeprecated.**
   field (`last_will`), so no downstream code can write a struct literal today —
   which is also why adding the target field is not itself the breaking part.
 
+## Progress
+
+- **S1 LANDED** — this file, memory, TODO.
+- **S2 LANDED** `3029a13` — `ConnectionTarget` with its four constructors,
+  `Option` accessors and a query-redacting `Debug`. Nothing constructs one yet.
+- **S3a LANDED** `b9f731e` — all three lowerings read the target through
+  `ConnectionTargetView`. Gate green on all three backend configurations.
+- **Next: S3b.**
+
+Two things happened alongside, neither planned:
+
+1. **The R1 report was adversarially checked and R2 was refuted** (`1cb7443`).
+   `::1:8083` resolves fine — std splits at the last colon — so the
+   IPv6-over-WebSocket claim was wrong, and it had already reached shipped
+   rustdoc. Corrected. The lesson is worth carrying into S7: a chain of correct
+   source reads is not a defect until the last link is *executed*.
+2. **CI was red on `main` and it was not the released commit's fault**
+   (`039c2cf`). `bde34ce` reworded the both-backends `compile_error!` when the
+   third backend landed; the CI step still grepped the old opening words, and
+   nothing had been pushed in between. Both negative-case steps now assert on
+   the clause that carries the fix. **This is the second time this exact trap
+   has cost a cycle** — see the 0.4.0 post-mortem. The local gate does not
+   reproduce these two steps; S7 should run them by hand before the push.
+
 ## Stages (one commit each)
 
 - **S1 — open the step.** This file + memory + TODO. Includes the two decisions
