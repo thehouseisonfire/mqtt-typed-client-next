@@ -48,38 +48,58 @@ below is against **`mqtt5` 0.38.0 / `mqtt5-protocol` 0.14.x**.
 | #110 | Opt-in manual inbound acks | LANDED | Shipped in 0.38.0 as deferred ack: `with_deferred_ack(true)`, `subscribe_with_ack`, move-only `AckToken`, ack-on-drop. TLA+ model at `specs/tla/deferred-ack/` |
 | #121 | `deferred_ack` accepts `ProtocolVersion::V311`, where its Receive Maximum precondition can't be signalled | OPEN | **Author invited a PR from us on 2026-07-27**: make it a v5-only gate in `validate_deferred_ack` plus a test asserting V311 + `deferred_ack` is rejected. He notes the malformed-PUBACK path (`ack_common.rs` not being version-parameterized) closes for free that way. **Decision owed: do we send it.** |
 
-### Wave 1 — DRAFT
+### Wave 1 — DRAFT (adversarially checked 2026-07-27, three issues)
 
-**W1-A. `ConnectionEvent` never fires on an unexpected disconnect.**
-Four symptoms, one root: the public event contract is not fulfilled.
+Re-cut from two drafts to three after the check. Verified against 0.38.0 and
+against `main` at `5d7b154`, which touches none of these files. No duplicates in
+the tracker.
+
+**W1-A. The client never reports that a connection was lost, or why.**
+Four findings, one root: the public `ConnectionEvent` contract is unfulfilled.
 - `Disconnected` fires only from `disconnect()` (`src/client/mod.rs:341`) and
   from a custom-TLS connect failure (`src/client/inner.rs:681`). Not on a
-  dropped connection, not on a broker DISCONNECT, not on keepalive timeout.
-- `Connecting` and `ReconnectFailed` are constructed nowhere — exhaustively,
-  there are four `trigger_connection_event(` sites in `src/`.
-- Broker DISCONNECT logs `reason_code` and discards it, collapsing every reason
-  into `ConnectionError("Server disconnected")`
-  (`src/client/direct/handlers.rs:66-70`).
-- `on_error` registers callbacks (`src/client/mod.rs:214`) that are cleared
-  (`:826`) but **never invoked** — dead public API.
+  dropped connection, not on a broker DISCONNECT, not on keepalive timeout. The
+  reader task knows and only stores an `AtomicBool`
+  (`src/client/direct/keepalive.rs:60-68`).
+- **Reconnection can give up permanently and silently** —
+  `monitor_connection` breaks out of its loop when `max_attempts` is exceeded
+  (`state.rs:174-177`, `:226-235`) and nothing respawns it. Scoped honestly:
+  `max_attempts` defaults to `None`, so this bites only applications that set a
+  limit.
+- `Connecting` and `ReconnectFailed` are never emitted, yet **both are matched
+  in the crate's own doc example** (`src/client/mod.rs:172,184`) and in
+  `examples/simple_client.rs:72,89`.
+- Broker DISCONNECT logs `reason_code` and discards it
+  (`src/client/direct/handlers.rs:66-71`, and `:337` for QUIC); the error built
+  from it never leaves the crate (`reader.rs:174-180`).
 
 *Blocks us:* directly. Our `BackendEvent::Disconnected` has nothing to be
-synthesized from except a 1 Hz `is_connected()` poll
-(`src/client/state.rs:143`). This is the single hardest thing in the mqtt5
-adapter and the one the PoC exists to measure.
+synthesized from except a 1 Hz `is_connected()` poll (`state.rs:140-144`). This
+is the single hardest thing in the mqtt5 adapter and the one the PoC exists to
+measure.
 
-**W1-B. A panicking subscription callback silently kills all delivery, forever.**
-One FIFO worker task serves every subscription
-(`src/callback.rs:60-69`). A panic in a user callback unwinds that task; the
-`OnceLock` keeps a `Sender` to a dead receiver, and every later send discards
-its error (`:234`, `let _ = self.dispatch_sender().send(item)`). The client
-stays "connected" and delivers nothing, with no error surfaced anywhere.
-Adjacent, same file: the dispatch queue is `mpsc::unbounded_channel`
-(`:62`) — a slow consumer grows memory without bound.
+**W1-B. A panicking subscription callback silently kills delivery, forever.**
+A FIFO worker task serves the plain-subscribe callbacks (`src/callback.rs:60-69`)
+and **a second, structurally identical one serves `subscribe_with_ack`**
+(`src/client/direct/ack.rs:299-309`). A panic in a user callback unwinds the
+worker; the `OnceLock` keeps a `Sender` to a dead receiver and every later send
+discards its error (`callback.rs:234`). The client stays "connected" and
+delivers nothing. Survives reconnects — the manager is built once
+(`direct/mod.rs:160`) and cloned into each new reader context (`:1266`).
+Reproducible with no broker: `callback` is a public module.
 
-*Blocks us:* a backend that can silently stop delivering is not shippable
-behind a typed API that promises delivery. We can defend ourselves by catching
-unwind at our own callback boundary, but only for callbacks we own.
+*Blocks us:* a backend that can silently stop delivering is not shippable behind
+a typed API that promises delivery. We can catch unwind at our own callback
+boundary, but only for callbacks we own.
+
+**W1-C. `on_error` registers callbacks that are never invoked.**
+Four references to `error_callbacks` in the whole crate, none of them a read
+(`builders.rs:58`, `mod.rs:114`, `:214`, `:826`). The test that should have
+caught it (`tests/error_recovery.rs:184`) asserts nothing. Three lines to
+verify, and the cheapest item we have.
+
+*Blocks us:* no, but it is the second-best candidate signal for a
+`BackendEvent::Disconnected`, so its fate interacts with W1-A.
 
 ### Wave 2 — PLANNED
 
