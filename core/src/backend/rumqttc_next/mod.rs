@@ -14,9 +14,10 @@
 //!   depends on two crates that share only `rumqttc-core` / `mqttbytes-core`.
 //! - **`QoS` is unified** in `mqttbytes-core`, so one pair of conversions serves
 //!   both protocols — where upstream needs two, because its v4 and v5 `QoS` are
-//!   distinct enums. This is why `mqtt-topic-engine/rumqttc` is NOT enabled for
-//!   this backend: the engine's `From<v4 QoS>` / `From<v5 QoS>` pair collapses
-//!   into a duplicate impl against the fork. See [`qos`].
+//!   distinct enums. The engine's `From<v4 QoS>` / `From<v5 QoS>` pair would
+//!   collapse into a duplicate impl against the fork, which is why this backend
+//!   never used it — and, generalised, why no backend does now: each carries
+//!   its own mapping. See [`qos`].
 //! - **`Transport` is per-crate** while `TlsConfiguration` is shared, so
 //!   transport selection resolves into a neutral plan first and is lowered per
 //!   protocol afterwards. See [`options::TransportPlan`].

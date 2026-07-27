@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mqtt-topic-engine = { version = "0.2", features = ["rumqttc"] }`. Nothing was
   deleted, so the migration is one line and the behaviour is identical.
 
+  Two things that line does not say out loud. The types it hands back are the
+  engine's pinned `rumqttc` 0.25.1 ones, so if your own rumqttc ever resolves to
+  a semver-incompatible version the methods still compile but their results stop
+  being accepted by your client. And on `backend-rumqttc-next` that line pulls
+  upstream rumqttc into a dependency graph that otherwise contains none, purely
+  for two enums — if you are on the fork, prefer converting `QoS` yourself.
+
   Why: those methods name a backend crate in their signatures, so they appeared
   and disappeared from a normal, semver-covered re-export depending on which
   backend was selected — the last of the three documented API leaks from 0.3,

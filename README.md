@@ -417,10 +417,12 @@ mqtt-typed-client = { version = "0.4.0", default-features = false,
 ```
 
 The typed client API is the same either way — topics, publish, subscribe, RPC
-and options name no backend type. The exceptions are the deliberate escape
-hatches: `QoS::to_rumqttc()` / `to_rumqttc_v5()` (and `From<rumqttc::QoS>`) exist
-only under `backend-rumqttc`, and the semver-exempt `unstable-backend-api`
-surface has by definition the shape of whichever backend is selected. Beyond
+and options name no backend type. The one exception is the deliberate escape
+hatch: the semver-exempt `unstable-backend-api` surface has by definition the
+shape of whichever backend is selected. (`QoS::to_rumqttc()` /
+`to_rumqttc_v5()` / `From<rumqttc::QoS>` used to be a second exception, visible
+only under `backend-rumqttc`. They are no longer enabled by this crate under
+any backend — see the CHANGELOG for the one-line migration.) Beyond
 those, the fork's extra facilities (manual acks, publish tracking) are not yet
 reachable through this crate's API, so there is no reason to switch unless you
 are helping to exercise the second backend.

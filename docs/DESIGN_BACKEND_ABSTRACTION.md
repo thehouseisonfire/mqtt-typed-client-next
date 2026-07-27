@@ -529,9 +529,9 @@ change the *route*:
    publishing all wait until `MqttEventSource`'s shape has stopped moving. The
    question it must answer is **whether a trustworthy `BackendEvent::Disconnected`
    can be synthesized at all**, not whether we can live with their event loop.
-   **Two prerequisites, both cheap and both better done first:** `TlsConfig::Pem`
-   (§8 #4, a MINOR while mqtt5 is still absent) and cutting the engine's QoS
-   feature link (§11 1a, breaking, rides 0.5.0).
+   **Prerequisite:** `TlsConfig::Pem` (§8 #4, a MINOR while mqtt5 is still
+   absent). Cutting the engine's QoS feature link (§11 1a) is **DONE** —
+   landed 2026-07-27, breaking, rides 0.5.0.
 3. **Add capability markers + the ack axis** (§4), TLS, and v4 support; then the
    release apparatus.
 4. **no_std runtime abstraction** — much later, separate (§7).

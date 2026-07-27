@@ -164,7 +164,7 @@ of ignoring:
         }
         .into());
     }
-    client.subscribe(topic, qos.to_rumqttc()) ...
+    client.subscribe(topic, qos::to_backend_v4(qos)) ...
 }
 ```
 

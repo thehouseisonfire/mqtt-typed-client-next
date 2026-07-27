@@ -1,13 +1,15 @@
 //! QoS conversions for the fork.
 //!
-//! Upstream's conversions live in the published `mqtt-topic-engine` behind its
-//! `rumqttc` feature, as `QoS::to_rumqttc` / `to_rumqttc_v5` plus a `From` impl
-//! per protocol. That shape cannot serve the fork: it unifies v4's and v5's
-//! `QoS` into one type from `mqttbytes-core`, so the engine's two `From` impls
-//! would collapse into a duplicate impl.
+//! The engine still ships conversions of its own — `QoS::to_rumqttc` /
+//! `to_rumqttc_v5` plus a `From` impl per protocol, behind its `rumqttc`
+//! feature — but this workspace no longer enables them for any backend, and
+//! that shape could never have served the fork anyway: the fork unifies v4's
+//! and v5's `QoS` into one type from `mqttbytes-core`, so the engine's two
+//! `From` impls would collapse into a duplicate impl. Upstream's own mapping
+//! now lives symmetrically in [`super::super::rumqttc::qos`].
 //!
-//! Nor can the conversions live in the engine as a fork-specific feature without
-//! an engine release, and core cannot write `impl From<fork QoS> for
+//! Nor could the conversions live in the engine as a fork-specific feature
+//! without an engine release, and core cannot write `impl From<fork QoS> for
 //! mqtt_topic_engine::QoS` itself — both types are foreign to core, so that is
 //! an orphan violation. Free functions here are the only option, not a style
 //! preference (PLAN §2.5).

@@ -119,9 +119,10 @@ postcard = { version = "1.0", optional = true, features = ["alloc"] }
 prost = { version = "0.12", optional = true }
 ron = { version = "0.8", optional = true }
 flexbuffers = { version = "2.0", optional = true }
-# The engine's `rumqttc` feature (QoS conversions to rumqttc's own types) rides
-# on `backend-rumqttc`, not on the dependency: a build that selects a different
-# backend must not pull rumqttc in through the engine.
+# NO features. The engine's `rumqttc` feature (QoS conversions to rumqttc's own
+# types) is not enabled from anywhere in this workspace any more — see the
+# `backend-rumqttc` entry in `[features]`. Enabling it here would pull rumqttc in
+# through the engine on every backend, including ones that must not link it.
 mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
 
 

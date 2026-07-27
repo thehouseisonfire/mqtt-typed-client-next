@@ -58,21 +58,42 @@ mod tests {
 
 	const ALL: [QoS; 3] = [QoS::AtMostOnce, QoS::AtLeastOnce, QoS::ExactlyOnce];
 
+	/// Anchored on the DISCRIMINANT, not on a round trip. All four enums declare
+	/// explicit `0/1/2`, and those are the MQTT wire values, so this compares
+	/// against external truth rather than against the other direction of the
+	/// same mapping. A round-trip test alone is satisfied by any *consistent*
+	/// permutation — a pair that mapped `AtMostOnce` to QoS 2 and back would
+	/// pass it while silently publishing at the wrong level.
 	#[test]
-	fn qos_round_trips_through_both_backend_enums() {
+	fn every_conversion_preserves_the_wire_level() {
 		for qos in ALL {
-			assert_eq!(from_backend_v4(to_backend_v4(qos)), qos);
-			assert_eq!(from_backend_v5(to_backend_v5(qos)), qos);
+			assert_eq!(to_backend_v4(qos) as u8, qos as u8);
+			assert_eq!(to_backend_v5(qos) as u8, qos as u8);
+		}
+		for backend in [
+			BackendQoSV4::AtMostOnce,
+			BackendQoSV4::AtLeastOnce,
+			BackendQoSV4::ExactlyOnce,
+		] {
+			assert_eq!(from_backend_v4(backend) as u8, backend as u8);
+		}
+		for backend in [
+			BackendQoSV5::AtMostOnce,
+			BackendQoSV5::AtLeastOnce,
+			BackendQoSV5::ExactlyOnce,
+		] {
+			assert_eq!(from_backend_v5(backend) as u8, backend as u8);
 		}
 	}
 
-	/// The wire encoding is the same for both protocols, so the two pairs must
-	/// agree level for level. A divergence here would be a silent QoS downgrade
-	/// on one protocol only.
+	/// The property that forces TWO pairs here where the fork needs one. If
+	/// upstream ever unifies its protocol enums, this file's whole rationale
+	/// changes and the alarm should fire — the mirror of the fork's
+	/// `v4_and_v5_share_one_qos_type`.
 	#[test]
-	fn the_two_protocol_pairs_agree() {
-		for qos in ALL {
-			assert_eq!(to_backend_v4(qos) as u8, to_backend_v5(qos) as u8);
-		}
+	fn upstream_v4_and_v5_qos_are_distinct_types() {
+		use std::any::TypeId;
+
+		assert_ne!(TypeId::of::<BackendQoSV4>(), TypeId::of::<BackendQoSV5>());
 	}
 }
