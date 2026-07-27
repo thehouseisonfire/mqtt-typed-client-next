@@ -61,6 +61,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its own mapping in `backend/<name>/qos.rs`, so adding a backend never touches
   the engine.
 
+## [0.4.1] - 2026-07-27
+
+Documentation only — no code changes, no API changes.
+
+### Fixed
+
+- **The WebSocket-over-TLS instructions were wrong, in a way that silently
+  disabled encryption.** `Transport`'s documentation said to put a `ws://` URL
+  in `host` even for `Transport::Wss`, "because the TLS is stated by the
+  variant, not by the scheme". That holds on `backend-rumqttc-next`, which
+  applies TLS itself. It does **not** hold on `backend-rumqttc`, the default
+  backend: upstream rumqttc derives the mode from the URL scheme, so `ws://`
+  makes it treat the connection as plaintext and **discard the TLS
+  configuration entirely** — the connection succeeds, unencrypted, with no
+  error and no warning.
+
+  If you configured a WebSocket-over-TLS connection by following that advice on
+  the default backend, your traffic was not encrypted. Check for `ws://` in
+  `host` next to `Transport::Wss`.
+
+  **Write the scheme that matches the variant** — `wss://` for
+  `Transport::Wss`, `ws://` for `Transport::Ws`. `wss://` behaves correctly on
+  both backends. `from_url` is unaffected: it cannot configure WebSocket at all
+  (a separate known defect, [#12]).
+
+  No code changed, because the fix is to stop giving the wrong instruction; the
+  0.5 connection-target reshape makes the mismatched pair unrepresentable.
+
+[#12]: https://github.com/holovskyi/mqtt-typed-client/issues/12
+
 ## [0.4.0] - 2026-07-26
 
 ### Added

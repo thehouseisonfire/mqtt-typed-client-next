@@ -9,6 +9,13 @@ This is the core crate of [`mqtt-typed-client`](https://crates.io/crates/mqtt-ty
 For the full, user-facing changelog see the
 [workspace CHANGELOG](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md).
 
+## [0.4.1] - 2026-07-27
+
+Documentation only. `Transport`'s WebSocket-over-TLS advice was wrong on the
+default backend and silently disabled encryption — see the
+[workspace CHANGELOG](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md)
+for the details and what to check in your own configuration.
+
 ## [0.4.0] - 2026-07-26
 
 Core carries essentially the whole 0.4 release; the user-facing detail lives in

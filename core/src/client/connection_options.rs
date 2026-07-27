@@ -302,14 +302,42 @@ impl From<crate::backend::rustls::ClientConfig> for TlsConfig {
 /// `Ws` and `Wss` are the one case where
 /// [`ConnectionOptions::host`](ConnectionOptions#structfield.host) is NOT a bare
 /// host: the broker's WebSocket endpoint has a path, so `host` must carry the
-/// whole `ws://host:port/path` URL (use the `ws://` scheme even for `Wss` — the
-/// TLS is stated by the variant, not by the scheme):
+/// whole URL.
 ///
 /// ```no_run
 /// # use mqtt_typed_client_core::client::connection_options::{ConnectionOptions, Transport};
 /// let mut options =
 ///     ConnectionOptions::new("client-id", "ws://broker.example:8000/mqtt", 8000);
 /// options.transport = Transport::Ws;
+/// ```
+///
+/// # The scheme must match the variant — `wss://` for [`Transport::Wss`]
+///
+/// <div class="warning">
+///
+/// Up to and including 0.4.0 this page said to use `ws://` even for `Wss`,
+/// "because the TLS is stated by the variant, not by the scheme". **That is
+/// wrong on the default backend and the mistake is silent.**
+///
+/// Upstream `rumqttc` selects the TLS mode from the URL scheme: with `ws://` it
+/// treats the connection as plaintext and discards the TLS configuration, so
+/// the connection is established **unencrypted**, with no error and no warning.
+/// The `backend-rumqttc-next` fork applies TLS itself and is unaffected.
+///
+/// Write `wss://` for [`Transport::Wss`] and `ws://` for [`Transport::Ws`].
+/// `wss://` works correctly on both backends.
+///
+/// </div>
+///
+/// ```no_run
+/// # use mqtt_typed_client_core::client::connection_options::{ConnectionOptions, Transport, TlsConfig};
+/// let mut options = ConnectionOptions::new(
+///     "client-id",
+///     // `wss`, matching the variant below — NOT `ws`.
+///     "wss://broker.example:8084/mqtt",
+///     8084,
+/// );
+/// options.transport = Transport::Wss(TlsConfig::Default);
 /// ```
 ///
 /// **[`ConnectionOptions::from_url`] cannot produce this** — it stores
@@ -355,8 +383,13 @@ pub struct ConnectionOptions {
 	/// [`SessionPolicy::CleanPerConnection`].
 	pub client_id: String,
 	/// Broker host name or IP address — except under
-	/// [`Transport::Ws`]/[`Transport::Wss`], where it must be the full
-	/// `ws://host:port/path` URL of the WebSocket endpoint (see [`Transport`]).
+	/// [`Transport::Ws`]/[`Transport::Wss`], where it must be the full URL of
+	/// the WebSocket endpoint: `ws://host:port/path` for
+	/// [`Transport::Ws`] and `wss://host:port/path` for [`Transport::Wss`].
+	///
+	/// **The scheme must match the variant.** Writing `ws://` alongside
+	/// [`Transport::Wss`] silently produces an unencrypted connection on the
+	/// default backend — see the warning on [`Transport`].
 	pub host: String,
 	/// Broker port
 	pub port: u16,
