@@ -190,6 +190,16 @@ rmp-serde = "1.3"
 chrono = { version = "0.4.41", features = ["serde"] }
 thiserror = "2.0"
 
+# Live harness for the mqtt5 PoC. Declared explicitly because it lives under
+# `examples/internal/`, which is excluded from the package and not
+# auto-discovered. Its `required-features` name the experimental backend, so
+# every ordinary run — including `--all-targets` — skips it silently, which is
+# the intent: it is a scratch harness for a backend that is not in CI.
+[[example]]
+name = "mqtt5_poc"
+path = "examples/internal/mqtt5_poc.rs"
+required-features = ["macros", "json"]
+
 [[example]]
 name = "004_hello_world_tls"
 required-features = ["tls-rustls"]
