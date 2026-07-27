@@ -1,8 +1,8 @@
 //! # Hello World TLS - MQTT Typed Client
 //!
 //! Demonstrates secure MQTT connections with TLS/SSL:
-//! - Custom CA certificate configuration
-//! - TLS transport setup with rustls
+//! - Custom CA certificate configuration, from PEM bytes
+//! - TLS transport setup that names no backend type
 //! - Self-signed certificate handling for development
 //! - Type-safe message routing over secure connections
 //!
@@ -11,15 +11,12 @@
 
 mod shared;
 
-use std::{fs, io::BufReader};
+use std::fs;
 
 use bincode::{Decode, Encode};
-// TLS types are re-exported from the crate itself — no direct `rumqttc`
-// dependency needed, and the rustls version is guaranteed to match the
-// transport.
-use mqtt_typed_client::rustls::{ClientConfig, RootCertStore};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientConfig, ReceiveEvent, Transport,
+	BincodeSerializer, MqttClient, MqttClientConfig, PemTls, ReceiveEvent,
+	TlsConfig, Transport,
 };
 use mqtt_typed_client_macros::mqtt_topic;
 
@@ -42,28 +39,6 @@ pub struct GreetingTopic {
 	payload: Message, // Automatically deserialized message payload
 }
 
-/// Create TLS configuration with custom CA certificate
-fn create_tls_config() -> Result<ClientConfig, Box<dyn std::error::Error>> {
-	let mut root_cert_store = RootCertStore::empty();
-
-	// Load CA certificate
-	let ca_cert = fs::read("dev/certs/ca.pem")?;
-	let mut reader = BufReader::new(&ca_cert[..]);
-
-	// Parse PEM certificates
-	let certs = rustls_pemfile::certs(&mut reader);
-	for cert in certs {
-		let cert = cert?;
-		root_cert_store.add(cert)?;
-	}
-
-	let config = ClientConfig::builder()
-		.with_root_certificates(root_cert_store)
-		.with_no_client_auth();
-
-	Ok(config)
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// Initialize tracing - respects RUST_LOG environment variable
@@ -72,8 +47,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Starting MQTT Hello World TLS example...\n");
 
 	// === 1. TLS CONFIGURATION ===
-	// Create TLS configuration with custom CA certificate
-	let tls_config = create_tls_config()?;
+	// Trust the dev broker's self-signed CA, and nothing else: `Pem` replaces
+	// the platform root store rather than adding to it.
+	//
+	// Nothing here names rustls, which is the point — `TlsConfig::Rustls` takes
+	// a `ClientConfig` and gives you full control (custom verifiers, cipher
+	// suites), at the cost of only working on a rustls-based backend.
+	let tls_config =
+		TlsConfig::Pem(PemTls::with_ca(fs::read("dev/certs/ca.pem")?));
 
 	// Generate unique client ID for this example
 	let client_id = shared::config::get_client_id("hello_world_tls");
@@ -86,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	);
 
 	// Set TLS transport
-	config.connection.transport = Transport::Tls(tls_config.into());
+	config.connection.transport = Transport::Tls(tls_config);
 
 	println!("Connecting to MQTT broker with TLS: localhost:8883");
 

@@ -17,8 +17,10 @@
 // Note: the backend's rustls stack is re-exported by core as `rustls` (under
 // the `tls-rustls`/`tls-rustls-no-provider` features) and flows through this
 // glob — build a `rustls::ClientConfig` for `Transport::Tls(..)` without a
-// version-matched rustls dependency of your own. PEM parsing still needs your
-// own crate (e.g. `rustls-pemfile`).
+// version-matched rustls dependency of your own. Most callers do not need it:
+// `TlsConfig::Pem` takes the certificate bytes directly and parses them inside
+// the backend, so a PEM-parsing crate of your own is only required for the
+// `TlsConfig::Rustls` full-control path.
 pub use mqtt_typed_client_core::*;
 #[cfg(feature = "macros")]
 pub use mqtt_typed_client_macros::*;

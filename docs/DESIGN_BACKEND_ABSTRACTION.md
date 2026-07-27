@@ -788,10 +788,21 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
    `ClientConfig` at all). Neither original option survives contact with that.
 
    **Answer: a portable bytes variant plus a semver-exempt hatch.** Add
-   `TlsConfig::Pem { ca, client_auth, alpn }` as the documented portable surface —
-   it lowers natively on all three backends (an exact field match to
-   `rumqttc::TlsConfiguration::Simple`, and to `set_tls_config`/DER fields on
-   mqtt5). Keep `TlsConfig::Rustls` as an explicitly semver-exempt escape hatch
+   `TlsConfig::Pem` as the documented portable surface — an exact field match to
+   `rumqttc::TlsConfiguration::Simple`.
+
+   > **Correction, 2026-07-27, after review.** This originally also claimed an
+   > exact match "to `set_tls_config`/DER fields on mqtt5". It is not one.
+   > `set_tls_config(cert_pem, key_pem, ca_cert_pem)`
+   > (`mqtt5-0.38.0/src/client/builders.rs:124-128`) takes three parameters and
+   > **has no ALPN**, so two of our three fields match and the third does not.
+   > ALPN is reachable only through `connect_with_tls_and_options`, whose
+   > `transport::tls::TlsConfig` leads with `addr: SocketAddr`
+   > (`transport/tls.rs:24`) — meaning the adapter would have to resolve DNS
+   > itself, on the one path that carries the field. ALPN is not a corner case
+   > here: it is what AWS IoT requires on :443, and mqtt5 ships
+   > `with_aws_iot_alpn` for it. Unresolved, and it belongs to the mqtt5-TLS step
+   > rather than this one. Keep `TlsConfig::Rustls` as an explicitly semver-exempt escape hatch
    that yields a typed connect-time capability error on mqtt5 — the lattice's
    existing "not exposed by the facade" shape, consistent with tier 2. Gate the
    `crate::rustls` re-export behind a private umbrella feature covering the two
@@ -821,20 +832,52 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
    wording: TLS on mqtt5 stops being *unrepresentable* the moment `Pem` exists,
    and becomes merely *unimplemented*.
 
-   Three shape decisions, made against the lowering target rather than in the
+   Shape decisions, made against the lowering target rather than in the
    abstract (`rumqttc-0.25.1/src/lib.rs:336-345`, field-identical in
    `rumqttc-core-next-0.33.3/src/lib.rs:79-88`):
-   - **`ca` is required, not `Option`.** `TlsConfiguration::Simple` takes
-     `ca: Vec<u8>`, so "client auth against the platform's root store" is not
-     expressible through it. Making `ca` optional would force us to build a
-     `ClientConfig` ourselves on the `None` path — a rustls-roots dependency of
-     our own, and the end of the "lowers natively everywhere" property that is
-     the whole point of the variant. That case keeps `TlsConfig::Rustls`.
+   - **`Pem` is a TUPLE variant wrapping an opaque `PemTls`, not the struct
+     variant it first shipped as.** Corrected during review, before release.
+     `#[non_exhaustive]` on `TlsConfig` permits new *variants* and says nothing
+     about the *fields* of one; verified with a two-crate experiment that adding
+     a field to a public struct variant is `E0063` downstream, and that
+     `#[non_exhaustive]` on the variant instead yields `E0639`
+     (unconstructible), so there is no attribute that buys extensibility here.
+     Private fields plus `with_ca` / `with_client_auth` / `with_alpn` keep every
+     future knob minor. This matters because the next knob is already visible:
+     mqtt5 exposes both `verify_server_cert` and a client-wide `insecure_tls`,
+     and this repo's own `dev/` material is self-signed.
+   - **`ca` is required, and the original reason for it was too broad.** It said
+     an optional `ca` "would force us to build a `ClientConfig` ourselves". True
+     of exactly one of the four quadrants — `ca: None` **with** client auth. With
+     no client auth, `ca: None` is just `TlsConfiguration::default()`, which is
+     what `TlsConfig::Default` already does. So the honest statement is narrower:
+     the *excluded* case is mTLS against a broker with a publicly-trusted server
+     certificate (HiveMQ Cloud, Azure IoT, anything behind a public CA), it is
+     not exotic, and the fallback we hand those users is `TlsConfig::Rustls` —
+     the variant scheduled to hard-error on mqtt5. Acceptable only because the
+     opaque struct above makes adding the constructor a minor change; revisit
+     when a real user asks.
    - **Client auth is a named struct, not the upstream `(Vec<u8>, Vec<u8>)`.**
      Two byte vectors whose order decides whether you sent your key where your
      certificate belonged is exactly the tuple the code principles rule out.
-   - **We do not parse the PEM.** Malformed bytes surface as a backend connect
-     error, as they already do for every other lowered field.
+     Both lowerings have a test that fails on transposition specifically.
+   - **We do not parse the PEM — and the promise about what happens instead is
+     now scoped to the backends where it was checked.** On both rumqttc backends
+     malformed bytes are a connect error (`Error::NoValidCertInChain`). On mqtt5
+     they are not: `set_tls_config` logs and returns *before* storing the config
+     (`builders.rs:145-161`), so a typo in the CA silently falls back to
+     `use_system_roots: true`. That is fail-open on the field this variant makes
+     required, it is an upstream defect rather than ours, and it is registered as
+     W2-E. The rustdoc no longer promises backend-independent behaviour here.
+   - **Scoped out, not overlooked: `tls-native`.** Under `tls-native` without a
+     `tls-rustls*` feature, `TlsConfiguration::Simple` does not exist
+     (`lib.rs:337` gates it on `use-rustls-no-provider`) and `Transport::Tls`
+     already returns a configuration error naming the escape hatch — the same
+     treatment `TlsConfig::Rustls` gets, so `Pem` is not newly broken there.
+     `SimpleNative` (`lib.rs:346-353`) *would* accept the same PEM `ca` bytes and
+     is the obvious follow-up, but it cannot represent `client_auth` (native-tls
+     wants PKCS#12 DER + a password) or `alpn`, so a lowering means two typed
+     partial-support errors. Worth doing; not worth widening this step.
 
 ## 9. mqtt5 integration strategy (audited against v0.37.1 source, 2026-07-11; ack story + protocol coverage updated for 0.38.0)
 

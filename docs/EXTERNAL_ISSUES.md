@@ -108,7 +108,9 @@ verify, and the cheapest item we have.
 ### Wave 2 — PLANNED
 
 Sent after wave 1 gets a reply, or after the PoC, whichever gives better
-evidence. Ordered by value.
+evidence. Ordered by value — except that **W2-E now outranks everything above
+it** and should lead the wave if it survives a reproduction: it is the only
+fail-open item in the register.
 
 **W2-A. Custom TLS silently disables automatic reconnect.**
 On the custom-TLS path the monitor task is never spawned; the only trace is a
@@ -129,6 +131,46 @@ outside.
 per delivered message. **He explicitly invited this narrow follow-up** when
 closing #108. Note the numbers we owe are for reopening #109 (double routing),
 *not* for this. *Blocks us:* no — a performance cost we accept in v0.
+
+**W2-E. `set_tls_config` fails OPEN on a malformed certificate.**
+Found 2026-07-27 while designing `TlsConfig::Pem`; not exercised yet, so it
+needs a reproduction before it goes out (rule 5). `set_tls_config` returns `()`
+and, on a PEM it cannot parse, logs and `return`s — *before*
+`*config_lock = Some(config)` (`src/client/builders.rs:145-152`, `:157-161`,
+store at `:169`). `connect_tls` then takes the no-config branch
+(`src/client/inner.rs:276-279`) and builds `TlsConfig::new(addr, host)`, whose
+`use_system_roots` defaults to `true` (`src/transport/tls.rs:73`).
+
+Net effect: a typo in the CA file downgrades a private-CA pin to the bundled
+Mozilla root set, **and the connection then succeeds** against any broker with a
+publicly-trusted certificate. The same typo is a hard connect error on rumqttc
+(`Error::NoValidCertInChain`). This is not error ergonomics — it is whether a
+misconfiguration fails closed or fails open, and the correct-path behaviour
+right next to it is deliberate (`builders.rs:162` sets
+`use_system_roots = false` when a CA *does* load), which is what makes the
+failure path look like an oversight rather than a policy.
+
+*Blocks us:* the mqtt5 TLS lowering. It also decides which entry point that
+lowering may use — see W2-F. **Highest-value item in wave 2**; defect, not an
+ask, and the fix is to return a `Result`.
+
+**W2-F. ALPN is unreachable through the documented TLS entry point.**
+`set_tls_config(cert_pem, key_pem, ca_cert_pem)` (`src/client/builders.rs:124`)
+has no ALPN parameter and never touches `TlsConfig::alpn_protocols`
+(`src/transport/tls.rs:40`). The only path that carries it is
+`connect_with_tls_and_options` (`src/client/mod.rs:313`), whose config struct
+leads with `addr: SocketAddr` (`transport/tls.rs:24`) — so a caller who wants
+ALPN must resolve DNS itself and hand over a pinned IP, where every other entry
+point takes a host string. Worse, the reconnect path overwrites
+`addr`/`hostname`/`verify_server_cert` from its own state
+(`src/client/inner.rs:271-275`), so the two disagree about who owns the address.
+
+Not an obscure knob: it is what AWS IoT requires on :443, and the crate ships
+`with_aws_iot_alpn` (`transport/tls.rs:169`) for a config the convenient API
+cannot deliver. Ask: an ALPN parameter on the `set_tls_config` path.
+
+*Blocks us:* the mqtt5 TLS lowering, for `PemTls::with_alpn`. Send with or after
+W2-E — same subsystem, and W2-E is the defect that earns the reading.
 
 **W2-D. No `Bytes` entry point on publish.**
 `publish_with_options` takes `impl Into<Vec<u8>>`, so the outbound path copies

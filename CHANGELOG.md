@@ -9,17 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`TlsConfig::Pem { ca, client_auth, alpn }`** — configure TLS from
-  PEM bytes instead of a rustls `ClientConfig`. `TlsConfig::Rustls` still exists
-  and still gives you full control, but it names a type from the backend's TLS
-  stack; `Pem` names nothing, so it means the same thing on every backend and is
-  the variant to reach for first. Client material is a named `PemClientAuth
-  { cert_chain, key }` rather than a bare pair of byte vectors, and its `Debug`
-  redacts the key.
+- **`TlsConfig::Pem(PemTls)`** — configure TLS from PEM bytes instead of a
+  rustls `ClientConfig`:
 
-  `ca` is required and *replaces* the platform root store rather than adding to
-  it. Authenticating a client against the platform roots is not expressible this
-  way — that case keeps `TlsConfig::Rustls`.
+  ```rust
+  let tls = TlsConfig::Pem(PemTls::with_ca(std::fs::read("ca.pem")?));
+  ```
+
+  `TlsConfig::Rustls` still exists and still gives you full control, but it
+  names a type from the backend's TLS stack; `PemTls` names nothing, so it is
+  the variant to reach for first. `with_client_auth` takes a named
+  `PemClientAuth { cert_chain, key }` rather than a bare pair of byte vectors,
+  and every `Debug` impl on this path redacts the key and prints certificates as
+  a byte count.
+
+  The CA *replaces* the platform root store rather than adding to it — verified
+  on all three backends. Trusting the platform roots *and* presenting a client
+  certificate is not expressible yet, and that case keeps `TlsConfig::Rustls`;
+  `PemTls`' fields are private specifically so it can grow that constructor
+  without a major bump.
+
+  Example `004_hello_world_tls` now uses this and no longer needs
+  `rustls-pemfile`, a `RootCertStore` or twenty lines of certificate parsing.
 
 ### Removed
 

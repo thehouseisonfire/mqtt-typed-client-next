@@ -72,10 +72,18 @@ compile_error!(
 // at a line that explains nothing.
 //
 // `TlsConfig::Pem` (landed) removes the *representability* half of that: PEM
-// bytes are exactly what mqtt5's `set_tls_config` takes. What remains is the
-// re-export above and an unwritten lowering, so this stays a compile error and
-// the two are what lifting it means. See DESIGN §8 #4 for why neither was built
-// speculatively.
+// bytes are what mqtt5's `set_tls_config` takes. Two gaps found while reviewing
+// it, both belonging to the mqtt5-TLS step rather than this one:
+//
+//   - `set_tls_config(cert, key, ca)` has NO ALPN parameter. Carrying ALPN means
+//     `connect_with_tls_and_options`, whose config struct leads with a
+//     `SocketAddr` — the adapter would have to resolve DNS itself.
+//   - it swallows malformed PEM (logs, returns, stores nothing), so a bad CA
+//     silently falls back to system roots instead of failing the connect. Ours
+//     is registered as W2-E in `docs/EXTERNAL_ISSUES.md`.
+//
+// So this stays a compile error, and lifting it means the re-export above plus a
+// lowering that answers both. See DESIGN §8 #4.
 #[cfg(all(
 	feature = "backend-mqtt5",
 	any(
@@ -86,9 +94,10 @@ compile_error!(
 ))]
 compile_error!(
 	"`backend-mqtt5` does not support TLS yet. It is an experimental proof of \
-	 concept: MQTT 5 only, plaintext only, auto-ack. `TlsConfig::Pem` is the \
-	 shape it will eventually take there, but the lowering is not written. \
-	 Drop the `tls-*` features for this backend, or use `backend-rumqttc`."
+	 concept: MQTT 5 only, plaintext only, auto-ack. PEM bytes are what mqtt5 \
+	 accepts, so `TlsConfig::Pem` is the likely shape, but the lowering is \
+	 unwritten and its ALPN path is unresolved. Drop the `tls-*` features for \
+	 this backend, or use `backend-rumqttc`."
 );
 
 mod api;

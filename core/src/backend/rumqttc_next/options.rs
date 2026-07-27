@@ -459,14 +459,11 @@ fn rustls_configuration(
 		}
 		// Field-for-field, as upstream — the fork shares `TlsConfiguration`
 		// through `rumqttc-core` and did not reshape it.
-		| TlsConfig::Pem {
-			ca,
-			client_auth,
-			alpn,
-		} => ::rumqttc_v5_next::TlsConfiguration::Simple {
-			ca: ca.clone(),
-			alpn: alpn.clone(),
-			client_auth: client_auth
+		| TlsConfig::Pem(pem) => ::rumqttc_v5_next::TlsConfiguration::Simple {
+			ca: pem.ca.clone(),
+			alpn: pem.alpn.clone(),
+			client_auth: pem
+				.client_auth
 				.as_ref()
 				.map(|auth| (auth.cert_chain.clone(), auth.key.clone())),
 		},
@@ -489,16 +486,16 @@ mod tests {
 	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
 	#[test]
 	fn pem_lowers_onto_simple_without_transposing_the_client_auth_pair() {
-		use crate::client::connection_options::PemClientAuth;
+		use crate::client::connection_options::{PemClientAuth, PemTls};
 
-		let lowered = rustls_configuration(&TlsConfig::Pem {
-			ca: vec![1, 1, 1],
-			client_auth: Some(PemClientAuth {
-				cert_chain: vec![2, 2, 2],
-				key: vec![3, 3, 3],
-			}),
-			alpn: Some(vec![b"mqtt".to_vec()]),
-		});
+		let lowered = rustls_configuration(&TlsConfig::Pem(
+			PemTls::with_ca(vec![1, 1, 1])
+				.with_client_auth(PemClientAuth {
+					cert_chain: vec![2, 2, 2],
+					key: vec![3, 3, 3],
+				})
+				.with_alpn([b"mqtt".to_vec()]),
+		));
 
 		let ::rumqttc_v5_next::TlsConfiguration::Simple {
 			ca,
@@ -517,6 +514,45 @@ mod tests {
 			"cert must land in the cert slot"
 		);
 		assert_eq!(key, vec![3, 3, 3], "key must land in the key slot");
+	}
+
+	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+	#[test]
+	fn pem_without_client_auth_stays_none() {
+		use crate::client::connection_options::PemTls;
+
+		let lowered =
+			rustls_configuration(&TlsConfig::Pem(PemTls::with_ca(vec![1])));
+		assert!(matches!(
+			lowered,
+			::rumqttc_v5_next::TlsConfiguration::Simple {
+				client_auth: None,
+				..
+			}
+		));
+	}
+
+	/// Through the real entry point rather than the private helper — see the
+	/// upstream sibling. The fork routes transport selection through
+	/// [`TransportPlan`] first, so there is one more place for it to be lost.
+	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+	#[test]
+	fn transport_tls_carries_pem_all_the_way_into_the_plan() {
+		use crate::client::connection_options::PemTls;
+
+		let mut opts = ConnectionOptions::new("c", "h", 8883);
+		opts.transport =
+			Transport::Tls(TlsConfig::Pem(PemTls::with_ca(vec![7, 7, 7])));
+
+		let plan = connection_plan(&opts).unwrap();
+		let TransportPlan::Tls(::rumqttc_v5_next::TlsConfiguration::Simple {
+			ca,
+			..
+		}) = plan.transport
+		else {
+			panic!("Transport::Tls(Pem) must reach the plan as Simple");
+		};
+		assert_eq!(ca, vec![7, 7, 7]);
 	}
 
 	#[test]

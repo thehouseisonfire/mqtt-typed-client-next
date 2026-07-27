@@ -33,7 +33,7 @@ pub mod subscription_builder;
 pub use async_client::MqttClient;
 pub use config::{ClientSettings, MqttClientConfig};
 pub use connection_options::{
-	ConnectionOptions, Credentials, PemClientAuth, ProtocolVersion,
+	ConnectionOptions, Credentials, PemClientAuth, PemTls, ProtocolVersion,
 	RustlsClientConfig, SessionPolicy, TlsConfig, Transport,
 };
 pub use error::{

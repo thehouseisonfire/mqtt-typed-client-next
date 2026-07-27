@@ -257,16 +257,13 @@ fn tls_missing_error() -> MqttClientError {
 fn rustls_configuration(tls: &TlsConfig) -> ::rumqttc::TlsConfiguration {
 	match tls {
 		| TlsConfig::Default => ::rumqttc::TlsConfiguration::default(),
-		// Field-for-field, which is why `Pem` has the shape it has — see
+		// Field-for-field, which is why `PemTls` has the shape it has — see
 		// DESIGN §8 #4.
-		| TlsConfig::Pem {
-			ca,
-			client_auth,
-			alpn,
-		} => ::rumqttc::TlsConfiguration::Simple {
-			ca: ca.clone(),
-			alpn: alpn.clone(),
-			client_auth: client_auth
+		| TlsConfig::Pem(pem) => ::rumqttc::TlsConfiguration::Simple {
+			ca: pem.ca.clone(),
+			alpn: pem.alpn.clone(),
+			client_auth: pem
+				.client_auth
 				.as_ref()
 				.map(|auth| (auth.cert_chain.clone(), auth.key.clone())),
 		},
@@ -400,16 +397,16 @@ mod tests {
 	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
 	#[test]
 	fn pem_lowers_onto_simple_without_transposing_the_client_auth_pair() {
-		use crate::client::connection_options::PemClientAuth;
+		use crate::client::connection_options::{PemClientAuth, PemTls};
 
-		let lowered = rustls_configuration(&TlsConfig::Pem {
-			ca: vec![1, 1, 1],
-			client_auth: Some(PemClientAuth {
-				cert_chain: vec![2, 2, 2],
-				key: vec![3, 3, 3],
-			}),
-			alpn: Some(vec![b"mqtt".to_vec()]),
-		});
+		let lowered = rustls_configuration(&TlsConfig::Pem(
+			PemTls::with_ca(vec![1, 1, 1])
+				.with_client_auth(PemClientAuth {
+					cert_chain: vec![2, 2, 2],
+					key: vec![3, 3, 3],
+				})
+				.with_alpn([b"mqtt".to_vec()]),
+		));
 
 		let ::rumqttc::TlsConfiguration::Simple {
 			ca,
@@ -433,11 +430,10 @@ mod tests {
 	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
 	#[test]
 	fn pem_without_client_auth_stays_none() {
-		let lowered = rustls_configuration(&TlsConfig::Pem {
-			ca: vec![1],
-			client_auth: None,
-			alpn: None,
-		});
+		use crate::client::connection_options::PemTls;
+
+		let lowered =
+			rustls_configuration(&TlsConfig::Pem(PemTls::with_ca(vec![1])));
 		assert!(matches!(
 			lowered,
 			::rumqttc::TlsConfiguration::Simple {
@@ -445,6 +441,28 @@ mod tests {
 				..
 			}
 		));
+	}
+
+	/// The two tests above call the private helper, so they would still pass if
+	/// the `Transport::Tls` arm dropped the config on the floor. This one goes
+	/// through the real entry point.
+	#[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
+	#[test]
+	fn transport_tls_carries_pem_all_the_way_into_mqtt_options() {
+		use crate::client::connection_options::PemTls;
+
+		let mut opts = ConnectionOptions::new("c", "h", 8883);
+		opts.transport =
+			Transport::Tls(TlsConfig::Pem(PemTls::with_ca(vec![7, 7, 7])));
+
+		let ::rumqttc::Transport::Tls(::rumqttc::TlsConfiguration::Simple {
+			ca,
+			..
+		}) = to_v4_options(&opts).unwrap().transport()
+		else {
+			panic!("Transport::Tls(Pem) must reach the backend as Simple");
+		};
+		assert_eq!(ca, vec![7, 7, 7]);
 	}
 
 	#[test]

@@ -86,43 +86,14 @@ pub enum TlsConfig {
 	/// stay in full control.
 	#[default]
 	Default,
-	/// PEM bytes: a private CA to trust, optional client authentication and
-	/// optional ALPN. **The portable variant** — it carries no backend type, so
-	/// it means the same thing on every backend.
+	/// Certificate bytes rather than a backend type. **The portable variant** —
+	/// see [`PemTls`] for what it can express.
 	///
 	/// Prefer this to [`TlsConfig::Rustls`] whenever it is enough. `Rustls` is
 	/// the escape hatch, and it costs portability: a backend that accepts
 	/// certificate bytes but exposes no rustls of its own cannot honour it at
 	/// all.
-	///
-	/// ```no_run
-	/// # use mqtt_typed_client_core::client::connection_options::{TlsConfig, PemClientAuth};
-	/// let tls = TlsConfig::Pem {
-	///     ca: std::fs::read("ca.pem").unwrap(),
-	///     client_auth: Some(PemClientAuth {
-	///         cert_chain: std::fs::read("client.pem").unwrap(),
-	///         key: std::fs::read("client.key").unwrap(),
-	///     }),
-	///     alpn: None,
-	/// };
-	/// ```
-	///
-	/// The bytes are not parsed here; malformed PEM surfaces as a connect-time
-	/// error from the backend, like every other lowered field.
-	Pem {
-		/// PEM-encoded CA certificate(s) to trust, **instead of** the platform
-		/// root store — not in addition to it.
-		///
-		/// Required, because the one lowering target every backend shares
-		/// (`rumqttc::TlsConfiguration::Simple`) has no optional-CA form. To
-		/// authenticate a client against the *platform* roots, use
-		/// [`TlsConfig::Rustls`].
-		ca: Vec<u8>,
-		/// Client certificate and key, for brokers that require mutual TLS.
-		client_auth: Option<PemClientAuth>,
-		/// ALPN protocol names, in preference order (e.g. `[b"mqtt".to_vec()]`).
-		alpn: Option<Vec<Vec<u8>>>,
-	},
+	Pem(PemTls),
 	/// A caller-supplied rustls `ClientConfig` (custom roots, client auth, …).
 	///
 	/// The full-control variant, and the **least portable** one: it names a type
@@ -133,26 +104,113 @@ pub enum TlsConfig {
 }
 
 impl std::fmt::Debug for TlsConfig {
-	/// Hand-written rather than derived so that `Pem` reports its certificate
-	/// as a length. `ConnectionOptions` is `Debug` and gets logged; a derived
-	/// impl would spill kilobytes of PEM into the log line.
+	/// Hand-written rather than derived so that the no-payload variant reads as
+	/// a bare name; the interesting redaction lives on [`PemTls`].
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		match self {
 			| TlsConfig::Default => f.write_str("Default"),
-			| TlsConfig::Pem {
-				ca,
-				client_auth,
-				alpn,
-			} => f
-				.debug_struct("Pem")
-				.field("ca", &format_args!("{} bytes", ca.len()))
-				.field("client_auth", client_auth)
-				.field("alpn", alpn)
-				.finish(),
+			| TlsConfig::Pem(pem) => f.debug_tuple("Pem").field(pem).finish(),
 			| TlsConfig::Rustls(config) => {
 				f.debug_tuple("Rustls").field(config).finish()
 			}
 		}
+	}
+}
+
+/// TLS configured from PEM bytes: a private CA to trust, optional client
+/// authentication, optional ALPN.
+///
+/// # Why the fields are private
+///
+/// This is a *tuple* variant wrapping an opaque struct rather than the struct
+/// variant it looks like it should be, and that is deliberate.
+/// `#[non_exhaustive]` on [`TlsConfig`] permits new **variants**; it says
+/// nothing about the **fields** of an existing one. A struct variant with
+/// public fields would freeze this field set for the life of the major version
+/// — every downstream `TlsConfig::Pem { .. }` literal is an `E0063` the moment
+/// a knob is added — and marking the variant `#[non_exhaustive]` instead only
+/// makes it unconstructible from outside (`E0639`). Behind a constructor, the
+/// knobs that are already visible on the horizon (skip-verify, an SNI override,
+/// system roots *plus* client auth) stay minor additions.
+///
+/// ```no_run
+/// # use mqtt_typed_client_core::client::connection_options::{TlsConfig, PemTls, PemClientAuth};
+/// let tls = TlsConfig::Pem(
+///     PemTls::with_ca(std::fs::read("ca.pem").unwrap()).with_client_auth(
+///         PemClientAuth {
+///             cert_chain: std::fs::read("client.pem").unwrap(),
+///             key: std::fs::read("client.key").unwrap(),
+///         },
+///     ),
+/// );
+/// ```
+///
+/// # What it cannot express yet
+///
+/// Trusting the platform root store *and* presenting a client certificate — the
+/// usual shape of mTLS against a broker with a publicly-trusted server
+/// certificate. There is no constructor for it because there is no lowering:
+/// `rumqttc::TlsConfiguration::Simple` has no optional-CA form, so honouring it
+/// would mean assembling a rustls `ClientConfig` inside this crate, which is
+/// exactly the backend coupling this variant exists to avoid. Use
+/// [`TlsConfig::Rustls`] for that today; the private fields here are what keep
+/// the door open to doing it properly later.
+///
+/// The bytes are not parsed here. On the rumqttc backends malformed PEM is a
+/// connect-time error; that is a property of those backends, not a guarantee
+/// this type makes.
+#[derive(Clone)]
+pub struct PemTls {
+	pub(crate) ca: Vec<u8>,
+	pub(crate) client_auth: Option<PemClientAuth>,
+	pub(crate) alpn: Option<Vec<Vec<u8>>>,
+}
+
+impl PemTls {
+	/// Trust the given PEM-encoded CA certificate(s) — **instead of** the
+	/// platform root store, not in addition to it.
+	pub fn with_ca(ca: impl Into<Vec<u8>>) -> Self {
+		Self {
+			ca: ca.into(),
+			client_auth: None,
+			alpn: None,
+		}
+	}
+
+	/// Present a client certificate, for brokers that require mutual TLS.
+	#[must_use]
+	pub fn with_client_auth(mut self, client_auth: PemClientAuth) -> Self {
+		self.client_auth = Some(client_auth);
+		self
+	}
+
+	/// Offer these ALPN protocol names, in preference order.
+	///
+	/// ```no_run
+	/// # use mqtt_typed_client_core::client::connection_options::PemTls;
+	/// # let ca = Vec::new();
+	/// // What AWS IoT requires when reaching the broker on :443.
+	/// PemTls::with_ca(ca).with_alpn([b"x-amzn-mqtt-ca".to_vec()]);
+	/// ```
+	#[must_use]
+	pub fn with_alpn(
+		mut self,
+		alpn: impl IntoIterator<Item = Vec<u8>>,
+	) -> Self {
+		self.alpn = Some(alpn.into_iter().collect());
+		self
+	}
+}
+
+impl std::fmt::Debug for PemTls {
+	/// Hand-written so a printed `ConnectionOptions` does not carry a whole
+	/// certificate chain into the log line.
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.debug_struct("PemTls")
+			.field("ca", &format_args!("{} bytes", self.ca.len()))
+			.field("client_auth", &self.client_auth)
+			.field("alpn", &self.alpn)
+			.finish()
 	}
 }
 
@@ -530,6 +588,47 @@ impl ConnectionOptions {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The three hand-written `Debug` impls in this module exist for exactly one
+	/// reason, and until now nothing checked it. `ConnectionOptions` is `Debug`
+	/// and gets logged; re-deriving `Debug` on any of these — or adding a field
+	/// to one — would put a private key in the log line and leave CI green.
+	///
+	/// Asserting on the secret's absence rather than on the exact rendering, so
+	/// the impls stay free to change how they format.
+	#[test]
+	fn debug_never_renders_a_secret() {
+		let creds = Credentials {
+			username: "user".into(),
+			password: "hunter2".into(),
+		};
+		let rendered = format!("{creds:?}");
+		assert!(!rendered.contains("hunter2"), "password leaked: {rendered}");
+		assert!(rendered.contains("user"), "username should stay visible");
+
+		// Byte patterns that would be unmistakable in the output, and that a
+		// derived `Debug` would print in full as `[80, 82, 73, …]`.
+		let auth = PemClientAuth {
+			cert_chain: vec![b'C'; 64],
+			key: vec![b'K'; 64],
+		};
+		let rendered = format!("{auth:?}");
+		assert!(!rendered.contains("75, 75"), "key bytes leaked: {rendered}");
+		assert!(
+			!rendered.contains("67, 67"),
+			"cert bytes bloat the log line: {rendered}"
+		);
+		assert!(rendered.contains("64 bytes"), "length should stay visible");
+
+		// And through the enum, which is how it actually reaches a log line.
+		let tls = TlsConfig::Pem(
+			PemTls::with_ca(vec![b'A'; 32]).with_client_auth(auth),
+		);
+		let rendered = format!("{tls:?}");
+		assert!(!rendered.contains("75, 75"), "key leaked via TlsConfig");
+		assert!(!rendered.contains("65, 65"), "CA leaked via TlsConfig");
+		assert!(rendered.contains("32 bytes"));
+	}
 
 	#[test]
 	fn from_url_basic() {
