@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING: `QoS::to_rumqttc()`, `QoS::to_rumqttc_v5()` and the two
+  `From<rumqttc QoS>` impls are no longer enabled by this crate.** They come
+  from `mqtt-topic-engine` behind its own `rumqttc` feature, which
+  `backend-rumqttc` used to switch on for you. That link is cut. The engine is
+  unchanged and still ships them: if you were using the conversions, add the
+  engine to your own manifest and enable the feature yourself —
+  `mqtt-topic-engine = { version = "0.2", features = ["rumqttc"] }`. Nothing was
+  deleted, so the migration is one line and the behaviour is identical.
+
+  Why: those methods name a backend crate in their signatures, so they appeared
+  and disappeared from a normal, semver-covered re-export depending on which
+  backend was selected — the last of the three documented API leaks from 0.3,
+  and a backend-visibility leak on top. The shape also did not generalise: the
+  fork backend already needed its own conversions (it unifies v4 and v5 `QoS`
+  into one type, which the engine's two-impl shape cannot express), and a third
+  backend would have wanted a third pair inside a topic-matching crate whose
+  public contract has nothing to do with MQTT clients. Each backend now carries
+  its own mapping in `backend/<name>/qos.rs`, so adding a backend never touches
+  the engine.
+
 ## [0.4.0] - 2026-07-26
 
 ### Added

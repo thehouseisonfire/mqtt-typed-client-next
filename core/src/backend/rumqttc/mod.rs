@@ -10,6 +10,7 @@ pub(crate) mod grant;
 pub(crate) mod meta;
 pub(crate) mod options;
 pub(crate) mod protocol;
+pub(crate) mod qos;
 
 #[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
 pub use ::rumqttc::tokio_rustls::rustls;

@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use super::qos;
 #[cfg(any(feature = "tls-rustls", feature = "tls-rustls-no-provider"))]
 use crate::client::connection_options::TlsConfig;
 use crate::client::{
@@ -55,7 +56,7 @@ pub(super) fn to_v4_options(
 		opts.set_last_will(::rumqttc::LastWill::new(
 			will.topic.clone(),
 			will.payload.clone(),
-			will.qos.to_rumqttc(),
+			qos::to_backend_v4(will.qos),
 			will.retain,
 		));
 	}
@@ -113,7 +114,7 @@ pub(super) fn to_v5_options(
 		opts.set_last_will(::rumqttc::v5::mqttbytes::v5::LastWill::new(
 			will.topic.clone(),
 			will.payload.clone(),
-			will.qos.to_rumqttc_v5(),
+			qos::to_backend_v5(will.qos),
 			will.retain,
 			None,
 		));
@@ -375,7 +376,7 @@ mod tests {
 		let creds = v5.credentials().unwrap();
 		assert_eq!(creds.username, "user");
 		let will = v5.last_will().unwrap();
-		assert_eq!(will.qos, QoS::AtLeastOnce.to_rumqttc_v5());
+		assert_eq!(will.qos, qos::to_backend_v5(QoS::AtLeastOnce));
 		assert!(will.retain);
 	}
 

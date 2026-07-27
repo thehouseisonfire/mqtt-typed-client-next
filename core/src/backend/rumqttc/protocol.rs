@@ -23,6 +23,7 @@ use super::error::{
 use super::grant::{sub_reason_v4, sub_reason_v5};
 use super::meta::mqtt5_meta;
 use super::options::{to_v4_options, to_v5_options};
+use super::qos;
 use crate::backend::{
 	BackendEvent, Capabilities, DisconnectInitiator, MqttBackend,
 	MqttBackendFactory, MqttEventSource, Support, UnsupportedReason,
@@ -144,7 +145,7 @@ impl MqttBackend for BackendClient {
 					.into());
 				}
 				client
-					.publish(topic, qos.to_rumqttc(), retain, payload)
+					.publish(topic, qos::to_backend_v4(qos), retain, payload)
 					.await
 					.map_err(client_error_v4)
 			}
@@ -152,7 +153,7 @@ impl MqttBackend for BackendClient {
 				| Some(props) => client
 					.publish_bytes_with_properties(
 						topic,
-						qos.to_rumqttc_v5(),
+						qos::to_backend_v5(qos),
 						retain,
 						payload,
 						build_publish_properties(props),
@@ -160,7 +161,12 @@ impl MqttBackend for BackendClient {
 					.await
 					.map_err(client_error_v5),
 				| None => client
-					.publish_bytes(topic, qos.to_rumqttc_v5(), retain, payload)
+					.publish_bytes(
+						topic,
+						qos::to_backend_v5(qos),
+						retain,
+						payload,
+					)
 					.await
 					.map_err(client_error_v5),
 			},
@@ -191,7 +197,7 @@ impl MqttBackend for BackendClient {
 					.into());
 				}
 				client
-					.subscribe(topic, qos.to_rumqttc())
+					.subscribe(topic, qos::to_backend_v4(qos))
 					.await
 					.map_err(client_error_v4)
 			}
@@ -286,7 +292,7 @@ fn event_from_v4(ev: rumqttc::Event) -> BackendEvent {
 			topic: p.topic,
 			payload: p.payload,
 			meta: RawMeta {
-				qos: p.qos.into(),
+				qos: qos::from_backend_v4(p.qos),
 				retain: p.retain,
 				dup: p.dup,
 				v5: None,
@@ -343,7 +349,7 @@ fn event_from_v5(ev: rumqttc::v5::Event) -> BackendEvent {
 					topic,
 					payload: p.payload,
 					meta: RawMeta {
-						qos: p.qos.into(),
+						qos: qos::from_backend_v5(p.qos),
 						retain: p.retain,
 						dup: p.dup,
 						v5: p.properties.map(mqtt5_meta),
@@ -418,7 +424,7 @@ fn build_v5_filter(
 	);
 	Filter {
 		path: options.wire_filter(topic).into_owned(),
-		qos: qos.to_rumqttc_v5(),
+		qos: qos::to_backend_v5(qos),
 		nolocal: options.no_local,
 		preserve_retain: options.retain_as_published,
 		retain_forward_rule: retain_forward_rule(options.retain_handling),
@@ -490,7 +496,7 @@ mod tests {
 	use super::{
 		BackendClient, BackendEvent, BackendPollError, Filter, MqttBackend,
 		RetainForwardRule, build_publish_properties, build_v5_filter,
-		event_from_v4, event_from_v5, retain_forward_rule,
+		event_from_v4, event_from_v5, qos, retain_forward_rule,
 	};
 	use crate::client::error::{
 		CapabilityError, ConnectReasonCode, ConnectionEstablishmentError,
@@ -716,7 +722,7 @@ mod tests {
 			&SubscribeOptions::default(),
 		);
 		let plain =
-			Filter::new("sensors/+/temp", QoS::AtLeastOnce.to_rumqttc_v5());
+			Filter::new("sensors/+/temp", qos::to_backend_v5(QoS::AtLeastOnce));
 		assert_eq!(built, plain);
 	}
 
@@ -770,7 +776,7 @@ mod tests {
 		);
 		assert_eq!(
 			plain,
-			Filter::new("sensors/+/temp", QoS::AtLeastOnce.to_rumqttc_v5())
+			Filter::new("sensors/+/temp", qos::to_backend_v5(QoS::AtLeastOnce))
 		);
 	}
 
