@@ -360,6 +360,174 @@ pub enum Transport {
 	Wss(TlsConfig),
 }
 
+/// Where to connect, and how — host, port, transport and TLS as **one** value.
+///
+/// Replaces the `host` + `port` + `transport` triple, which permitted a
+/// combination no backend can honour ([`Transport::Ws`] with a bare host name)
+/// and forced the WebSocket URL to be smuggled through a field documented as a
+/// host. Here the four constructors are the only way in, so that state cannot be
+/// written down.
+///
+/// ```no_run
+/// # use mqtt_typed_client_core::client::connection_options::{ConnectionTarget, TlsConfig};
+/// ConnectionTarget::tcp("broker.example", 1883);
+/// ConnectionTarget::tls("broker.example", 8883, TlsConfig::Default);
+/// ConnectionTarget::websocket("broker.example", 8083, "/mqtt");
+/// ConnectionTarget::websocket_tls("broker.example", 8084, "/mqtt", TlsConfig::Default);
+/// ```
+///
+/// # No URL scheme, on purpose
+///
+/// The WebSocket constructors take parts rather than a URL because the backends
+/// disagree about which scheme means TLS: upstream `rumqttc` derives the mode
+/// from the scheme and needs `wss://`, while the `rumqttc-*-next` fork applies
+/// TLS itself and **rejects** `wss://`. A single spelling chosen here would be
+/// wrong on one of them, silently. Each backend renders its own URL from these
+/// parts instead. Keeping the URL out of the caller's hands also keeps
+/// credentials and query parameters out of it: only host, port and
+/// `path_and_query` ever reach the wire, so nothing this type holds can put a
+/// password into the broker's access log.
+///
+/// # Fields are private and stay that way
+///
+/// Same reasoning as [`PemTls`]: an SNI override, a resolved `SocketAddr` or a
+/// per-target timeout must be addable without a major bump, and public fields —
+/// or public enum variants with fields — would freeze the set. Growth arrives as
+/// `#[must_use] with_*` methods and new constructors.
+///
+/// # What it does not check
+///
+/// Constructing a TLS or WebSocket target is always possible; whether the
+/// running build can honour it is a separate question, answered at connect time
+/// by the capability lattice (missing `tls-rustls*` / `websocket` feature, or a
+/// backend that does not implement the transport). This type removes one
+/// illegal state, not every unsupported configuration.
+#[derive(Clone)]
+pub struct ConnectionTarget {
+	host: String,
+	port: u16,
+	/// `Some` iff this is a WebSocket endpoint; holds the normalized path with
+	/// its query, if any.
+	path_and_query: Option<String>,
+	tls: Option<TlsConfig>,
+}
+
+impl ConnectionTarget {
+	/// Plain TCP.
+	pub fn tcp(host: impl Into<String>, port: u16) -> Self {
+		Self {
+			host: host.into(),
+			port,
+			path_and_query: None,
+			tls: None,
+		}
+	}
+
+	/// TLS over TCP. Requires a `tls-rustls*` feature at connect time.
+	pub fn tls(host: impl Into<String>, port: u16, tls: TlsConfig) -> Self {
+		Self {
+			tls: Some(tls),
+			..Self::tcp(host, port)
+		}
+	}
+
+	/// A WebSocket endpoint. Requires the `websocket` feature at connect time.
+	///
+	/// `path_and_query` is the part after the authority — `/mqtt`, or
+	/// `/mqtt?token=…` for brokers that authenticate the handshake with a query
+	/// parameter. It is passed through as given (a missing leading `/` is
+	/// added); it is **not** percent-encoded here, and a `#fragment` is dropped
+	/// because a WebSocket request URI has no use for one.
+	pub fn websocket(
+		host: impl Into<String>,
+		port: u16,
+		path_and_query: impl Into<String>,
+	) -> Self {
+		Self {
+			host: bracket_ipv6(host.into()),
+			port,
+			path_and_query: Some(normalize_path(path_and_query.into())),
+			tls: None,
+		}
+	}
+
+	/// A WebSocket endpoint over TLS. Requires `websocket` plus a `tls-rustls*`
+	/// feature at connect time.
+	pub fn websocket_tls(
+		host: impl Into<String>,
+		port: u16,
+		path_and_query: impl Into<String>,
+		tls: TlsConfig,
+	) -> Self {
+		Self {
+			tls: Some(tls),
+			..Self::websocket(host, port, path_and_query)
+		}
+	}
+
+	/// The broker host, for logs and health endpoints.
+	///
+	/// `Option` because the set of targets is meant to grow to ones that have no
+	/// host — a Unix domain socket is the next candidate, and both backends can
+	/// already express it. Returning `&str` today would mean either inventing
+	/// `""` later or breaking the signature, in a type that exists to avoid
+	/// exactly that.
+	pub fn host(&self) -> Option<&str> {
+		Some(&self.host)
+	}
+
+	/// The broker port. `Option` for the same reason as [`Self::host`].
+	pub fn port(&self) -> Option<u16> {
+		Some(self.port)
+	}
+}
+
+/// Wrap a bare IPv6 literal in brackets so the assembled WebSocket URL parses.
+///
+/// This buys a parseable URI and nothing more: both backends strip the brackets
+/// again and rebuild the address as `format!("{domain}:{port}")`, which for IPv6
+/// yields `::1:8083` and fails to resolve. IPv6-over-WebSocket is broken
+/// upstream — see `docs/EXTERNAL_ISSUES.md`, R2.
+fn bracket_ipv6(host: String) -> String {
+	if host.contains(':') && !host.starts_with('[') {
+		format!("[{host}]")
+	} else {
+		host
+	}
+}
+
+/// Without a leading slash, `ws://h:8083mqtt` parses its port as `8083mqtt`.
+fn normalize_path(path_and_query: String) -> String {
+	let without_fragment = match path_and_query.split_once('#') {
+		| Some((head, _)) => head,
+		| None => &path_and_query,
+	};
+	if without_fragment.starts_with('/') {
+		without_fragment.to_owned()
+	} else {
+		format!("/{without_fragment}")
+	}
+}
+
+impl std::fmt::Debug for ConnectionTarget {
+	/// Hand-written because the query of a WebSocket path is a credential on
+	/// brokers that authenticate the handshake with a token, and this type is
+	/// reachable from `ConnectionOptions`, which gets logged.
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		let mut s = f.debug_struct("ConnectionTarget");
+		s.field("host", &self.host).field("port", &self.port);
+		if let Some(path_and_query) = &self.path_and_query {
+			match path_and_query.split_once('?') {
+				| Some((path, _)) => {
+					s.field("path", &path).field("query", &"***")
+				}
+				| None => s.field("path", path_and_query),
+			};
+		}
+		s.field("tls", &self.tls).finish()
+	}
+}
+
 /// Serialized Last Will message, produced by
 /// [`MqttClientConfig::with_last_will`](super::config::MqttClientConfig::with_last_will).
 #[derive(Debug, Clone)]
@@ -661,6 +829,98 @@ mod tests {
 		assert!(!rendered.contains("75, 75"), "key leaked via TlsConfig");
 		assert!(!rendered.contains("65, 65"), "CA leaked via TlsConfig");
 		assert!(rendered.contains("32 bytes"));
+
+		// And the fourth: a WebSocket query is a bearer token on brokers that
+		// authenticate the handshake with one.
+		let target = ConnectionTarget::websocket_tls(
+			"broker.example",
+			8084,
+			"/mqtt?token=hunter2",
+			tls,
+		);
+		let rendered = format!("{target:?}");
+		assert!(!rendered.contains("hunter2"), "token leaked: {rendered}");
+		assert!(!rendered.contains("75, 75"), "key leaked via the target");
+		assert!(
+			rendered.contains("/mqtt"),
+			"the path itself should stay visible: {rendered}"
+		);
+	}
+
+	#[test]
+	fn target_accessors_report_host_and_port() {
+		let target =
+			ConnectionTarget::websocket("broker.example", 8083, "mqtt");
+		assert_eq!(target.host(), Some("broker.example"));
+		assert_eq!(target.port(), Some(8083));
+	}
+
+	#[test]
+	fn websocket_normalizes_the_path_but_keeps_the_query() {
+		let cases = [
+			("mqtt", "/mqtt"),
+			("/mqtt", "/mqtt"),
+			("", "/"),
+			// A query token authenticates the handshake on some brokers, so it
+			// survives; a fragment has no meaning in a request URI.
+			("/mqtt?token=abc", "/mqtt?token=abc"),
+			("/mqtt#frag", "/mqtt"),
+			("/mqtt?token=abc#frag", "/mqtt?token=abc"),
+		];
+		for (given, expected) in cases {
+			let target = ConnectionTarget::websocket("h", 8083, given);
+			assert_eq!(
+				target.path_and_query.as_deref(),
+				Some(expected),
+				"input {given:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn websocket_brackets_a_bare_ipv6_host_exactly_once() {
+		// Bracketing makes the assembled URL parse. It does NOT make IPv6 work
+		// — see `bracket_ipv6`.
+		assert_eq!(
+			ConnectionTarget::websocket("::1", 8083, "/mqtt").host(),
+			Some("[::1]")
+		);
+		assert_eq!(
+			ConnectionTarget::websocket("[::1]", 8083, "/mqtt").host(),
+			Some("[::1]")
+		);
+		assert_eq!(
+			ConnectionTarget::websocket("broker.example", 8083, "/mqtt").host(),
+			Some("broker.example")
+		);
+		// TCP hosts are left verbatim: nothing parses them as a URL, and both
+		// backends want the bare form for `to_socket_addrs`.
+		assert_eq!(ConnectionTarget::tcp("::1", 1883).host(), Some("::1"));
+	}
+
+	#[test]
+	fn tls_is_carried_only_by_the_tls_constructors() {
+		assert!(ConnectionTarget::tcp("h", 1883).tls.is_none());
+		assert!(
+			ConnectionTarget::websocket("h", 8083, "/mqtt")
+				.tls
+				.is_none()
+		);
+		assert!(
+			ConnectionTarget::tls("h", 8883, TlsConfig::Default)
+				.tls
+				.is_some()
+		);
+		// `..Self::websocket(..)` is easy to write as `..Self::tcp(..)`, which
+		// would compile and quietly produce a non-WebSocket target.
+		let wss = ConnectionTarget::websocket_tls(
+			"h",
+			8084,
+			"/mqtt",
+			TlsConfig::Default,
+		);
+		assert!(wss.tls.is_some());
+		assert_eq!(wss.path_and_query.as_deref(), Some("/mqtt"));
 	}
 
 	#[test]

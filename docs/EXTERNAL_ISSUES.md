@@ -227,6 +227,66 @@ will generate that evidence in the normal course of work.
 
 ---
 
+## bytebeamio/rumqtt (crate `rumqttc`)
+
+Our **default** backend, `backend-rumqttc`, against **`rumqttc` 0.25.1**. A new
+addressee: everything below was found on 2026-07-27 while designing
+`ConnectionTarget`, and nothing has been sent yet.
+
+**R1. WebSocket-over-TLS fails OPEN: a `ws://` address discards the TLS
+connector and connects in cleartext.** PLANNED.
+
+`Transport::Wss(tls_config)` paired with a `broker_addr` whose scheme is `ws://`
+establishes an **unencrypted** connection. No error, no warning, no
+`tracing::warn!` — the handshake simply succeeds and the caller believes it has
+TLS. The chain, each hop read from the published source:
+
+- `eventloop.rs:464-469` — the `Wss` arm builds a connector and calls
+  `client_async_tls_with_connector(request, tcp_stream, Some(connector))`.
+- `async-tungstenite-0.29.1/src/tokio/rustls.rs:103` — that helper decides the
+  mode with `uri_mode(request.uri())`, i.e. **from the URL scheme**, ignoring
+  the fact that it was handed a connector.
+- `tungstenite-0.26.2/src/client.rs:144-150` — `uri_mode` maps `ws` →
+  `Mode::Plain`, `wss` → `Mode::Tls`.
+- `rustls.rs:34-36` — `wrap_stream` on `Mode::Plain` returns
+  `StreamSwitcher::Plain(..)` and **drops the connector on the floor**.
+
+So the transport variant states TLS and the scheme silently overrules it. Same
+class as W2-E above (a misconfiguration that fails open rather than closed), but
+worse in degree: W2-E downgrades a private-CA pin to the public root set, this
+one removes encryption altogether.
+
+*Ask, in preference order:* derive the mode from the transport variant rather
+than from the scheme; or error when `Wss` meets a non-`wss` scheme; or, at
+minimum, document that the scheme is load-bearing. Note the maintained fork
+takes the opposite approach — it runs `tls_connect` itself and **rejects**
+`wss://` (`WssRequiresExplicitTransport`) — so the two crates today require
+opposite spellings of the same request, which is itself worth telling them.
+
+*Blocks us:* no, and that is deliberate — from 0.5.0 `ConnectionTarget` renders
+the scheme per backend, so the state becomes unrepresentable through our API.
+But it was **our own shipped defect until 0.4.1**: our rustdoc advised exactly
+the spelling that silently disables encryption, which is how this was found.
+
+*Before sending (rule 5):* this is verified by reading four crates, not by
+running anything. Needs a live reproduction — a `Wss` connection to the dev
+broker on 8084 with a `ws://` address, packet-captured or observed connecting to
+a plaintext-only listener. **S7 of `PLAN_0.5_CONNECTION_TARGET.md` performs the
+first live WebSocket run in this repo's history; that is the moment to capture
+it.** Do not file before then.
+
+**R2. IPv6 hosts cannot work over WebSocket at all.** PARKED.
+
+`ws://[::1]:8083/mqtt` parses, then the address is rebuilt as
+`format!("{domain}:{port}")` from a `domain()` that has **stripped** the
+brackets, yielding `::1:8083`, which `to_socket_addrs` rejects. Identical in the
+fork. *Trigger:* an actual need for IPv6, which nobody has voiced; and it should
+be reported with R1's reproduction discipline, not on inspection alone. Our own
+constructors bracket the host so the URI at least parses — documented in
+`connection_options.rs` as buying a parseable URI, not a working connection.
+
+---
+
 ## thehouseisonfire/rumqtt (crates `rumqttc-v4-next` / `rumqttc-v5-next`)
 
 Backend `backend-rumqttc-next`, shipped in 0.4.0 against stable 0.33.3.

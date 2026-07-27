@@ -150,9 +150,10 @@ pub use client::{
 	RpcOptionsBuilder, RpcRequest, ServeOptions, ServeOptionsBuilder,
 };
 pub use client::{
-	ClientSettings, ConnectionOptions, Credentials, MqttClient,
-	MqttClientConfig, MqttClientError, PemClientAuth, PemTls, ProtocolVersion,
-	RustlsClientConfig, SessionPolicy, TlsConfig, Transport, TypedLastWill,
+	ClientSettings, ConnectionOptions, ConnectionTarget, Credentials,
+	MqttClient, MqttClientConfig, MqttClientError, PemClientAuth, PemTls,
+	ProtocolVersion, RustlsClientConfig, SessionPolicy, TlsConfig, Transport,
+	TypedLastWill,
 };
 // High-level typed publishers and subscribers
 pub use client::{
