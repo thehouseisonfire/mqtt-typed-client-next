@@ -14,7 +14,7 @@ use ::mqtt5::{ProtocolVersion as BackendProtocol, WillMessage};
 
 use super::qos::to_backend;
 use crate::client::connection_options::{
-	ConnectionOptions, ProtocolVersion, SessionPolicy, Transport,
+	ConnectionOptions, ConnectionTargetView, ProtocolVersion, SessionPolicy,
 };
 use crate::client::error::{CapabilityError, MqttClientError};
 
@@ -42,22 +42,27 @@ pub(super) fn lower(
 
 	// TLS and WebSocket are rejected here as well as by the `compile_error!` in
 	// `backend/mod.rs`. That one fires on the FEATURE; this one catches a build
-	// with the transport features off that still asks for `Transport::Tls` —
-	// unreachable today, since `TlsConfig` needs a `tls-*` feature to name, but
-	// the match must be exhaustive and a silent downgrade to plaintext would be
-	// the worst possible answer.
-	let transport_unsupported = match options.transport {
-		| Transport::Tcp => None,
-		| Transport::Ws => Some("WebSocket"),
-		| Transport::Tls(_) => Some("TLS"),
-		| Transport::Wss(_) => Some("WebSocket over TLS"),
+	// with the transport features off that still asks for TLS — unreachable
+	// today, since `TlsConfig` needs a `tls-*` feature to name, but the match
+	// must be exhaustive and a silent downgrade to plaintext would be the worst
+	// possible answer. That is also why the target arrives as an enum: a new
+	// kind of target must break this match rather than default to TCP.
+	let address = match options.target_view() {
+		| ConnectionTargetView::Tcp {
+			host,
+			port,
+			tls: None,
+		} => format!("{host}:{port}"),
+		| ConnectionTargetView::Tcp { tls: Some(_), .. } => {
+			return Err(unsupported_transport("TLS"));
+		}
+		| ConnectionTargetView::WebSocket { tls: None, .. } => {
+			return Err(unsupported_transport("WebSocket"));
+		}
+		| ConnectionTargetView::WebSocket { tls: Some(_), .. } => {
+			return Err(unsupported_transport("WebSocket over TLS"));
+		}
 	};
-	if let Some(transport) = transport_unsupported {
-		return Err(MqttClientError::ConfigurationValue(format!(
-			"the mqtt5 backend does not support {transport} yet — v0 is \
-			 plaintext TCP only"
-		)));
-	}
 
 	let mut lowered = ConnectOptions::new(options.client_id.clone())
 		.with_protocol_version(BackendProtocol::V5)
@@ -109,7 +114,14 @@ pub(super) fn lower(
 	}
 
 	Ok(Lowered {
-		address: format!("{}:{}", options.host, options.port),
+		address,
 		options: lowered,
 	})
+}
+
+fn unsupported_transport(transport: &str) -> MqttClientError {
+	MqttClientError::ConfigurationValue(format!(
+		"the mqtt5 backend does not support {transport} yet — v0 is plaintext \
+		 TCP only"
+	))
 }

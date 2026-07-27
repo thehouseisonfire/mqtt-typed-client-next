@@ -484,10 +484,12 @@ impl ConnectionTarget {
 
 /// Wrap a bare IPv6 literal in brackets so the assembled WebSocket URL parses.
 ///
-/// This buys a parseable URI and nothing more: both backends strip the brackets
-/// again and rebuild the address as `format!("{domain}:{port}")`, which for IPv6
-/// yields `::1:8083` and fails to resolve. IPv6-over-WebSocket is broken
-/// upstream — see `docs/EXTERNAL_ISSUES.md`, R2.
+/// Without brackets `ws://::1:8083/mqtt` is not a valid URI and is rejected
+/// before any connection is attempted. Both backends then strip the brackets
+/// again and rebuild the address as `format!("{domain}:{port}")` — which looks
+/// broken and is not: `std`'s `ToSocketAddrs` splits at the *last* colon, so
+/// `::1:8083` resolves to `[::1]:8083`. Not exercised end to end here, so this
+/// is documented as "should work", not as tested.
 fn bracket_ipv6(host: String) -> String {
 	if host.contains(':') && !host.starts_with('[') {
 		format!("[{host}]")
@@ -526,6 +528,49 @@ impl std::fmt::Debug for ConnectionTarget {
 		}
 		s.field("tls", &self.tls).finish()
 	}
+}
+
+/// The connection target as a lowering needs to see it: destination and
+/// transport as **one** decision.
+///
+/// Internal, and the shape is dictated by the backends rather than chosen. It
+/// must be an enum and not a struct with `Option` fields, because the mqtt5
+/// lowering refuses the transports it cannot do by exhaustive match — a new
+/// target arriving as `None` in one more field would compile there and silently
+/// downgrade to plaintext TCP, which is the worst answer available.
+///
+/// TLS rides as an `Option` on each arm rather than doubling the arms: it is a
+/// modifier of both, and both rumqttc backends already model it that way.
+///
+/// `Copy` so a lowering can match it once for the address and again for the
+/// transport without threading a borrow through both.
+#[derive(Clone, Copy)]
+pub(crate) enum ConnectionTargetView<'a> {
+	/// TCP, optionally wrapped in TLS.
+	Tcp {
+		host: &'a str,
+		port: u16,
+		tls: Option<&'a TlsConfig>,
+	},
+	/// A WebSocket endpoint, still carried as the whole URL string it is today.
+	///
+	/// `port` is what upstream `rumqttc` receives as `MqttOptions::port`, and no
+	/// backend reads it on this path — the port comes from the URL, defaulting
+	/// to 80/443 via `split_url`. It is passed through unchanged rather than
+	/// dropped so that this view is exactly the status quo; it becomes
+	/// load-bearing once we assemble the URL ourselves.
+	WebSocket {
+		/// Unread only on mqtt5, which refuses WebSocket before looking.
+		#[cfg_attr(feature = "backend-mqtt5", allow(dead_code))]
+		url: &'a str,
+		/// Read by upstream rumqttc alone, and even there nothing downstream
+		/// consumes it (see above). Scoped per backend rather than allowed
+		/// outright, so that a field which stops being used *everywhere* still
+		/// gets caught.
+		#[cfg_attr(not(feature = "backend-rumqttc"), allow(dead_code))]
+		port: u16,
+		tls: Option<&'a TlsConfig>,
+	},
 }
 
 /// Serialized Last Will message, produced by
@@ -619,6 +664,37 @@ impl ConnectionOptions {
 			last_will: None,
 			#[cfg(feature = "unstable-backend-api")]
 			backend_tweaks: Vec::new(),
+		}
+	}
+
+	/// The destination and transport as one value, for the backend lowerings.
+	///
+	/// Derived from the `host` + `port` + `transport` triple for now; when the
+	/// triple becomes a single [`ConnectionTarget`] this collapses into a
+	/// projection of it. Every lowering goes through here so that the change is
+	/// confined to this function.
+	pub(crate) fn target_view(&self) -> ConnectionTargetView<'_> {
+		match &self.transport {
+			| Transport::Tcp => ConnectionTargetView::Tcp {
+				host: &self.host,
+				port: self.port,
+				tls: None,
+			},
+			| Transport::Tls(tls) => ConnectionTargetView::Tcp {
+				host: &self.host,
+				port: self.port,
+				tls: Some(tls),
+			},
+			| Transport::Ws => ConnectionTargetView::WebSocket {
+				url: &self.host,
+				port: self.port,
+				tls: None,
+			},
+			| Transport::Wss(tls) => ConnectionTargetView::WebSocket {
+				url: &self.host,
+				port: self.port,
+				tls: Some(tls),
+			},
 		}
 	}
 
@@ -879,8 +955,7 @@ mod tests {
 
 	#[test]
 	fn websocket_brackets_a_bare_ipv6_host_exactly_once() {
-		// Bracketing makes the assembled URL parse. It does NOT make IPv6 work
-		// — see `bracket_ipv6`.
+		// Bracketing is what makes the assembled URL parse at all.
 		assert_eq!(
 			ConnectionTarget::websocket("::1", 8083, "/mqtt").host(),
 			Some("[::1]")

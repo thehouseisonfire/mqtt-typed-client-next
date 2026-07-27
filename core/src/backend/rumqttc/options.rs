@@ -12,7 +12,7 @@ use super::qos;
 use crate::client::connection_options::TlsConfig;
 use crate::client::{
 	connection_options::{
-		ConnectionOptions, ProtocolVersion, SessionPolicy, Transport,
+		ConnectionOptions, ConnectionTargetView, ProtocolVersion, SessionPolicy,
 	},
 	error::{CapabilityError, MqttClientError},
 };
@@ -41,14 +41,13 @@ pub(super) fn to_v4_options(
 	};
 	validate_persistent_client_id(o, !clean_session)?;
 
-	let mut opts = ::rumqttc::MqttOptions::new(
-		o.client_id.clone(),
-		o.host.clone(),
-		o.port,
-	);
+	let target = o.target_view();
+	let (broker_addr, port) = broker_addr(target);
+	let mut opts =
+		::rumqttc::MqttOptions::new(o.client_id.clone(), broker_addr, port);
 	opts.set_keep_alive(o.keep_alive);
 	opts.set_clean_session(clean_session);
-	opts.set_transport(backend_transport(o)?);
+	opts.set_transport(backend_transport(target)?);
 	if let Some(creds) = &o.credentials {
 		opts.set_credentials(&creds.username, &creds.password);
 	}
@@ -95,15 +94,14 @@ pub(super) fn to_v5_options(
 	};
 	validate_persistent_client_id(o, !clean_start)?;
 
-	let mut opts = ::rumqttc::v5::MqttOptions::new(
-		o.client_id.clone(),
-		o.host.clone(),
-		o.port,
-	);
+	let target = o.target_view();
+	let (broker_addr, port) = broker_addr(target);
+	let mut opts =
+		::rumqttc::v5::MqttOptions::new(o.client_id.clone(), broker_addr, port);
 	opts.set_keep_alive(o.keep_alive);
 	opts.set_clean_start(clean_start);
 	opts.set_session_expiry_interval(Some(session_expiry));
-	opts.set_transport(backend_transport(o)?);
+	opts.set_transport(backend_transport(target)?);
 	if let Some(creds) = &o.credentials {
 		opts.set_credentials(creds.username.clone(), creds.password.clone());
 	}
@@ -159,12 +157,24 @@ fn validate_persistent_client_id(
 	Ok(())
 }
 
+/// What upstream calls `broker_addr` — a host name for TCP, and the whole URL
+/// for WebSocket, which is the shape upstream wants and the reason the neutral
+/// facade could get away with one `host` field for so long.
+fn broker_addr(target: ConnectionTargetView<'_>) -> (&str, u16) {
+	match target {
+		| ConnectionTargetView::Tcp { host, port, .. } => (host, port),
+		| ConnectionTargetView::WebSocket { url, port, .. } => (url, port),
+	}
+}
+
 fn backend_transport(
-	o: &ConnectionOptions,
+	target: ConnectionTargetView<'_>,
 ) -> Result<::rumqttc::Transport, MqttClientError> {
-	match &o.transport {
-		| Transport::Tcp => Ok(::rumqttc::Transport::Tcp),
-		| Transport::Tls(tls) => {
+	match target {
+		| ConnectionTargetView::Tcp { tls: None, .. } => {
+			Ok(::rumqttc::Transport::Tcp)
+		}
+		| ConnectionTargetView::Tcp { tls: Some(tls), .. } => {
 			#[cfg(any(
 				feature = "tls-rustls",
 				feature = "tls-rustls-no-provider"
@@ -181,7 +191,7 @@ fn backend_transport(
 				Err(tls_missing_error())
 			}
 		}
-		| Transport::Ws => {
+		| ConnectionTargetView::WebSocket { tls: None, .. } => {
 			#[cfg(feature = "websocket")]
 			{
 				Ok(::rumqttc::Transport::Ws)
@@ -195,7 +205,7 @@ fn backend_transport(
 				))
 			}
 		}
-		| Transport::Wss(tls) => {
+		| ConnectionTargetView::WebSocket { tls: Some(tls), .. } => {
 			#[cfg(all(
 				feature = "websocket",
 				any(
@@ -278,7 +288,11 @@ mod tests {
 	use mqtt_topic_engine::QoS;
 
 	use super::*;
-	use crate::client::connection_options::{Credentials, LastWillMessage};
+	// `Transport` is still the public way to say this; the lowerings just no
+	// longer see it, having moved onto the neutral view (S3a).
+	use crate::client::connection_options::{
+		Credentials, LastWillMessage, Transport,
+	};
 
 	#[test]
 	fn to_backend_validates_instead_of_panicking() {

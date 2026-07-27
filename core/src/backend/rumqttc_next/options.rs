@@ -19,7 +19,7 @@ use super::qos;
 use crate::client::connection_options::TlsConfig;
 use crate::client::{
 	connection_options::{
-		ConnectionOptions, ProtocolVersion, SessionPolicy, Transport,
+		ConnectionOptions, ConnectionTargetView, ProtocolVersion, SessionPolicy,
 	},
 	error::{CapabilityError, MqttClientError},
 };
@@ -103,7 +103,10 @@ impl TransportPlan {
 /// So the neutral triple does NOT survive this backend, and the lowering has to
 /// decide both halves together.
 enum BrokerPlan {
-	Tcp,
+	Tcp {
+		host: String,
+		port: u16,
+	},
 	#[cfg(feature = "websocket")]
 	Websocket(String),
 }
@@ -134,14 +137,13 @@ impl BrokerPlan {
 impl ConnectionPlan {
 	fn into_v4(
 		self,
-		o: &ConnectionOptions,
 	) -> Result<
 		(::rumqttc_v4_next::Broker, ::rumqttc_v4_next::Transport),
 		MqttClientError,
 	> {
 		let broker = match self.broker {
-			| BrokerPlan::Tcp => {
-				::rumqttc_v4_next::Broker::tcp(o.host.clone(), o.port)
+			| BrokerPlan::Tcp { host, port } => {
+				::rumqttc_v4_next::Broker::tcp(host, port)
 			}
 			#[cfg(feature = "websocket")]
 			| BrokerPlan::Websocket(url) => ::rumqttc_v4_next::Broker::websocket(url)
@@ -152,14 +154,13 @@ impl ConnectionPlan {
 
 	fn into_v5(
 		self,
-		o: &ConnectionOptions,
 	) -> Result<
 		(::rumqttc_v5_next::Broker, ::rumqttc_v5_next::Transport),
 		MqttClientError,
 	> {
 		let broker = match self.broker {
-			| BrokerPlan::Tcp => {
-				::rumqttc_v5_next::Broker::tcp(o.host.clone(), o.port)
+			| BrokerPlan::Tcp { host, port } => {
+				::rumqttc_v5_next::Broker::tcp(host, port)
 			}
 			#[cfg(feature = "websocket")]
 			| BrokerPlan::Websocket(url) => ::rumqttc_v5_next::Broker::websocket(url)
@@ -211,7 +212,7 @@ pub(super) fn to_v4_options(
 	};
 	validate_persistent_client_id(o, !clean_session)?;
 
-	let (broker, transport) = connection_plan(o)?.into_v4(o)?;
+	let (broker, transport) = connection_plan(o.target_view())?.into_v4()?;
 	let mut opts =
 		::rumqttc_v4_next::MqttOptions::new(o.client_id.clone(), broker);
 	opts.set_keep_alive(keep_alive_secs(o.keep_alive));
@@ -263,7 +264,7 @@ pub(super) fn to_v5_options(
 	};
 	validate_persistent_client_id(o, !clean_start)?;
 
-	let (broker, transport) = connection_plan(o)?.into_v5(o)?;
+	let (broker, transport) = connection_plan(o.target_view())?.into_v5()?;
 	let mut opts =
 		::rumqttc_v5_next::MqttOptions::new(o.client_id.clone(), broker);
 	opts.set_keep_alive(keep_alive_secs(o.keep_alive));
@@ -335,14 +336,25 @@ fn validate_persistent_client_id(
 }
 
 fn connection_plan(
-	o: &ConnectionOptions,
+	target: ConnectionTargetView<'_>,
 ) -> Result<ConnectionPlan, MqttClientError> {
-	match &o.transport {
-		| Transport::Tcp => Ok(ConnectionPlan {
+	match target {
+		| ConnectionTargetView::Tcp {
+			host,
+			port,
+			tls: None,
+		} => Ok(ConnectionPlan {
 			transport: TransportPlan::Tcp,
-			broker: BrokerPlan::Tcp,
+			broker: BrokerPlan::Tcp {
+				host: host.to_owned(),
+				port,
+			},
 		}),
-		| Transport::Tls(tls) => {
+		| ConnectionTargetView::Tcp {
+			host,
+			port,
+			tls: Some(tls),
+		} => {
 			#[cfg(any(
 				feature = "tls-rustls",
 				feature = "tls-rustls-no-provider"
@@ -350,7 +362,10 @@ fn connection_plan(
 			{
 				Ok(ConnectionPlan {
 					transport: TransportPlan::Tls(rustls_configuration(tls)),
-					broker: BrokerPlan::Tcp,
+					broker: BrokerPlan::Tcp {
+						host: host.to_owned(),
+						port,
+					},
 				})
 			}
 			#[cfg(not(any(
@@ -358,16 +373,16 @@ fn connection_plan(
 				feature = "tls-rustls-no-provider"
 			)))]
 			{
-				let _ = tls;
+				let _ = (tls, host, port);
 				Err(tls_missing_error())
 			}
 		}
-		| Transport::Ws => {
+		| ConnectionTargetView::WebSocket { url, tls: None, .. } => {
 			#[cfg(feature = "websocket")]
 			{
 				Ok(ConnectionPlan {
 					transport: TransportPlan::Ws,
-					broker: BrokerPlan::websocket_url(&o.host)?,
+					broker: BrokerPlan::websocket_url(url)?,
 				})
 			}
 			#[cfg(not(feature = "websocket"))]
@@ -379,7 +394,11 @@ fn connection_plan(
 				))
 			}
 		}
-		| Transport::Wss(tls) => {
+		| ConnectionTargetView::WebSocket {
+			url,
+			tls: Some(tls),
+			..
+		} => {
 			#[cfg(all(
 				feature = "websocket",
 				any(
@@ -390,7 +409,7 @@ fn connection_plan(
 			{
 				Ok(ConnectionPlan {
 					transport: TransportPlan::Wss(rustls_configuration(tls)),
-					broker: BrokerPlan::websocket_url(&o.host)?,
+					broker: BrokerPlan::websocket_url(url)?,
 				})
 			}
 			#[cfg(all(
@@ -401,12 +420,12 @@ fn connection_plan(
 				))
 			))]
 			{
-				let _ = tls;
+				let _ = (tls, url);
 				Err(tls_missing_error())
 			}
 			#[cfg(not(feature = "websocket"))]
 			{
-				let _ = tls;
+				let _ = (tls, url);
 				Err(MqttClientError::ConfigurationValue(
 					"TLS over WebSocket needs the `websocket` feature plus \
 					 `tls-rustls` on mqtt-typed-client"
@@ -478,7 +497,11 @@ mod tests {
 	use mqtt_topic_engine::QoS;
 
 	use super::*;
-	use crate::client::connection_options::{Credentials, LastWillMessage};
+	// `Transport` is still the public way to say this; the lowerings just no
+	// longer see it, having moved onto the neutral view (S3a).
+	use crate::client::connection_options::{
+		Credentials, LastWillMessage, Transport,
+	};
 
 	/// The fork's sibling of the upstream test: same risk (transposing the
 	/// client-auth pair), same shape, asserted separately because the two
@@ -544,7 +567,7 @@ mod tests {
 		opts.transport =
 			Transport::Tls(TlsConfig::Pem(PemTls::with_ca(vec![7, 7, 7])));
 
-		let plan = connection_plan(&opts).unwrap();
+		let plan = connection_plan(opts.target_view()).unwrap();
 		let TransportPlan::Tls(::rumqttc_v5_next::TlsConfiguration::Simple {
 			ca,
 			..
