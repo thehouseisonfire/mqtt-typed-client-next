@@ -1001,6 +1001,77 @@ in the published `mqtt5-protocol`.
 callback permanently kills delivery), #125 (`on_error` never invoked), and PR
 #126 closing #121. Register: `EXTERNAL_ISSUES.md`.
 
+## 9b. What the mqtt5 PoC proved (2026-07-27)
+
+Step 2's v0 is in `core/src/backend/mqtt5/` behind `backend-mqtt5` (commits
+`bde34ce`, `e665725`): MQTT 5 only, plaintext, auto-ack, never named in a
+feature list for cargo or docs.rs. Live harness:
+`examples/internal/mqtt5_poc.rs`, which names no backend so the same scenario
+runs on rumqttc for comparison.
+
+**The question it existed to answer — can a trustworthy `Disconnected` be
+synthesized? — is answered NO, on the numbers.**
+
+| | kick → noticed | reason code |
+|---|---|---|
+| mqtt5 | 6.63 s (their reader) + 0.10 s (our 250 ms sampler) | never |
+| rumqttc | 1.99 s, typed | `AdministrativeAction` |
+
+Our layer contributes ~100 ms, bounded by the sample interval. Instrumenting the
+sampler showed **~27 consecutive polls returning `is_connected() == true` after
+the broker had already killed the session**, which places the delay upstream of
+us. How much of it is EMQX rather than mqtt5 is not separable from the client
+side (see PARKED-3 in `EXTERNAL_ISSUES.md`); the A/B bounds it, and the
+difference is 4.6 s.
+
+**Consequence for the track, independent of whose bug it is:** a backend that is
+blind to a dropped connection for seconds, and can never say why it dropped, is
+not a candidate for a user who cares about reconnect behaviour. That is a
+property of the pairing, not a bug we can fix in the adapter — the information
+exists in their reader task and does not reach the public surface.
+
+**Four structural findings, none of which was in any plan:**
+
+1. **`MqttBackendFactory::connect` is synchronous; mqtt5's connect is not.**
+   Spawning inside it would silently require an ambient tokio runtime at a call
+   site that promises none — caught by unit tests that build options through the
+   factory outside a runtime. The CONNECT is deferred to the first `poll()`,
+   which is `async` and can do it honestly. **A backend whose connect performs
+   I/O does not fit this seam without that trick**, which is worth knowing
+   before a fourth backend arrives.
+2. **The connection target is an argument to their `connect()`**, not a field of
+   their options — the second backend to say the target wants to be one value
+   (§11 point 1). That constraint is now confirmed twice and should be acted on
+   in 0.5.0.
+3. **`subscribe()` requires a live connection here**, where rumqttc enqueues it
+   offline. Nine routing tests silently depended on the rumqttc semantics; they
+   are `ignore`d on this backend with the reason stated. **The facade has no
+   documented position on whether subscribe-while-offline is part of its
+   contract** — it should, before a third answer appears.
+4. **`MqttClientError` had nowhere honest to put a backend operation error.**
+   `ClientOperation` means "the request queue is closed or full", which is the
+   whole of upstream rumqttc's vocabulary; mqtt5 reports timeouts, protocol
+   errors and "not connected". Added `MqttClientError::Backend(BackendError)` —
+   additive on a `#[non_exhaustive]` enum. This is §11 constraint 4 finally
+   being paid down, from the opposite direction.
+
+**A divergence only the live A/B could find.** mqtt5's `Message` always owns a
+defaulted `MessageProperties`; rumqttc hands back an `Option` and yields `None`
+for a PUBLISH with no property block. Mapping theirs unconditionally to `Some`
+made the public `meta.v5.is_some()` answer differently per backend **for the
+same message**. Fixed in `e665725`. The general lesson: when a backend
+represents "absent" as "present and empty", the facade must restore the
+distinction, and no unit test will notice — this is the same class as the fork's
+WebSocket bug in §11.
+
+**Not carried into v0, deliberately:** TLS (a `compile_error!` on the
+combination, pending `TlsConfig::Pem`, §8 #4), v3.1.1 (§6 #7 policy stands;
+proving their untested path is its own work), shared subscriptions
+(`Unsupported` at tier 1, with a matching backstop in `subscribe_raw`), and both
+ack axes. `dup` is unavailable on their public `Message`, so it is reported as
+`false` — a redelivery is indistinguishable from a first delivery here, which
+matters once the ack axis opens.
+
 ## 10. rumqttc-next fork: structure recon (0.34.0-alpha, 2026-07-25)
 
 Read from the published `.crate` archives, not docs.rs (which has no build for

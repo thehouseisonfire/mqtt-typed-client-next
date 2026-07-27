@@ -146,6 +146,28 @@ so a consumer-drained channel would starve keepalive — is now **half false**.
 inline (`src/client/direct/reader.rs`), but user code no longer runs on it. Do
 not raise this without the numbers — but raise it *with* them.
 
+**PARKED-3. `is_connected()` appears stale by seconds after a broker kick.**
+Measured 2026-07-27 against the dev EMQX with `emqx ctl clients kick`:
+mqtt5's reader logged the DISCONNECT **6.63 s** after the kick, and
+`is_connected()` returned `true` across ~27 consecutive 250 ms samples in
+between; rumqttc, same broker, same command, surfaced a typed disconnect in
+**1.99 s** *with* the reason code. So the adapter contributes ~100 ms and the
+seconds are upstream of it.
+
+*Not filable as it stands, and the reason is the whole point of the trigger:*
+both numbers contain an unknown broker-side delay. If EMQX sent DISCONNECT
+promptly, rumqttc would have seen it in milliseconds, not two seconds — so
+`kick` itself is evidently not instant, and that latency sits inside both
+measurements. Only the 4.6 s *difference* is defensible today, and a difference
+is a suspicion, not a defect.
+
+*Trigger:* `tcpdump` on 1883 during a kick, to timestamp the DISCONNECT on the
+wire. That splits the two candidate bugs — waiting for the packet (not their
+bug at all) versus processing it late (a serious reader-task defect). **Where it
+goes then:** a comment on #123 if it is observability (same root, he already has
+the context); a new issue only if the reader turns out to block on something
+specific, which is a different failure.
+
 **PARKED-2. Pitch `mqtt-topic-engine` as an opt-in `fast-routing` feature.**
 *Trigger:* goodwill, not a backend gate; best sent when we are already a
 contributor. The former blocker (his matcher enforced the `$`-prefix
