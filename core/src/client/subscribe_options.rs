@@ -62,6 +62,13 @@ impl SubscribeOptions {
 	/// subscribe-side analogue of `PublishPropsWire::v5.is_some()`. Derived from
 	/// the data (`!= Self::default()`) rather than a parallel field list, so a
 	/// future field cannot silently bypass the check.
+	#[cfg_attr(
+		not(any(
+			feature = "backend-rumqttc",
+			feature = "backend-rumqttc-next"
+		)),
+		allow(dead_code, reason = "no analogue on the mqtt5 backend")
+	)]
 	pub(crate) fn requires_v5(&self) -> bool {
 		*self != Self::default()
 	}
@@ -80,6 +87,13 @@ impl SubscribeOptions {
 	/// The `CapabilityError::RequiresV5` feature label for these options, so a
 	/// v4 rejection names the specific culprit (`$share` vs the plain per-filter
 	/// knobs). Only meaningful when `requires_v5()` is true.
+	#[cfg_attr(
+		not(any(
+			feature = "backend-rumqttc",
+			feature = "backend-rumqttc-next"
+		)),
+		allow(dead_code, reason = "no analogue on the mqtt5 backend")
+	)]
 	pub(crate) fn requires_v5_feature(&self) -> &'static str {
 		if self.share_group.is_some() {
 			"MQTT 5 shared subscriptions ($share)"

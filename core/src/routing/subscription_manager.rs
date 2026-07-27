@@ -961,6 +961,17 @@ mod tests {
 	/// client to stay usable: the loop owns the request-channel receiver, so
 	/// dropping it closes the channel and every later `publish`/`subscribe`
 	/// fails with `RequestChannelClosed`.
+	/// The protocol for tests that do not care which one they get.
+	///
+	/// v4 everywhere except on the mqtt5 backend, whose v0 speaks MQTT 5 only
+	/// and rejects a v4 request at lowering. Tests that DO care keep naming the
+	/// version; `make_actor_v4_live` is the one that must stay v4, and it is
+	/// gated off on that backend rather than quietly retargeted.
+	#[cfg(not(feature = "backend-mqtt5"))]
+	const ANY_PROTOCOL: ProtocolVersion = ProtocolVersion::V4;
+	#[cfg(feature = "backend-mqtt5")]
+	const ANY_PROTOCOL: ProtocolVersion = ProtocolVersion::V5;
+
 	fn backend_pair(protocol: ProtocolVersion) -> (ActiveClient, ActiveEvents) {
 		let mut options = ConnectionOptions::new("test", "localhost", 1883);
 		options.protocol = protocol;
@@ -973,7 +984,7 @@ mod tests {
 	/// (the client is never exercised by these tests). Subscriptions are wired
 	/// directly through the router so no broker interaction is needed.
 	fn make_actor<T: Send + Sync + 'static>() -> SubscriptionManagerActor<T> {
-		let (client, _eventloop) = backend_pair(ProtocolVersion::V4);
+		let (client, _eventloop) = backend_pair(ANY_PROTOCOL);
 		let (_command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (_shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1062,7 +1073,7 @@ mod tests {
 		Sender<Command<T>>,
 		oneshot::Sender<()>,
 	) {
-		let (client, _eventloop) = backend_pair(ProtocolVersion::V4);
+		let (client, _eventloop) = backend_pair(ANY_PROTOCOL);
 		let (command_tx, command_rx) = channel(10);
 		let (unsubscribe_tx, unsubscribe_rx) = channel(10);
 		let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -1402,6 +1413,11 @@ mod tests {
 
 	// The establishing subscriber records the pattern's canonical options; a
 	// second subscriber with EQUAL options coexists under a single store entry.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "needs a backend that accepts subscribe while offline; mqtt5 \
+		          requires a live connection"
+	)]
 	#[tokio::test]
 	async fn establishing_subscribe_records_options_and_equal_coexists() {
 		let (mut actor, _eventloop) = make_actor_v5::<String>();
@@ -1420,6 +1436,11 @@ mod tests {
 
 	// A later subscriber to an active filter with DIFFERENT options is rejected
 	// with `OptionsConflict`; the established options are left untouched.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "needs a backend that accepts subscribe while offline; mqtt5 \
+		          requires a live connection"
+	)]
 	#[tokio::test]
 	async fn divergent_options_are_rejected() {
 		let (mut actor, _eventloop) = make_actor_v5::<String>();
@@ -1442,6 +1463,11 @@ mod tests {
 	// the broker delivers on the bare topic with no group marker, so the router
 	// would cross-deliver (DESIGN §4). The dedicated ShareGroupConflict carries
 	// both groups; the established options are untouched.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "needs a backend that accepts subscribe while offline; mqtt5 \
+		          requires a live connection"
+	)]
 	#[tokio::test]
 	async fn two_groups_on_one_filter_conflict() {
 		let (mut actor, _eventloop) = make_actor_v5::<String>();
@@ -1467,6 +1493,11 @@ mod tests {
 	}
 
 	// Plain-vs-shared on one filter is the same wire fact, both orders.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "needs a backend that accepts subscribe while offline; mqtt5 \
+		          requires a live connection"
+	)]
 	#[tokio::test]
 	async fn plain_vs_shared_on_one_filter_conflict() {
 		let (mut actor, _eventloop) = make_actor_v5::<String>();
@@ -1504,6 +1535,11 @@ mod tests {
 	}
 
 	// Same group coexists under ONE store entry (dedup coherence, DESIGN §3.3).
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "needs a backend that accepts subscribe while offline; mqtt5 \
+		          requires a live connection"
+	)]
 	#[tokio::test]
 	async fn same_group_coexists() {
 		let (mut actor, _eventloop) = make_actor_v5::<String>();
@@ -1519,6 +1555,11 @@ mod tests {
 	// Same group but divergent knobs is an OptionsConflict, NOT a
 	// ShareGroupConflict — the check order (group first, then whole options) is
 	// pinned.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "needs a backend that accepts subscribe while offline; mqtt5 \
+		          requires a live connection"
+	)]
 	#[tokio::test]
 	async fn equal_group_different_knobs_is_options_conflict() {
 		let (mut actor, _eventloop) = make_actor_v5::<String>();
@@ -1668,6 +1709,11 @@ mod tests {
 	// routes on the BARE topic (the broker strips the prefix, so PUBLISHes
 	// arrive bare). A regression that keyed the router on the wire form would
 	// drop this message.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "needs a backend that accepts subscribe while offline; mqtt5 \
+		          requires a live connection"
+	)]
 	#[tokio::test]
 	async fn shared_subscription_routes_on_bare_topic() {
 		use crate::ReceiveEvent;
@@ -1753,6 +1799,10 @@ mod tests {
 	// option hits the RequiresV5 backstop -> ResubscribeFailed; a defaults
 	// regression would instead enqueue on the live v4 channel and return Ok. So
 	// the first assertion fails if handle_resubscribe_all ever ignores the store.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "v4-specific; the mqtt5 backend v0 speaks MQTT 5 only"
+	)]
 	#[tokio::test]
 	async fn resubscribe_feeds_stored_options_not_defaults() {
 		let (mut actor, _eventloop) = make_actor_v4_live::<String>();
@@ -1784,6 +1834,10 @@ mod tests {
 	// subscription hits the RequiresV5 backstop → ResubscribeFailed; a
 	// regression that dropped the group would resubscribe bare-with-defaults and
 	// return Ok.
+	#[cfg_attr(
+		feature = "backend-mqtt5",
+		ignore = "v4-specific; the mqtt5 backend v0 speaks MQTT 5 only"
+	)]
 	#[tokio::test]
 	async fn resubscribe_replays_share_group_from_store() {
 		let (mut actor, _eventloop) = make_actor_v4_live::<String>();

@@ -53,6 +53,13 @@ pub(crate) enum BackendEvent {
 	/// A poll that made progress but needs no further handling (ping, ack, a
 	/// non-success CONNACK on the Ok path — impossible today, see below — or a
 	/// dropped non-UTF-8 v5 message).
+	#[cfg_attr(
+		not(any(
+			feature = "backend-rumqttc",
+			feature = "backend-rumqttc-next"
+		)),
+		allow(dead_code, reason = "no analogue on the mqtt5 backend")
+	)]
 	Progress,
 	/// A SUBACK was observed. `failures` holds the reason code for each filter
 	/// the broker REJECTED (granted filters are dropped by the normalizer — a
@@ -62,6 +69,13 @@ pub(crate) enum BackendEvent {
 	/// that triggered it in 0.4, so this drives a `run`-loop `warn!` rather than
 	/// any public per-subscriber event. QoS downgrades are NOT surfaced — that
 	/// needs the requested QoS, which only correlation (Track B) can supply.
+	#[cfg_attr(
+		not(any(
+			feature = "backend-rumqttc",
+			feature = "backend-rumqttc-next"
+		)),
+		allow(dead_code, reason = "no analogue on the mqtt5 backend")
+	)]
 	SubAckObserved { failures: Vec<SubReasonCode> },
 	// RESERVED (Track B): `AckNotice(..)` lands here additively with the
 	// tracked-notice backend.

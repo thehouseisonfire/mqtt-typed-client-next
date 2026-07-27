@@ -258,6 +258,17 @@ pub enum MqttClientError {
 	/// Connection establishment failed
 	#[error("Failed to establish connection: {0}")]
 	ConnectionEstablishment(#[from] ConnectionEstablishmentError),
+
+	/// The backend rejected an operation for a reason the facade does not model.
+	///
+	/// Not every backend fails the way rumqttc does. `ClientOperation` describes
+	/// a request queue that is closed or full, which is the whole of upstream
+	/// rumqttc's operation-error vocabulary; a backend that reports timeouts,
+	/// protocol errors or "not connected" has nowhere honest to go in that
+	/// variant, and forcing it there would report a wrong cause rather than an
+	/// opaque one.
+	#[error("Backend operation failed: {0}")]
+	Backend(#[source] BackendError),
 }
 
 impl MqttClientError {

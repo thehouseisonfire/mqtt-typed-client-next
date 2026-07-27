@@ -30,6 +30,19 @@ rumqttc = { version = "0.25.1", default-features = false }
 # that neither fork crate is the one silently claiming the bare name.
 rumqttc_v4_next = { package = "rumqttc-v4-next", version = "0.33.3", default-features = false }
 rumqttc_v5_next = { package = "rumqttc-v5-next", version = "0.33.3", default-features = false }
+# `mqtt5` (LabOverWire/mqtt-lib), behind `backend-mqtt5`. EXPERIMENTAL — see
+# docs/DESIGN_BACKEND_ABSTRACTION.md §9a.
+#
+# `default-features = false` is MANDATORY, not hygiene: its defaults are
+# `["broker", "transport-websocket", "transport-quic"]`, so the default build of
+# a *client* library would link a whole MQTT broker plus a QUIC stack. There is
+# no client-only feature to opt into — `pub mod client` is unconditional off
+# wasm — so turning the defaults off is the whole mechanism.
+#
+# MSRV 1.88 (ours is 1.85.1), same situation as the fork: Cargo has no
+# per-feature MSRV, so this is documented rather than declared, and the MSRV CI
+# job builds the default backend only.
+mqtt5 = { version = "0.38", default-features = false }
 
 [package]
 name = "mqtt-typed-client"
@@ -133,6 +146,9 @@ backend-rumqttc = ["mqtt-typed-client-core/backend-rumqttc"]
 #   mqtt-typed-client = { version = "…", default-features = false,
 #                         features = ["backend-rumqttc-next", "macros", "json"] }
 backend-rumqttc-next = ["mqtt-typed-client-core/backend-rumqttc-next"]
+# EXPERIMENTAL PROOF OF CONCEPT — MQTT 5 only, no TLS, auto-ack. Requires Rust
+# 1.88+. See `core`'s manifest for what it is for and why it is not supported.
+backend-mqtt5 = ["mqtt-typed-client-core/backend-mqtt5"]
 
 macros = ["mqtt-typed-client-macros"]
 bincode = ["mqtt-typed-client-core/bincode-serializer"]

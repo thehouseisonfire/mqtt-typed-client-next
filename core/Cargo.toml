@@ -53,6 +53,14 @@ backend-rumqttc = ["dep:rumqttc"]
 #   mqtt-typed-client = { version = "…", default-features = false,
 #                         features = ["backend-rumqttc-next", "macros", "json"] }
 backend-rumqttc-next = ["dep:rumqttc_v4_next", "dep:rumqttc_v5_next"]
+# EXPERIMENTAL PROOF OF CONCEPT, and **requires Rust 1.88+**. Not a supported
+# configuration: v0 speaks MQTT 5 only, has no TLS (combining it with a `tls-*`
+# feature is a compile error), and acknowledges inbound messages automatically.
+# It exists to answer one question — whether a trustworthy disconnect signal can
+# be synthesized on a backend that emits none — see
+# docs/DESIGN_BACKEND_ABSTRACTION.md §6 #1 and §9a. Never name it in a feature
+# list handed to cargo or docs.rs.
+backend-mqtt5 = ["dep:mqtt5"]
 
 # Transport capability features: forward to whichever backend is selected, never
 # change public type shapes (see docs/research/DUAL_PROTOCOL_API_DESIGN_2026.md).
@@ -106,6 +114,7 @@ lru = "0.15"
 rumqttc = { workspace = true, optional = true }
 rumqttc_v4_next = { workspace = true, optional = true }
 rumqttc_v5_next = { workspace = true, optional = true }
+mqtt5 = { workspace = true, optional = true }
 url = { version = "2", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 smallvec = "1.15"

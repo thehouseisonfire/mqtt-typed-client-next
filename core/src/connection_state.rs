@@ -155,6 +155,13 @@ impl DisconnectReasonCode {
 	/// - our-fault protocol/packet errors — reconnecting resends the same bad
 	///   data (`MalformedPacket`, `ProtocolError`, `TopicNameInvalid`, …).
 	/// - capability gaps — `*NotSupported`.
+	#[cfg_attr(
+		not(any(
+			feature = "backend-rumqttc",
+			feature = "backend-rumqttc-next"
+		)),
+		allow(dead_code, reason = "no analogue on the mqtt5 backend")
+	)]
 	pub(crate) fn is_recoverable(self) -> bool {
 		!matches!(
 			self,

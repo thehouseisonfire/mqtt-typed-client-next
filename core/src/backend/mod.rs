@@ -33,7 +33,8 @@
 // of trusting it.
 #[cfg(not(any(
 	feature = "backend-rumqttc",
-	feature = "backend-rumqttc-next"
+	feature = "backend-rumqttc-next",
+	feature = "backend-mqtt5"
 )))]
 compile_error!(
 	"no MQTT backend selected. Enable exactly one `backend-*` feature: \
@@ -43,16 +44,45 @@ compile_error!(
 	 backend-rumqttc`, or `features = [\"backend-rumqttc\"]` in Cargo.toml."
 );
 
-#[cfg(all(feature = "backend-rumqttc", feature = "backend-rumqttc-next"))]
+// Pairwise rather than a count, because `cfg` has no arithmetic. Three backends
+// mean three pairs; a fourth would mean six, at which point this wants a build
+// script instead. The message stays the same for every pair: the cause is nearly
+// always the default feature being left on.
+#[cfg(any(
+	all(feature = "backend-rumqttc", feature = "backend-rumqttc-next"),
+	all(feature = "backend-rumqttc", feature = "backend-mqtt5"),
+	all(feature = "backend-rumqttc-next", feature = "backend-mqtt5")
+))]
 compile_error!(
-	"two MQTT backends selected. Exactly one `backend-*` feature may be \
-	 enabled, and `backend-rumqttc` is ON BY DEFAULT — so adding \
-	 `backend-rumqttc-next` on top of the defaults is what usually causes \
-	 this. Select the fork with `default-features = false` plus the features \
-	 you still want, e.g. `features = [\"backend-rumqttc-next\", \"macros\", \
+	"more than one MQTT backend selected. Exactly one `backend-*` feature may \
+	 be enabled, and `backend-rumqttc` is ON BY DEFAULT — so adding another \
+	 on top of the defaults is what usually causes this. Select a non-default \
+	 backend with `default-features = false` plus the features you still \
+	 want, e.g. `features = [\"backend-rumqttc-next\", \"macros\", \
 	 \"json\"]`. Note that Cargo features are additive across a dependency \
 	 graph: if anything else in your build asks for `backend-rumqttc`, both \
 	 end up enabled."
+);
+
+// The mqtt5 PoC has no TLS, and this is where saying so is cheap. `active` must
+// supply a `rustls` re-export whenever a `tls-rustls*` feature is on (see the
+// re-export near the bottom of this file), and mqtt5 exposes no rustls of its
+// own to re-export — it accepts PEM/DER bytes only, with `build_tls_config`
+// private. Without this the combination fails as an unresolved import pointing
+// at a line that explains nothing. See DESIGN §6 #4 and §8 #4 for the
+// `TlsConfig::Pem` design that lifts this.
+#[cfg(all(
+	feature = "backend-mqtt5",
+	any(
+		feature = "tls-rustls",
+		feature = "tls-rustls-no-provider",
+		feature = "tls-native"
+	)
+))]
+compile_error!(
+	"`backend-mqtt5` does not support TLS yet. It is an experimental proof of \
+	 concept: MQTT 5 only, plaintext only, auto-ack. Drop the `tls-*` \
+	 features for this backend, or use `backend-rumqttc`."
 );
 
 mod api;
@@ -71,6 +101,11 @@ mod event;
 // `active` resolves to, so with both features on the OTHER backend's options
 // lowering fails with E0308 — two extra errors, found by review after the first
 // attempt gated only the binding.
+#[cfg(all(
+	feature = "backend-mqtt5",
+	not(any(feature = "backend-rumqttc", feature = "backend-rumqttc-next"))
+))]
+pub(crate) mod mqtt5;
 #[cfg(feature = "backend-rumqttc")]
 pub(crate) mod rumqttc;
 #[cfg(all(feature = "backend-rumqttc-next", not(feature = "backend-rumqttc")))]
@@ -79,6 +114,11 @@ pub(crate) mod rumqttc_next;
 pub(crate) use self::api::{MqttBackend, MqttBackendFactory, MqttEventSource};
 pub(crate) use self::capabilities::{Capabilities, Support, UnsupportedReason};
 pub(crate) use self::event::{BackendEvent, DisconnectInitiator};
+#[cfg(all(
+	feature = "backend-mqtt5",
+	not(any(feature = "backend-rumqttc", feature = "backend-rumqttc-next"))
+))]
+use self::mqtt5 as active;
 // The ONE place a backend is named. Everything below says `active::…` with no
 // `cfg` of its own, so adding a backend touches the declarations above and these
 // two lines rather than every alias and re-export.
