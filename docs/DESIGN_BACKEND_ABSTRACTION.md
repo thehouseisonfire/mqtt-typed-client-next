@@ -810,6 +810,32 @@ types in signatures), but ship no_std later, as a runtime axis layered on top.
    a 0.4.x, and gating the re-export is observable only in a configuration that
    does not exist yet. **Doing it before mqtt5 lands is what keeps it minor.**
 
+   **IN PROGRESS 2026-07-27, and deliberately narrower than the answer above.**
+   Scope taken: the `Pem` variant plus its lowering on the two rumqttc backends.
+   Explicitly NOT in scope: mqtt5 TLS itself, and therefore neither the umbrella
+   feature nor the typed capability error for `Rustls`-on-mqtt5. Both of those
+   are only observable once a backend exists that has TLS but no rustls to
+   re-export, and today none does — building the gate before its first user
+   would be guessing at the shape of a configuration we cannot compile. The
+   `backend-mqtt5` + `tls-*` `compile_error!` therefore stays, with corrected
+   wording: TLS on mqtt5 stops being *unrepresentable* the moment `Pem` exists,
+   and becomes merely *unimplemented*.
+
+   Three shape decisions, made against the lowering target rather than in the
+   abstract (`rumqttc-0.25.1/src/lib.rs:336-345`, field-identical in
+   `rumqttc-core-next-0.33.3/src/lib.rs:79-88`):
+   - **`ca` is required, not `Option`.** `TlsConfiguration::Simple` takes
+     `ca: Vec<u8>`, so "client auth against the platform's root store" is not
+     expressible through it. Making `ca` optional would force us to build a
+     `ClientConfig` ourselves on the `None` path — a rustls-roots dependency of
+     our own, and the end of the "lowers natively everywhere" property that is
+     the whole point of the variant. That case keeps `TlsConfig::Rustls`.
+   - **Client auth is a named struct, not the upstream `(Vec<u8>, Vec<u8>)`.**
+     Two byte vectors whose order decides whether you sent your key where your
+     certificate belonged is exactly the tuple the code principles rule out.
+   - **We do not parse the PEM.** Malformed bytes surface as a backend connect
+     error, as they already do for every other lowered field.
+
 ## 9. mqtt5 integration strategy (audited against v0.37.1 source, 2026-07-11; ack story + protocol coverage updated for 0.38.0)
 
 > **Line numbers below are 0.37.1 and several are stale. §9a re-audits the whole
