@@ -235,7 +235,7 @@ addressee: everything below was found on 2026-07-27 while designing
 
 | # | Subject | Status | Outcome |
 |---|---------|--------|---------|
-| #1065 | `Transport::Wss` with a `ws://` broker address connects in cleartext, silently | OPEN | Filed 2026-07-27 (was R1) |
+| #1065 | `Transport::Wss` with a `ws://` broker address connects in cleartext, silently | OPEN | Filed 2026-07-27 (was R1). **First reply 2026-07-27 is from the FORK author, not a bytebeamio maintainer**: "a real issue, one of the first I fixed back in March", and his fix is precisely option 1 (wrap the TCP stream in TLS before the WebSocket handshake). Independent confirmation, and it arrived without us naming the fork — which retrospectively justifies cutting that paragraph: he turned up and said it himself, at no credibility cost to us. Still awaiting an upstream maintainer. |
 
 **R1 → #1065. WebSocket-over-TLS fails OPEN: a `ws://` address discards the TLS
 connector and connects in cleartext.** Adversarially checked twice; the
@@ -359,7 +359,9 @@ Backend `backend-rumqttc-next`, shipped in 0.4.0 against stable 0.33.3.
 
 | # | Subject | Status | Outcome |
 |---|---------|--------|---------|
-| #10 | Fork asks (manual ack, API gaps) | OPEN | He cut `0.33.3` and `0.34.0-alpha` on 2026-07-20 granting every ask. We tested the alpha against a live broker and reported on 2026-07-25. **Two asks still open:** restore the `MqttOptions::credentials()` getter, and confirm the `QoS` unification is deliberate. |
+| #10 | Fork asks (manual ack, API gaps) | **CLOSED 2026-07-28** | He cut `0.33.3` and `0.34.0-alpha` granting every ask; we reported the live-suite result and asked him to close it. **The two trailing asks went unanswered and are now closed with the thread** — the `MqttOptions::credentials()` getter, and confirmation that the unified `QoS` is deliberate. Re-ask separately if either still matters; do not treat silence as a decision. |
+| #11 | Both crates declare `[lib] name = "rumqttc"` | OPEN, **BALL IN OUR COURT** | He is leaning towards leaving it: the rename workaround is idiomatic, and he wants to keep the simple path simple. He explicitly asked for our take, and said he could change his mind. **A reply is owed** (2026-07-28). |
+| #12 | Migration notes: WebSocket target moved into `Broker`; `TlsConfiguration: Default` disappears with both TLS features | **ANSWERED 2026-07-28** | Both behaviours intended. He added a `MIGRATION.md`, will link it from the README, and will update his own upstream issue. Nothing owed. |
 
 **Owed to him, not yet sent:** he asked to be pinged with our ack-interface
 sketch. Step 2 was to be the moment — but v0 of the mqtt5 adapter is auto-ack,
