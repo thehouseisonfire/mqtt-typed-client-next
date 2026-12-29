@@ -334,22 +334,11 @@ MQTT 5 pattern and is what `correlation_data` exists for.
   typed subscriber, because the registry is type-erased (see below) and
   because the typed path's empty-payload skip must not apply here.
 
-Invariant (no first-call race): the first `call` cannot race the
-response-topic subscription, because `client.rpc()` awaits
-`create_subscription`, which awaits enqueue of the SUBSCRIBE into the rumqttc
-request channel before returning; a later `call`'s PUBLISH enters the same
-channel, so on the shared connection the broker processes the SUBSCRIBE
-before the request. Flagged as fragile: any future change that acks
-`create_subscription` early, or moves the caller off the shared connection,
-reintroduces the race (cf. the sleep workaround in
-`examples/001_ping_pong.rs`).
-
-Failure surface: a broker that rejects the response-topic SUBSCRIBE (ACL)
-surfaces only as the uncorrelatable connection-level `SubAckObserved` `warn!`
-(`async_client.rs`), so every call then times out with no direct diagnostic.
-A rejected response-topic subscription manifests as universal `Timeout`;
-check the warn log. Until Track B correlation exists there is no better
-surface.
+`client.rpc()` waits for a successful SUBACK on the response topic before
+returning the caller. This protects the first request even though rumqttc-next
+schedules publishes and control requests on separate queues. A rejection
+surfaces as `SubscriptionError::Rejected` with the broker reason. Setup
+times out with `SubscriptionError::Timeout`.
 
 ### Token and registry
 
@@ -375,15 +364,14 @@ surface.
 ### Call flow (generated `call_with` body, sketch)
 
 ```rust
+let timeout = options.timeout_or(rpc.default_timeout());
 let pending = rpc.register();                 // token + oneshot Receiver, RAII guard
 let opts = options.into_publish_options()     // qos/user props pass-through
 	.response_topic(rpc.response_topic())
-	.correlation_data(pending.token_bytes());
-// Reuses the existing generated publisher path verbatim:
-Self::get_publisher(rpc.client(), device_id)?
-	.publish_with(data, opts)
-	.await?;
-let payload = pending.await_reply(options.timeout_or(rpc.default_timeout())).await?;
+	.correlation_data(pending.token_bytes().to_vec())
+	.build();
+let publisher = Self::get_publisher(rpc.client(), device_id)?;
+let payload = pending.publish_and_wait(timeout, &publisher, data, opts).await?;
 // Decode with the TOPIC's serializer: the concrete `S` for `serializer = S`
 // topics, the caller's `F` otherwise -- the same choice the publish side
 // already makes via `clone_with_serializer::<S>()`. The generated `call`
@@ -393,15 +381,9 @@ topic_serializer.deserialize(&payload).map_err(RequestError::Decode)
 ```
 
 `register()` returns a `PendingReply` guard whose `Drop` removes its entry
-from the map. That single mechanism covers all three exits:
-
-- completed: dispatch already removed the entry; guard drop is a no-op;
-- timed out: `tokio::time::timeout` returns, guard drops, entry removed,
-  `RequestError::Timeout` returned;
-- cancelled (caller future dropped): guard drops, entry removed.
-
-The map therefore cannot leak: every entry's lifetime is bounded by its
-guard.
+from the map. Registration starts a single deadline covering reconnects,
+publication and the reply. Cancellation and timeout drop the guard. On
+success the dispatch task has already removed the entry.
 
 Teardown ownership: the dispatch task OWNS the `Subscriber<Bytes>` (it loops
 on it), so dropping `MqttRpcCaller` clones alone drops nothing. The caller's
@@ -749,41 +731,18 @@ above weakens or depends on cross-language behavior.
 
 ### 11b. Behavior across reconnects
 
-RPC state spans two independent layers, and only the wire layer is disturbed by
-a reconnect:
+The caller, registry and dispatch task survive a transient disconnect.
+A call waiting for restoration can expire before publication. Requests
+already enqueued may still execute, and the caller ignores late replies.
 
-- **Wire layer (SUBSCRIBE packets).** rumqttc does NOT re-subscribe on its own.
-  Our event loop does: on `CONNACK` with `session_present=false` it calls
-  `subscription_manager.resubscribe_all()` (`async_client.rs:229-246`), which
-  replays every active pattern — including the response topic — via
-  `handle_resubscribe_all` (`subscription_manager.rs:642-690`). With
-  `session_present=true` it replays nothing and relies on the broker. The
-  default `SessionPolicy::CleanPerConnection` yields `session_present=false`, so
-  by default our manual re-SUBSCRIBE is the path that runs;
-  `SessionPolicy::Resume`/`ResumeFor` (v5) hand the job to the broker instead.
-- **In-memory layer (`TopicRouter` + the caller's `Subscriber` channel + the
-  dispatch task).** Survives reconnects untouched.
+When CONNACK reports a new session, the client restores active subscriptions,
+including the response topic. The routing actor continues delivering
+messages while it queues SUBSCRIBEs. A second reconnect with
+`session_present=true` preserves outstanding acknowledgements. A fresh
+session requires a new set of subscriptions. Both paths share the original
+restoration deadline.
 
-**Therefore a transient disconnect does NOT tear down a caller.** The dispatch
-loop's `Subscriber::recv()` returns `None` — the only path that drains the
-registry and wakes every pending call with `CallerClosed`
-(`caller.rs:283-292`) — solely on *full* connection teardown: a broker
-DISCONNECT, an explicit `shutdown()`, or `MaxErrorsExceeded` (10 consecutive
-poll errors, `async_client.rs:316-344`). A transient drop-and-reconnect leaves
-the channel alive and `recv()` simply parked. The observable effects:
-
-- **In-flight calls during the gap** fail on their own `Timeout`
-  (`caller.rs:210-227`), NOT `CallerClosed`. The request message is not
-  retracted (MQTT has no unsend), so the responder may still execute — same
-  caveat as any timeout (§4).
-- **Calls issued after the reconnect** work normally once `resubscribe_all` has
-  re-established the response-topic SUBSCRIBE; the caller handle, registry, and
-  dispatch task are the same instances as before the drop.
-- **A `Lagged` on the response channel** (backpressure, not disconnect) drops
-  those replies (`caller.rs:268-272`); their callers surface it as `Timeout`.
-
-Failure surface worth flagging (unchanged from §3): if the broker *rejects* the
-response-topic SUBSCRIBE on (re)connect — e.g. an ACL that forbids
-`rpc/reply/*` — there is no direct diagnostic on the caller; every call simply
-times out, and the only signal is the connection-level `SubAckObserved`
-`warn!`. Until Track B correlation lands there is no better surface.
+The event loop reports `Connected` only once restoration succeeds.
+Rejection or timeout ends the session with `ResubscribeFailed`. Closing
+the subscriber ends the dispatch loop and wakes outstanding reply waiters
+with `CallerClosed`.

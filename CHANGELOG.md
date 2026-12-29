@@ -7,11 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- MQTT 5 connect returns `ConnectionEstablishmentError::MissingSessionState`
+  when the broker resumes a session without matching local state.
+- Subscriptions waiting for capacity retry after a session reset. The
+  client observes late QoS grants for cancelled upgrades and removes
+  closed registrations before checking for conflicting options.
+- Publishers waiting for capacity stay blocked through restoration.
+  MQTT 3.1.1 rejects MQTT 5 publish properties before queueing.
+- Transport loss during shutdown draining now reports `ShutdownInterrupted`
+  immediately. Shutdown during reconnect still waits for CONNACK.
+- Routing continues parked deliveries under control queue pressure and
+  drains accepted messages before terminal cleanup. MQTT 5 reads one packet
+  per batch by default to preserve publishes preceding a broker DISCONNECT.
+- Dropping a connection while reading its state no longer deadlocks.
+- Subscription restoration keeps routing messages under backpressure and
+  waits for outstanding acknowledgements across repeated reconnects.
+  Failed upgrades preserve prior QoS. Failed or cancelled subscriptions
+  are cleaned up even if the unsubscribe queue fills.
+- RPC calls share one deadline across reconnects, publication and reply.
+  The event loop discards expired requests before backend admission.
+- Dropping the connection or cancelling shutdown reports
+  `DisconnectReason::Aborted` and preserves any earlier terminal reason.
+- Subscriptions and RPC setup now wait for SUBACK, preventing an immediate
+  publish from overtaking its subscription. Rejection and timeout are typed
+  errors. Configure the default five seconds via
+  `MqttClientConfig::with_subscription_timeout`.
+- Shutdown drains queued publishes across client clones before disconnecting.
+  The whole operation defaults to five seconds. Use `shutdown_with_timeout`
+  to change it. A missed deadline terminates the session with
+  `MqttClientError::ShutdownTimeout`.
+
 ### Added
 
 - Mosquitto is available on `127.0.0.1:1884` for local tests. CI runs the
   integration suites against both Mosquitto and EMQX.
-- The experimental rumqttc fork reports invalid requests as
+- rumqttc-next reports invalid requests as
   `ClientOperationError::InvalidRequest`.
 
 - **`TlsConfig::Pem(PemTls)`** — configure TLS from PEM bytes instead of a
@@ -28,11 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and every `Debug` impl on this path redacts the key and prints certificates as
   a byte count.
 
-  The CA *replaces* the platform root store rather than adding to it — verified
-  on all three backends. Trusting the platform roots *and* presenting a client
-  certificate is not expressible yet, and that case keeps `TlsConfig::Rustls`;
-  `PemTls`' fields are private specifically so it can grow that constructor
-  without a major bump.
+  The CA *replaces* the platform root store. To trust the platform roots
+  while presenting a client certificate, use `TlsConfig::Rustls`.
 
   Example `004_hello_world_tls` now uses this and no longer needs
   `rustls-pemfile`, a `RootCertStore` or twenty lines of certificate parsing.
@@ -48,7 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [migration guide](README.md#migrating-from-bincode-2).
 
 - Formatting now uses stable rustfmt. Run `cargo fmt --all -- --check`.
-- Updated the experimental backends to rumqttc-next 0.35 and mqtt5 0.56.
+- **Breaking** — rumqttc-next 0.35 is the sole backend for MQTT 3.1.1 and
+  MQTT 5. Remove `backend-rumqttc`, `backend-rumqttc-next` and `backend-mqtt5`
+  from Cargo feature lists. Both protocols are always available.
+  Raw option tweaks use `backend::unstable::rumqttc_v4_next` and
+  `backend::unstable::rumqttc_v5_next`.
 - Updated RON to 0.12, FlexBuffers to 26 and prost to 0.14. Protobuf users
   must build their message types with prost 0.14.
 - The topic engine uses lru 0.19. Optional QoS conversions now target
@@ -56,32 +89,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- **BREAKING: `QoS::to_rumqttc()`, `QoS::to_rumqttc_v5()` and the two
-  `From<rumqttc QoS>` impls are no longer enabled by this crate.** They come
-  from `mqtt-topic-engine` behind its own `rumqttc` feature, which
-  `backend-rumqttc` used to switch on for you. That link is cut. The engine is
-  unchanged and still ships them: if you were using the conversions, add the
-  engine to your own manifest and enable the feature yourself —
-  `mqtt-topic-engine = { version = "0.2", features = ["rumqttc"] }`. Nothing was
-  deleted, so the migration is one line and the behaviour is identical.
-
-  Two things that line does not say out loud. The types it hands back are the
-  engine's pinned `rumqttc` 0.25.1 ones, so if your own rumqttc ever resolves to
-  a semver-incompatible version the methods still compile but their results stop
-  being accepted by your client. And on `backend-rumqttc-next` that line pulls
-  upstream rumqttc into a dependency graph that otherwise contains none, purely
-  for two enums — if you are on the fork, prefer converting `QoS` yourself.
-
-  Why: those methods name a backend crate in their signatures, so they appeared
-  and disappeared from a normal, semver-covered re-export depending on which
-  backend was selected — the last of the three documented API leaks from 0.3,
-  and a backend-visibility leak on top. The shape also did not generalise: the
-  fork backend already needed its own conversions (it unifies v4 and v5 `QoS`
-  into one type, which the engine's two-impl shape cannot express), and a third
-  backend would have wanted a third pair inside a topic-matching crate whose
-  public contract has nothing to do with MQTT clients. Each backend now carries
-  its own mapping in `backend/<name>/qos.rs`, so adding a backend never touches
-  the engine.
+- Removed upstream rumqttc and the experimental mqtt5 adapter. This also
+  removes the dependency on rustls-webpki 0.102 and its audit exceptions.
+- **Breaking** — the topic engine's `rumqttc` feature and
+  `QoS::to_rumqttc()` / `QoS::to_rumqttc_v5()` are gone. Use `.into()` for
+  the shared rumqttc-next QoS type. The typed client enables these conversions
+  automatically. Standalone engine users can enable `rumqttc-next`.
 
 ## [0.4.1] - 2026-07-27
 

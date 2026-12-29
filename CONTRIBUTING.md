@@ -67,33 +67,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 #### Feature sets
 
-Do not use `--all-features`. It enables the topic engine's `paho-mqtt` feature,
-which links a native C library, and the two MQTT backends are mutually exclusive,
-so "all features" is not a buildable configuration. Exactly one `backend-*`
-feature must be enabled; a build with none, or with both, fails with an error
-saying which and how to fix it.
+The client always uses rumqttc-next. Use the explicit feature lists in
+`.github/workflows/ci.yml` to avoid enabling the topic engine's optional
+`paho-mqtt` integration, which requires a native C library.
 
-The two backends are:
-
-- **`backend-rumqttc`** — upstream `rumqttc`. On by default, and what docs.rs
-  builds.
-- **`backend-rumqttc-next`** — the `thehouseisonfire` fork
-  (`rumqttc-v4-next` / `rumqttc-v5-next`). Experimental. Use
-  `--no-default-features` and list the serializers and macros you need.
-
-CI exercises both backends on Rust 1.89.0 (the workspace minimum), stable,
-beta and nightly. The explicit feature sets in `.github/workflows/ci.yml`
-are checked by `scripts/check-feature-coverage.py`. It checks that every
-example and integration suite has its required features and keeps the
-default backend's feature lists in sync with docs.rs.
+CI exercises the client on Rust 1.89.0 (the workspace minimum), stable,
+beta and nightly. `scripts/check-feature-coverage.py` checks that the feature
+lists cover all examples and integration suites and match docs.rs.
 
 To reproduce the CI feature run locally (use `python3` or `python`, whichever
 your platform provides):
 
 ```bash
-FULL="backend-rumqttc,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+FULL="macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-CORE="backend-rumqttc,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+CORE="wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 python scripts/check-feature-coverage.py -p mqtt-typed-client \
@@ -114,38 +102,12 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client      --featu
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client-core --features "$CORE"
 ```
 
-For the fork backend, run the same checks with defaults disabled.
+Check the minimal client and a JSON-only configuration with macros.
 
 ```bash
-FORK="backend-rumqttc-next,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
-websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-FORK_CORE="backend-rumqttc-next,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
-websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-
-python scripts/check-feature-coverage.py -p mqtt-typed-client --no-default-features \
-    --features "$FORK" --skip-docs-rs --exclusive backend-rumqttc \
-    --forwards-to mqtt-typed-client-core="$FORK_CORE"
-python scripts/check-feature-coverage.py -p mqtt-typed-client-core --no-default-features \
-    --features "$FORK_CORE" --skip-docs-rs --exclusive backend-rumqttc
-
-cargo clippy -p mqtt-typed-client      --all-targets --no-default-features --features "$FORK"      -- -D warnings
-cargo clippy -p mqtt-typed-client-core --all-targets --no-default-features --features "$FORK_CORE" -- -D warnings
-
-cargo test -p mqtt-typed-client-core --no-default-features --features "$FORK_CORE" --lib
-cargo test -p mqtt-typed-client      --no-default-features --features "$FORK"      --lib
-cargo test -p mqtt-typed-client      --no-default-features --features "$FORK"      --doc
-
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client-core \
-    --no-default-features --features "$FORK_CORE"
-```
-
-Both negative cases are asserted in CI and are worth reproducing after touching
-`core/src/backend/mod.rs` — each must print exactly two `error` lines, ours plus
-cargo's summary:
-
-```bash
-cargo check -p mqtt-typed-client-core --no-default-features            # no backend
-cargo check -p mqtt-typed-client-core --features backend-rumqttc,backend-rumqttc-next
+cargo check -p mqtt-typed-client-core --no-default-features
+cargo check -p mqtt-typed-client --no-default-features
+cargo check --all-targets --no-default-features --features macros,json
 ```
 
 ### Testing

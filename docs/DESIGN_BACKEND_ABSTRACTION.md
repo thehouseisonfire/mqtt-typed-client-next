@@ -1,7 +1,8 @@
 # Design Draft: Pluggable MQTT Backend (compile-time)
 
-Status: **DRAFT / discussion** — not committed to a release. Supersedes the
-backend-swap notes scattered in `archive/PLAN_0.4.md`.
+> **Historical design.** The client now uses rumqttc-next exclusively.
+> The adapters and backend-selection features discussed here have been
+> retired. See the [current setup](../README.md#mqtt-backend).
 
 ## Goal
 

@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- `TopicRouter::unsubscribe` now reports when the last subscriber leaves a
+  filter even if other filters remain active.
+
+- **Breaking** — replaced the `rumqttc` feature with `rumqttc-next`.
+  Use `.into()` in either direction for the QoS type shared by both protocols.
+
 ## [0.2.1] - 2026-07-26
 
 Documentation only; no code change (the 0.2.1 source is identical to 0.2.0).

@@ -8,8 +8,7 @@
 > §2–§4 are the remaining backlog.
 
 Companion docs: [ROADMAP.md](./ROADMAP.md) (the long-term vision across all
-themes), [DESIGN_BACKEND_ABSTRACTION.md](./DESIGN_BACKEND_ABSTRACTION.md) (the
-backend seam, which is where the ack track now lives),
+themes), [DESIGN_BACKEND_ABSTRACTION.md](./DESIGN_BACKEND_ABSTRACTION.md) (historical backend design),
 [FUTURE_WORK_RESEARCH.md](./FUTURE_WORK_RESEARCH.md) (v5 / ack-correlation /
 `no_std` research). The completed plans are in [archive/](./archive/).
 
@@ -18,9 +17,9 @@ backend seam, which is where the ack track now lives),
 The full entry with per-feature detail is the `[0.4.0]` section of
 [CHANGELOG.md](../CHANGELOG.md); this is the map.
 
-- **v5 connect** — `?protocol=5` / `ProtocolVersion::V5` on upstream
-  `rumqttc::v5`. No MSRV or edition bump; MQTT 3.1.1 stays the default. Session
-  expiry via `SessionPolicy::ResumeFor`.
+- **v5 connect** — `?protocol=5` / `ProtocolVersion::V5` on rumqttc-next.
+  MQTT 3.1.1 stays the default. Set session expiry via
+  `SessionPolicy::ResumeFor`.
 - **Publish properties** — `publish_with(data, PublishOptions)`: per-publish
   QoS/retain, message expiry, user properties, content type, payload format,
   response topic, correlation data. A v5 property on a v4 connection is a typed
@@ -82,31 +81,18 @@ Wincode replaces Bincode 2 as the default binary serializer. The
 [migration guide](../README.md#migrating-from-bincode-2) covers feature names,
 derives, configuration and the change in integer encoding.
 
-## 4. The ack track — no longer blocked on a dependency, blocked on our own seam
+## 4. Acknowledgement tracking
 
-Historically this waited on the `rumqttc-next` fork reaching crates.io. **That
-blocker is gone:** the fork published, 0.4.0 shipped the backend seam
-(`MqttBackend` + the capability lattice), and `backend-rumqttc-next` is a real
-second implementation behind an experimental feature.
-
-What still blocks the three deliverables is now **our own facade**, which is a
-more tractable problem. The fork exposes both ack axes — `*_tracked` plus
-`PublishNotice`/`SubscribeNotice` for outbound correlation, `set_manual_acks`
-plus `ManualAck` for deferred inbound acks — and `mqtt5` 0.38.0 ships a
-TLA+-checked `AckToken`. But `MqttBackend::publish_raw` returns `()` with nowhere
-to put a handle, and `BackendEvent::Message` has no ack-token slot. So the fork
-backend reports both axes as `UnsupportedReason::NotExposedByFacade`
-(`core/src/backend/rumqttc_next/protocol.rs`) — a statement about us, not about
-it. Opening those two signatures is
-[DESIGN_BACKEND_ABSTRACTION.md](./DESIGN_BACKEND_ABSTRACTION.md) §5 step 2.
-
-The three deliverables, unchanged:
+rumqttc-next supports tracked operations and manual acknowledgements.
+The client uses publish notices to drain before disconnect and tracks
+SUBACKs during subscription setup and restoration. Future work includes
+carrying manual acknowledgement tokens in `BackendEvent::Message` and
+exposing the following outcomes to application code.
 
 - **Addressable ack correlation** — `PublishReceipt` resolving on the real PUBACK
   (QoS 1/2) instead of immediately at enqueue.
 - **Per-subscriber `SubscriptionGranted`/`SubscriptionLost` delivery** —
-  correlating a SUBACK back to the `subscribe()` call that caused it. Today's
-  surfacing is a connection-level `warn!` only.
+  reporting later changes to active subscriptions through the message stream.
 - **QoS-downgrade detection** — needs the same request correlation.
 
 All three land **additively**: the reserved slots already fix their shape —

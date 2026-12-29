@@ -1,5 +1,8 @@
 # Plan — the connection target becomes one value (0.5.0)
 
+> The client now uses rumqttc-next exclusively. Only the rumqttc-next
+> implementation and tests in this plan still apply.
+
 Status: **v3, two critique rounds folded in.** Opened 2026-07-27, straight after
 `TlsConfig::Pem` landed (`b0d28a4`). v1 was reviewed before any code; the
 objections that changed the design are recorded inline, because two of them

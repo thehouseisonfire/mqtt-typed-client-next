@@ -2,7 +2,7 @@
 
 Run these commands from the repository root. Mosquitto and EMQX use different
 host ports so they can run together. CI runs the integration suites against
-both brokers with both rumqttc backends.
+both brokers with rumqttc-next.
 
 ## Mosquitto
 

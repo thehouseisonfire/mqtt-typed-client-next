@@ -6,9 +6,9 @@
 
 ## Core Protocol Enhancements
 
-- [x] **MQTT 5 protocol support** — **DONE (shipped 0.4.0)**, on **upstream `rumqttc::v5`** (already in the
-  0.3 dependency tree; no MSRV/edition bump), via Design A: one unified surface, protocol
-  chosen at connect, internal `enum BackendClient { V4, V5 }`. Delivers user properties,
+- [x] **MQTT 5 protocol support** shipped in 0.4.0. The current client selects
+  MQTT 3.1.1 or MQTT 5 at connect time with rumqttc-next.
+  MQTT 5 delivers user properties,
   session expiry, subscription identifiers, shared-subs `$share`, topic aliases (internal),
   correlation data / response topic, retain handling, receive-maximum, and v5 reason codes.
   Public v5 receive data rides `MessageMeta.v5` (the slot shipped in 0.3). See
@@ -26,56 +26,20 @@
   `#[mqtt_topic]` structs — the auto-populated `topic: Arc<TopicMatch>` pattern
   this item anticipated.
 
-- [x] **Subscription acknowledgment — non-addressable surfacing** — **DONE (shipped
-  0.4.0)**, as a connection-level `warn!` on the failed reason codes rather than a
-  typed event; the reserved `ReceiveEvent` variants stay unproduced.
-  On upstream v5 the `SubAck` reason codes are observable in `Event::Incoming(SubAck)`
-  (source-verified `v5/mqttbytes/v5/suback.rs:5-10,81-94`), so 0.4 stops silently dropping
-  them and surfaces "broker rejected / downgraded a subscription (reason codes)" — on both
-  the initial `subscribe()` and the reconnect-resubscribe path. **Non-addressable** at this
-  layer (SubAck carries pkid + codes but not the topic filters, and the subscribe pkid is
-  not soundly correlatable under load — FUTURE_WORK_RESEARCH.md §2). Forward-proofed: the
-  reserved `ReceiveEvent::{SubscriptionGranted,SubscriptionLost}` variants
-  ([archive/PLAN_0.4_FOUNDATION.md](./archive/PLAN_0.4_FOUNDATION.md) §9) become **addressable** per-subscriber
-  when the ack track lands — with no signature change.
+- [x] **Subscription acknowledgement**. Initial subscriptions and RPC setup
+  wait for a successful SUBACK. Rejections carry the broker reason.
+  The client also checks acknowledgements when restoring subscriptions.
 
-- [ ] **Addressable ack correlation — the ack track** (post-0.4, backend-gated)  
-  Real publish→PUBACK/PUBCOMP futures, `subscribe()`→granted-QoS, and per-subscriber
-  `SubscriptionLost` require a tracked-notice backend (the `rumqttc-v4-next` fork or the
-  `mqtt5` crate). Upstream v5 `publish()`/`subscribe()` return `Ok(())` with no pkid
-  (`v5/client.rs:113-125,268-279`), same as v4 — so this cannot ride upstream. Lands as an
-  **additive third `BackendClient` arm** on the 0.4 foundation, filling the reserved
-  `AckNotice` / `PublishReceipt::Tracked` / `SubscriptionGranted` slots — **no semver break**.
-  ~~Blocked on the fork reaching crates.io~~ — **UNBLOCKED 2026-07-20**: `rumqttc-next`
-  / `rumqttc-v4-next` ship `0.34.0-alpha` (plus stable `0.33.3`) on crates.io, carrying
-  the tracked-notice API (`*_tracked` + the `notice` module). We ported the workspace onto
-  the alpha on a local eval branch 2026-07-25 and the whole suite is green (see
-  DESIGN_BACKEND_ABSTRACTION §10 for the structure recon + the breaking-change list).
-  **Status 2026-07-26: the backend seam LANDED in 0.4.0** — `MqttBackend` plus two
-  impls, with `backend-rumqttc-next` shipping as an opt-in feature on the fork's
-  *stable* `0.33.3` (not the alpha). What did NOT land is the acks themselves: our
-  own seam blocks them (`publish_raw` returns `()`, `BackendEvent::Message` has no
-  ack-token slot), which is deliberate — see DESIGN_BACKEND_ABSTRACTION §11.3. **Two further gates found 2026-07-25
-  while planning the extraction:** the fork requires Rust **1.89** against our declared
-  1.85.1 (Cargo has no per-feature MSRV, so the MSRV CI job builds the default backend
-  only), and `macros` must stop depending on `core` first or the mutually-exclusive
-  backend features cannot resolve at all. **The "additive third `BackendClient` arm"
-  framing above is superseded**: the enum becomes the `MqttBackend` trait, and the fork
-  becomes a separate feature-gated impl rather than a third variant. Working plan, with
-  the full commit sequence and the verified constraints, is `archive/PLAN_BACKEND_TRAIT.md`
-  (revision 3). User-visible payoff beyond the acks themselves: this track is
-  also what enables **end-to-end backpressure** (deferring the inbound ack so a slow
-  consumer stops dropping messages under QoS ≥ 1 — see the backpressure item below and
-  the `SubscriptionConfig` rustdoc) and a **direct RPC reply-topic-rejection diagnostic**
-  (surfacing *which* SUBSCRIBE the broker refused, instead of the current
-  every-call-times-out symptom documented on `MqttClient::rpc`).
+- [ ] **Publish receipts and subscription events**
+  Surface tracked publish completion through individual receipts, granted
+  QoS and per-subscriber events. See [the MQTT 5 roadmap](ROADMAP_v5.md).
 
 ## Performance & Optimization
 
 - [ ] **Smart protocol compression support**  
   Implement adaptive compression based on message type and size. Use compositional approach separating serialization and compression layers for maximum flexibility.
 
-- [ ] **End-to-end backpressure (deferred inbound ack)** (backend-gated — the ack track)
+- [ ] **End-to-end backpressure (deferred inbound ack)**
   Per-subscription backpressure today is buffer → grace → **local drop**
   (`SubscriptionConfig`, `subscription_manager.rs`), and the drop happens *after*
   the backend has already acked the message to the broker — so under QoS ≥ 1 a
@@ -83,20 +47,8 @@
   considers the message delivered and will not resend). The proper fix is to
   defer the inbound ack until the application consumes, turning a local drop into
   true end-to-end backpressure: the broker holds the message instead of the
-  client dropping it. This needs the tracked-notice backend from the ack track
-  above (a `DeferredAck` token), so it is backend-gated — not doable on upstream
-  rumqttc's auto-ack. Until it lands, the local-drop-vs-QoS semantics are
-  documented on the `SubscriptionConfig` rustdoc.
-  **Both candidate backends now ship the primitive** (2026-07-24/25): `mqtt5` 0.38.0 has a
-  TLA+-checked move-only `AckToken` (`with_deferred_ack` + `subscribe_with_ack`), and
-  `rumqttc-v5-next` 0.34.0-alpha has `AckMode::Manual` + `ManualAck` with runtime-validated
-  ack ids. Drop semantics are settled: **ack-on-drop**, matching upstream mqtt5 — a leaked
-  Receive-Maximum slot deadlocks the whole connection, which is worse than one lost message.
-  **Availability is per-connection, not per-backend** (2026-07-25): the primitive existing on a
-  backend does not mean it is usable on a given connection. mqtt5 hard-errors at connect unless
-  the session is persistent with a non-zero receive maximum (both v5-only properties), and on
-  the fork the mechanism works on v3.1.1 but *unbounded* — v4 has no client-declared window. The
-  narrowing model is `DESIGN_BACKEND_ABSTRACTION.md` §4b.
+  client dropping it. Expose manual acknowledgements from rumqttc-next and
+  account for session persistence and MQTT 5 Receive Maximum.
 
 - [ ] **Deserialize-once for identically-typed subscribers** (low priority)
   When N subscribers match the *same concrete topic* with the *same* payload
@@ -190,15 +142,12 @@
 - [ ] **Create minimal library version for embedded devices**  
   Possibly with no_std mode support.
 
-- [ ] **Consider using other low-level MQTT libraries**  
-  Explore alternatives to rumqttc for different use cases.
-
 ## RPC Hardening & Safety
 
 *Non-launch-blocking follow-ups on the shipped RPC surface (`DESIGN_RPC.md`).
 None is a bug; each closes a footgun/diagnostic gap where the "type-safe, no
 surprises" story does not yet cover a common mistake. The two proper fixes for
-the ack-related symptoms are backend-gated (the ack track above); the three
+the ack-related symptoms require acknowledgement tracking; the three
 below are self-contained and not.*
 
 - [ ] **Unguessable RPC correlation token** (RPC hardening, no new dep, [#10](https://github.com/holovskyi/mqtt-typed-client/issues/10))
@@ -246,38 +195,8 @@ below are self-contained and not.*
 *Not planned work — shipped behaviour that is wrong or misleading, recorded so
 it is not rediscovered. Each names where the fix belongs.*
 
-- [ ] **The documented WebSocket-over-TLS recipe silently disables TLS on the
-  default backend** (found 2026-07-27, while planning the connection-target
-  reshape)
-  `Transport`'s rustdoc says to "use the `ws://` scheme even for `Wss` — the TLS
-  is stated by the variant, not by the scheme"
-  (`core/src/client/connection_options.rs:300-313`). That is true on the fork
-  and **false on upstream rumqttc, which is the default backend and what
-  docs.rs renders.** Upstream hands the request to
-  `client_async_tls_with_connector`, which selects the mode from the URI scheme:
-  `uri_mode` maps `ws` → `Mode::Plain` (`tungstenite-0.26.2/src/client.rs:144-150`)
-  and `wrap_stream` then returns a plain stream, **discarding the TLS connector**
-  (`async-tungstenite-0.29.1/src/tokio/rustls.rs:34-36`). No error is raised. The
-  fork is the opposite — it runs `tls_connect` itself and its `Broker::websocket`
-  *rejects* `wss://`.
-  Net: `wss://` in `host` works on both backends; `ws://` + `Transport::Wss` —
-  the spelling the docs recommend — gives an **unencrypted** connection on the
-  default one. The reshape makes this unrepresentable from 0.5 (the target holds
-  the parts and each backend renders its own scheme), but the wrong advice is
-  already published. **Decide: 0.4.x doc patch, or wait for 0.5.**
-
 - [ ] **`from_url` cannot configure WebSocket, and `host` is not a host there**
   ([#12](https://github.com/holovskyi/mqtt-typed-client/issues/12))
-  A WebSocket connection needs the whole `ws://host:port/path` URL in
-  `ConnectionOptions::host` — the endpoint has a path, and neither backend can
-  reconstruct one from a bare host. But `from_url` stores `url.host_str()`, so
-  `from_url("ws://broker:8000/mqtt?client_id=c")` silently drops the scheme and
-  the path and yields options that do not connect: a clear `ConfigurationValue`
-  error at connect on `backend-rumqttc-next`, an opaque failure inside the event
-  loop on the default backend. Documented on `Transport`, `host` and `from_url`
-  as of 0.4; **not** fixed there, because the honest fix is the one
-  `DESIGN_BACKEND_ABSTRACTION.md` §11.1 already names — the connection target
-  wants to be **one value**, not `host` + `port` + `transport`, which the fork
-  proved by moving the WebSocket target into its `Broker` type. Fix it with §5
-  step 2, not before: a point patch to `from_url` would harden exactly the shape
-  that is due to change.
+  WebSocket connections need the complete endpoint URL in
+  `ConnectionOptions::host`. Currently `from_url` drops the scheme and path.
+  Preserve both when implementing [connection targets](PLAN_0.5_CONNECTION_TARGET.md).

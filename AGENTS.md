@@ -22,10 +22,10 @@ The workspace minimum is Rust 1.89.0.
 - `cargo run --example 000_hello_world` demonstrates typed messaging.
   Set `MQTT_BROKER` to override the example’s broker URL.
 
-Enable exactly one `backend-*` feature. The default is `backend-rumqttc`.
-Use `--no-default-features` when selecting another backend and explicitly
-enable any serializers and macros you need. Avoid `--all-features` because
-the backends are mutually exclusive.
+The client always uses rumqttc-next for MQTT 3.1.1 and MQTT 5.
+With `--no-default-features`, enable any serializers, macros and transports
+you need. Use CI's explicit feature sets for workspace checks because
+the topic engine's optional Paho integration requires a native library.
 
 ## Coding Style
 
@@ -57,5 +57,5 @@ For feature-gated tests, use the feature sets in `.github/workflows/ci.yml`.
 Follow the Git history’s `type(scope): summary` pattern, such as
 `fix(tls): handle missing certificates`. Omit the scope for broad changes.
 Open a PR from a feature branch. Explain the behavior change, link relevant
-issues, and list the tests and backends exercised. Update documentation and
+issues, and list the tests and brokers exercised. Update documentation and
 examples for new features and `CHANGELOG.md` for notable changes.

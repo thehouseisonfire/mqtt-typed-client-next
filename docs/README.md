@@ -14,7 +14,7 @@ Contributor-facing instructions are **not** here — they are in
 |---|---|
 | [ROADMAP.md](./ROADMAP.md) | The long-term vision, grouped by theme rather than by version. |
 | [ROADMAP_v5.md](./ROADMAP_v5.md) | The MQTT 5 line: what shipped in 0.4.0, and the remaining v5 backlog. Linked from the public README. |
-| [DESIGN_BACKEND_ABSTRACTION.md](./DESIGN_BACKEND_ABSTRACTION.md) | The pluggable-backend track. **§11 is the entry point for the next step** (§5 step 2, the mqtt5 adapter). |
+| [DESIGN_BACKEND_ABSTRACTION.md](./DESIGN_BACKEND_ABSTRACTION.md) | Historical evaluation of backend selection. The client now uses rumqttc-next exclusively. |
 | [FUTURE_WORK_RESEARCH.md](./FUTURE_WORK_RESEARCH.md) | Deep-dive research behind several roadmap items: v5, ack correlation, `no_std`. |
 | [COMPARISON_WITH_RUMQTTC.md](./COMPARISON_WITH_RUMQTTC.md) | Published as crate documentation. Edits to it are user-visible. |
 
@@ -37,10 +37,7 @@ dual-protocol API design). They are snapshots, not maintained documents.
 and 0.4 release cycles, RPC, `serve`, shared subscriptions, and the backend-trait
 extraction. Each opens with a banner saying what shipped and when.
 
-They are kept because the plan text records *why* a shape was chosen, and several
-are cited from live files: `Cargo.toml`, `.github/workflows/ci.yml` and
-`scripts/check-feature-coverage.py` all point at `archive/PLAN_BACKEND_TRAIT.md`
-for the feature-set and fork-pin rationale.
+The plans preserve the rationale behind past design decisions.
 
 Do not treat their bodies as current state — **the banner is the only part
 guaranteed to be true today.** In particular, several archived plans cite

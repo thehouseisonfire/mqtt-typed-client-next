@@ -9,6 +9,30 @@ This is the core crate of [`mqtt-typed-client`](https://crates.io/crates/mqtt-ty
 For the full, user-facing changelog see the
 [workspace CHANGELOG](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md).
 
+## [Unreleased]
+
+- Queued subscription setup survives a session reset. Late grants update
+  the cached QoS, and closed registrations no longer cause retry conflicts.
+- The event loop checks RPC deadlines before publishing. MQTT 3.1.1 rejects
+  unsupported publish properties locally. Transport loss during graceful
+  draining reports `DisconnectReason::ShutdownInterrupted`.
+
+- MQTT 5 rejects resumes without local state. Reconnect restores granted
+  QoS before admitting waiting publishers. Shutdown skips restoration,
+  drains the routing inbox and allows nonblocking connection drop.
+
+- Restoration survives repeated reconnects and retained-message bursts.
+  Failed subscriptions release their registrations and preserve existing
+  QoS. RPC deadlines include reconnects. Aborted connections report a
+  terminal state.
+
+- Subscription setup waits for broker acceptance. Shutdown drains queued
+  publishes with a configurable deadline.
+
+- **Breaking** — rumqttc-next handles MQTT 3.1.1 and MQTT 5 in every build.
+  Remove backend selection features from your Cargo manifest. See the
+  [workspace changelog](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md) for the migration details.
+
 ## [0.4.1] - 2026-07-27
 
 Documentation only. `Transport`'s WebSocket-over-TLS advice was wrong on the
