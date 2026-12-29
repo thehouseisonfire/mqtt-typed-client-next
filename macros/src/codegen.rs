@@ -561,14 +561,11 @@ impl CodeGenerator {
 					.correlation_data(__pending.token_bytes().to_vec())
 					.build();
 				let __topic = format!(#format_string #(, #format_args)*);
-				let _ = #publisher_client_expr
+				let __publisher = #publisher_client_expr
 					.get_publisher::<#payload_type>(&__topic)
-					.map_err(|e| ::mqtt_typed_client_core::RequestError::Client(e.into()))?
-					.publish_with(data, __publish_options)
-					.await
-					.map_err(::mqtt_typed_client_core::RequestError::Client)?;
+					.map_err(|e| ::mqtt_typed_client_core::RequestError::Client(e.into()))?;
 				let __payload = __pending
-					.await_reply(__timeout)
+					.publish_and_wait(__timeout, &__publisher, data, __publish_options)
 					.await
 					.map_err(::mqtt_typed_client_core::RequestError::widen)?;
 				let __payload_bytes: &[u8] = &__payload;

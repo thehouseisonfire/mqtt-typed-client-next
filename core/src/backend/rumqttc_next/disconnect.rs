@@ -1,4 +1,4 @@
-//! Mapping from `rumqttc`'s v5 DISCONNECT reason code onto the facade's.
+//! Mapping from `rumqttc-next`'s v5 DISCONNECT reason code onto the facade's.
 //!
 //! A free function rather than an inherent method: see `error.rs` for why the
 //! facade types must not carry per-backend constructors.

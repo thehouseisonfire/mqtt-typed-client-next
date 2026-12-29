@@ -9,31 +9,15 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-  # `--all-features` is deliberately gone from this workflow. It stops being a
-  # buildable configuration once two mutually exclusive backends exist
-  # (docs/archive/PLAN_BACKEND_TRAIT.md §3-E), so the feature sets are named here
-  # instead. The lists are guarded by scripts/check-feature-coverage.py, which
-  # fails if a set stops covering some target's `required-features`, drifts from
-  # a crate's docs.rs feature list, or stops forwarding root -> core faithfully.
-  #
-  # Why the coverage half matters: under IMPLICIT target selection
-  # (`--all-targets`) cargo skips a target whose `required-features` are unmet,
-  # prints nothing and exits 0. Naming a target explicitly (`--test foo`) is
-  # safe — cargo hard-errors there — so the exposure is precisely the two clippy
-  # steps below, which are also the only thing that compiles the examples.
-  #
-  # Deprecated aliases are omitted: they only forward to names already listed.
-  FULL_FEATURES: "backend-rumqttc,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  # Keep these lists in sync with docs.rs and target required-features.
+  # scripts/check-feature-coverage.py checks both against cargo metadata.
+  FULL_FEATURES: "macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
   # Core's own feature names (the root crate's are passthroughs, so they differ).
   # Needed because `cargo test --lib` only runs the *selected* package's tests:
   # core's feature-gated unit tests never ran under the old root-level
   # `--all-features`, they ran at core's defaults via `--workspace --lib`.
-  CORE_FEATURES: "backend-rumqttc,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-
-  # Test both mutually exclusive backends on every toolchain.
-  FORK_FEATURES: "backend-rumqttc-next,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-  FORK_CORE_FEATURES: "backend-rumqttc-next,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  CORE_FEATURES: "wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 jobs:
   test:
@@ -78,34 +62,15 @@ jobs:
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client \
           --features "$FULL_FEATURES" \
-          --exclusive backend-rumqttc-next \
           --forwards-to mqtt-typed-client-core="$CORE_FEATURES"
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client-core \
-          --features "$CORE_FEATURES" \
-          --exclusive backend-rumqttc-next
-        # The fork set. Not the documented configuration, so the docs.rs
-        # comparison is skipped - but it must still name real features, still
-        # cover every target's `required-features`, and still exclude the
-        # backend it is mutually exclusive with.
-        python3 scripts/check-feature-coverage.py \
-          --package mqtt-typed-client \
-          --no-default-features \
-          --features "$FORK_FEATURES" \
-          --skip-docs-rs \
-          --exclusive backend-rumqttc \
-          --forwards-to mqtt-typed-client-core="$FORK_CORE_FEATURES"
-        python3 scripts/check-feature-coverage.py \
-          --package mqtt-typed-client-core \
-          --no-default-features \
-          --features "$FORK_CORE_FEATURES" \
-          --skip-docs-rs \
-          --exclusive backend-rumqttc
+          --features "$CORE_FEATURES"
         # The engine is published standalone, so its docs.rs drift is the one
         # users would see. Its list is a literal in the two steps below.
         python3 scripts/check-feature-coverage.py \
           --package mqtt-topic-engine \
-          --features rumqttc,ntex-mqtt
+          --features rumqttc-next,ntex-mqtt
 
     # Three invocations, and the reason is target selection, NOT crate
     # selection: `cargo clippy` lints every workspace member it builds, because
@@ -124,97 +89,10 @@ jobs:
     - name: Run clippy (core, full feature set)
       run: cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE_FEATURES" -- -D warnings
 
-    # The backend-selection guard itself. A build with no backend must fail with
-    # our instruction and NOTHING ELSE. rustc's suppression of resolution errors
-    # once an error exists is an implementation detail, so the count is asserted
-    # rather than assumed — an identifier-based check (e.g. grepping for
-    # `ActiveBackend`) would stop meaning anything as soon as the leaked names
-    # change. Expect exactly two `error` lines: ours, plus cargo's summary.
-    # `--color never` and `|| true` are both load-bearing, and this step taught us
-    # why the hard way: the workflow sets CARGO_TERM_COLOR=always, so cargo
-    # prefixes every diagnostic line with an ANSI escape and `grep -c "^error"`
-    # matches NOTHING. `grep -c` then exits 1 on zero matches, and the step shell
-    # is `bash -e`, so the assignment killed the step with no output at all —
-    # failing for a reason that had nothing to do with the assertion.
-    - name: Check the no-backend build fails with the guiding error
+    - name: Check minimal builds
       run: |
-        for pkg in mqtt-typed-client-core mqtt-typed-client; do
-          if cargo check -p "$pkg" --no-default-features --color never 2> no-backend.log; then
-            echo "$pkg: expected the no-backend build to fail, but it succeeded"
-            exit 1
-          fi
-          # Same rule as the both-backends step below: assert on the sentence
-          # that carries the fix, not on the opening words.
-          grep -q 'Enable exactly one `backend-\*` feature' no-backend.log || {
-            echo "$pkg: it failed, but not with the guiding error:"
-            cat no-backend.log
-            exit 1
-          }
-          errors=$(grep -c "^error" no-backend.log || true)
-          if [ "$errors" -ne 2 ]; then
-            echo "$pkg: expected 2 error lines (ours + cargo's summary), got $errors:"
-            cat no-backend.log
-            rm -f no-backend.log
-            exit 1
-          fi
-        done
-        rm -f no-backend.log
-
-    - name: Run clippy (fork backend)
-      run: |
-        cargo clippy -p mqtt-typed-client --all-targets \
-          --no-default-features --features "$FORK_FEATURES" -- -D warnings
-        cargo clippy -p mqtt-typed-client-core --all-targets \
-          --no-default-features --features "$FORK_CORE_FEATURES" -- -D warnings
-
-    - name: Run unit tests (fork backend)
-      run: |
-        cargo test -p mqtt-typed-client-core --no-default-features \
-          --features "$FORK_CORE_FEATURES" --lib
-        cargo test -p mqtt-typed-client --no-default-features \
-          --features "$FORK_FEATURES" --lib
-        cargo test -p mqtt-typed-client --no-default-features \
-          --features "$FORK_FEATURES" --doc
-
-    # The mutual-exclusion guard. Asking for both backends must fail with our
-    # instruction, and with nothing else: the whole reason `backend/mod.rs`
-    # routes every alias through a single `active` binding is that an
-    # unconditional second one would add E0252 noise on top of the guiding
-    # error. Same two-line expectation as the no-backend case (ours plus cargo's
-    # summary).
-    # `unstable-backend-api` is included deliberately. It is in FULL_FEATURES,
-    # and it is the feature that exposes cross-backend type collisions: the
-    # tweak callback in ConnectionOptions is typed against
-    # `backend::unstable::BackendOptions`, i.e. against whichever backend wins.
-    # Without it in this list the first version of the guard passed while the
-    # real answer was 4 errors, two of them E0308.
-    - name: Check the both-backends build fails with the guiding error
-      run: |
-        for pkg in mqtt-typed-client-core mqtt-typed-client; do
-          if cargo check -p "$pkg" --color never \
-               --features backend-rumqttc,backend-rumqttc-next,unstable-backend-api \
-               2> both.log; then
-            echo "$pkg: expected the both-backends build to fail, but it succeeded"
-            exit 1
-          fi
-          # Match the invariant, not the prose: the opening sentence had to
-          # change when a third backend landed ("two" stopped being true) and
-          # this assertion did not, which went unnoticed because CI had not run
-          # since. Everything grepped for here is load-bearing in the message.
-          grep -q 'Exactly one `backend-\*` feature may be enabled' both.log || {
-            echo "$pkg: it failed, but not with the guiding error:"
-            cat both.log
-            exit 1
-          }
-          errors=$(grep -c "^error" both.log || true)
-          if [ "$errors" -ne 2 ]; then
-            echo "$pkg: expected 2 error lines (ours + cargo's summary), got $errors:"
-            cat both.log
-            rm -f both.log
-            exit 1
-          fi
-        done
-        rm -f both.log
+        cargo check -p mqtt-typed-client --no-default-features
+        cargo check -p mqtt-typed-client-core --no-default-features
 
     - name: Build
       run: cargo build --verbose -p mqtt-typed-client --features "$FULL_FEATURES"
@@ -233,7 +111,7 @@ jobs:
     - name: Check targets with Wincode disabled
       run: |
         cargo check --all-targets --no-default-features \
-          --features backend-rumqttc,macros,json
+          --features macros,json
 
     - name: Run core unit tests and doctests (full feature set)
       run: |
@@ -241,16 +119,16 @@ jobs:
         cargo test -p mqtt-typed-client-core --features "$CORE_FEATURES" --doc
 
     # Engine coverage. paho-mqtt is deliberately excluded — it links a native C
-    # library not present in CI; rumqttc/ntex-mqtt are pure Rust.
+    # library not present in CI; rumqttc-next/ntex-mqtt are pure Rust.
     - name: Run engine doctests and interop features (no paho)
       run: |
         cargo test -p mqtt-topic-engine --doc
         cargo test -p mqtt-topic-engine --no-default-features --lib
-        cargo test -p mqtt-topic-engine --features rumqttc --lib
+        cargo test -p mqtt-topic-engine --features rumqttc-next --lib
 
     - name: Test ntex-mqtt 10 interop (Rust 1.97+)
       if: matrix.rust != '1.89.0'
-      run: cargo test -p mqtt-topic-engine --features rumqttc,ntex-mqtt --lib
+      run: cargo test -p mqtt-topic-engine --features rumqttc-next,ntex-mqtt --lib
 
   integration-test:
     name: Integration Tests (${{ matrix.broker }})
@@ -308,13 +186,8 @@ jobs:
         done
         echo "broker did not become ready in time"; exit 1
 
-    - name: Run integration tests (default backend)
+    - name: Run integration tests
       run: cargo test --features "$FULL_FEATURES" --tests -- --test-threads=1
-
-    - name: Run integration tests (fork backend)
-      run: |
-        cargo test --no-default-features --features "$FORK_FEATURES" \
-          --tests -- --test-threads=1
 
   docs:
     name: Documentation
@@ -335,13 +208,7 @@ jobs:
       run: |
         cargo doc --no-deps -p mqtt-typed-client --features "$FULL_FEATURES"
         cargo doc --no-deps -p mqtt-typed-client-core --features "$CORE_FEATURES"
-        # The fork backend's own docs. docs.rs will never build this
-        # configuration, so nothing else would catch a broken intra-doc link
-        # inside `backend/rumqttc_next/` - which is precisely how core's 16
-        # broken links survived until commit E gave it a per-package doc build.
-        cargo doc --no-deps -p mqtt-typed-client-core \
-          --no-default-features --features "$FORK_CORE_FEATURES"
-        cargo doc --no-deps -p mqtt-topic-engine --features rumqttc,ntex-mqtt
+        cargo doc --no-deps -p mqtt-topic-engine --features rumqttc-next,ntex-mqtt
         cargo doc --no-deps -p mqtt-typed-client-macros
       env:
         RUSTDOCFLAGS: -D warnings

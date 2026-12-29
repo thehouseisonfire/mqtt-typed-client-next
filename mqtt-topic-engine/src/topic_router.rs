@@ -184,10 +184,14 @@ impl<T> TopicRouter<T> {
 		match topic {
 			| Some((topic_pattern, _qos)) => {
 				let resolved_segments = topic_pattern.resolve_bound_segments();
-				let topic_now_empty = self.topic_matcher.update_node(
+				// update_node returns whether the whole tree can be pruned.
+				// Only the table at this filter determines wire unsubscription.
+				let mut topic_now_empty = false;
+				self.topic_matcher.update_node(
 					&resolved_segments,
 					|table| {
 						table.remove(id);
+						topic_now_empty = table.is_empty();
 					},
 				)?;
 				Ok((topic_now_empty, topic_pattern))
@@ -313,5 +317,35 @@ impl<T> TopicRouter<T> {
 		self.subscriptions
 			.get(id)
 			.ok_or(TopicRouterError::subscription_not_found(*id))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn unsubscribe_reports_last_subscriber_per_filter() {
+		let mut router = TopicRouter::new();
+		let mut register = |filter: &str| {
+			router
+				.add_subscription(
+					TopicPatternPath::try_from(filter).unwrap(),
+					QoS::AtLeastOnce,
+					(),
+				)
+				.1
+		};
+		let parent = register("devices");
+		let first = register("devices/+");
+		let second = register("devices/+");
+		let wildcard = register("devices/#");
+		let other = register("other");
+
+		assert!(router.unsubscribe(&parent).unwrap().0);
+		assert!(!router.unsubscribe(&first).unwrap().0);
+		assert!(router.unsubscribe(&second).unwrap().0);
+		assert!(router.unsubscribe(&wildcard).unwrap().0);
+		assert!(router.unsubscribe(&other).unwrap().0);
 	}
 }

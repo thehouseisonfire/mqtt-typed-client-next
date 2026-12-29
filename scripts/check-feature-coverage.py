@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Guard the explicit feature matrix that replaces `--all-features`.
+"""Check the explicit feature sets CI uses for each workspace package.
 
-`--all-features` stops being usable once two mutually exclusive backends
-exist (docs/archive/PLAN_BACKEND_TRAIT.md §3-E), so CI names its feature sets
-explicitly. A hand-written list has one dangerous failure mode: under
-*implicit* target selection — `--all-targets`, or a bare `cargo build` —
+Under implicit target selection (`--all-targets` or a bare `cargo build`),
 cargo skips a target whose `required-features` are not met, says nothing,
 and exits 0. (Naming a target explicitly, `cargo test --test foo`, is
 safe: cargo hard-errors there. So the hazard is exactly the clippy steps.)
@@ -27,17 +24,7 @@ It asserts, against `cargo metadata`:
 5. with `--forwards-to`, that the package's passthrough features reach
    exactly the feature set the other crate is itself checked against —
    two hand-written lists that must stay equivalent, and nothing else
-   relates them;
-6. with `--exclusive`, that features which CANNOT be combined with the
-   set under test stay out of it — out of the full set's resolved
-   closure, out of the MSRV set's closure, and out of the docs.rs list. Mutually exclusive backends are the
-   case this exists for: `backend-rumqttc-next` must never join the
-   documented set because it would enable both backends.
-
-`--skip-docs-rs` turns off check 4 for a run over a set that is
-deliberately not the documented one — the fork-backend set. Checks 1, 2
-and 6 still apply there, so the fork set cannot silently stop covering a
-target or start naming a feature that does not exist.
+   relates them.
 """
 
 from __future__ import annotations
@@ -183,73 +170,6 @@ def check_forwarding(
 	return problems
 
 
-def check_exclusive(
-	package: dict,
-	exclusive: list[str],
-	full: list[str],
-	msrv_raw: str | None,
-	with_default: bool,
-	check_docs: bool,
-) -> list[str]:
-	"""Assert incompatible features stay out of the set under test.
-
-	A feature listed here cannot be enabled together with the set being
-	checked — mutually exclusive backends are the case in point. Being
-	additive, Cargo features give no way to say "not this one", so the
-	only defence is that no list we hand to cargo, and no list we hand to
-	docs.rs, ever names it.
-
-	The docs.rs half applies only to the run that OWNS the documented
-	configuration. On a `--skip-docs-rs` run the set under test is
-	deliberately not the documented one, so the documented list naming the
-	other backend is the expected state, not a violation.
-
-	The cargo-side checks go through `resolve()`, like every other check
-	here, because what cargo enables is the transitive closure and not the
-	literal list. Comparing the literal list was the first version and it
-	was blind to both `default = [..., "backend-rumqttc-next"]` and to a
-	`some-feature = ["backend-rumqttc-next"]` alias named in the set —
-	either of which trips the both-backends `compile_error!` on every
-	invocation while the guard reports OK.
-	"""
-	problems = []
-	banned = set(exclusive)
-	checks = [
-		("the full set", resolve(package, full, with_default) & banned),
-		(
-			"the MSRV set",
-			(
-				resolve(package, parse_list(msrv_raw), with_default)
-				if msrv_raw
-				else set()
-			)
-			& banned,
-		),
-	]
-	if check_docs:
-		checks.append(
-			(
-				"the docs.rs list",
-				set(
-					(
-						(package.get("metadata") or {})
-						.get("docs", {})
-						.get("rs", {})
-					).get("features")
-					or []
-				)
-				& banned,
-			)
-		)
-	for label, present in checks:
-		if present:
-			problems.append(
-				f"{label} names features declared mutually exclusive with it: "
-				+ ", ".join(sorted(present))
-			)
-	return problems
-
-
 def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("-p", "--package", required=True)
@@ -259,19 +179,6 @@ def main() -> int:
 		"--no-default-features",
 		action="store_true",
 		help="model a cargo invocation that turns defaults off",
-	)
-	parser.add_argument(
-		"--exclusive",
-		default=None,
-		metavar="FEATURES",
-		help="features that must NOT appear in this set, its MSRV subset, or "
-		"the docs.rs list, because they cannot be combined with it",
-	)
-	parser.add_argument(
-		"--skip-docs-rs",
-		action="store_true",
-		help="this set is deliberately not the documented one (the fork "
-		"backend); skip only the docs.rs comparison",
 	)
 	parser.add_argument(
 		"--forwards-to",
@@ -287,8 +194,7 @@ def main() -> int:
 
 	problems = check_names(package, "full", full)
 	problems += check_coverage(package, "full", full, with_default)
-	if not args.skip_docs_rs:
-		problems += check_docs_rs(package, full, with_default)
+	problems += check_docs_rs(package, full, with_default)
 
 	if args.forwards_to is not None:
 		dependency, _, expected = args.forwards_to.partition("=")
@@ -306,18 +212,6 @@ def main() -> int:
 				"msrv: enables features the full set does not: "
 				+ ", ".join(sorted(extra))
 			)
-
-	if args.exclusive is not None:
-		exclusive = parse_list(args.exclusive)
-		problems += check_names(package, "exclusive", exclusive)
-		problems += check_exclusive(
-			package,
-			exclusive,
-			full,
-			args.msrv_features,
-			with_default=with_default,
-			check_docs=not args.skip_docs_rs,
-		)
 
 	if problems:
 		print(f"feature matrix check FAILED for `{args.package}`:")

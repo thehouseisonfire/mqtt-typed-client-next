@@ -15,19 +15,9 @@ serde_json = "1.0.157"
 thiserror = "2.0.27"
 tokio = { version = "1.55", features = ["full"] }
 tracing = "0.1.45"
-rumqttc = { version = "0.25.1", default-features = false }
-# Both fork packages declare the same lib name, so give each its own alias.
+# Both rumqttc-next packages declare the same library name.
 rumqttc_v4_next = { package = "rumqttc-v4-next", version = "0.35", default-features = false }
 rumqttc_v5_next = { package = "rumqttc-v5-next", version = "0.35", default-features = false }
-# `mqtt5` (LabOverWire/mqtt-lib), behind `backend-mqtt5`. EXPERIMENTAL — see
-# docs/DESIGN_BACKEND_ABSTRACTION.md §9a.
-#
-# `default-features = false` is MANDATORY, not hygiene: its defaults are
-# `["broker", "transport-websocket", "transport-quic"]`, so the default build of
-# a *client* library would link a whole MQTT broker plus a QUIC stack. There is
-# no client-only feature to opt into — `pub mod client` is unconditional off
-# wasm — so turning the defaults off is the whole mechanism.
-mqtt5 = { version = "0.56", default-features = false }
 
 [package]
 name = "mqtt-typed-client"
@@ -85,14 +75,9 @@ exclude = [
 	"rustfmt.toml",
 ]
 
-# An explicit list, not `all-features = true`: once two mutually exclusive
-# backends exist, "all features" is not a buildable configuration. This list is
-# also the feature set CI builds and tests — `scripts/check-feature-coverage.py`
-# fails the build if the two drift apart. Deprecated aliases are omitted; they
-# only forward to the names already listed here.
+# Keep the documented features in sync with CI.
 [package.metadata.docs.rs]
 features = [
-	"backend-rumqttc",
 	"macros",
 	"wincode",
 	"json",
@@ -111,23 +96,12 @@ features = [
 ]
 
 [dependencies]
-# `default-features = false` so the backend is chosen here, by this crate's own
-# `backend-*` features, rather than inherited from core's defaults — otherwise a
-# user selecting a non-default backend would get both.
 mqtt-typed-client-core = { path = "./core", version = "0.4.0", default-features = false }
 
 mqtt-typed-client-macros = { path = "./macros", version = "0.4.0", optional = true }
 
 [features]
-default = ["backend-rumqttc", "macros", "wincode", "json", "tls-rustls"]
-
-# Backend selection, passed through to core. Exactly one must be enabled; core
-# turns either wrong count into a compile error naming the fix.
-backend-rumqttc = ["mqtt-typed-client-core/backend-rumqttc"]
-# Experimental fork. Disable the default backend when opting in.
-backend-rumqttc-next = ["mqtt-typed-client-core/backend-rumqttc-next"]
-# Experimental proof of concept with MQTT 5 only, no TLS and automatic acks.
-backend-mqtt5 = ["mqtt-typed-client-core/backend-mqtt5"]
+default = ["macros", "wincode", "json", "tls-rustls"]
 
 macros = ["mqtt-typed-client-macros"]
 wincode = ["mqtt-typed-client-core/wincode-serializer"]
@@ -150,11 +124,6 @@ proxy = ["mqtt-typed-client-core/proxy"]
 # SEMVER-EXEMPT escape hatch: raw backend options access (backend_tweak).
 unstable-backend-api = ["mqtt-typed-client-core/unstable-backend-api"]
 
-# The 0.2 `rumqttc-*` alias features are GONE as of 0.4, which is what 0.3
-# announced when it deprecated them. They named a backend this crate no longer
-# assumes it has: with two mutually exclusive backends, `rumqttc-use-rustls` is
-# a contradiction on any build that is not on rumqttc.
-
 [dev-dependencies]
 wincode = { workspace = true, features = ["derive"] }
 dotenvy = "0.15.7"
@@ -170,11 +139,6 @@ uuid = { version = "1.30", features = ["v4"] }
 
 # Each target opts into its serializers and macros explicitly so other
 # combinations can still build with --no-default-features.
-[[example]]
-name = "mqtt5_poc"
-path = "examples/internal/mqtt5_poc.rs"
-required-features = ["macros", "json"]
-
 [[example]]
 name = "000_hello_world"
 required-features = ["macros", "wincode"]

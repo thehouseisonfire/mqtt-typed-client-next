@@ -34,13 +34,17 @@ use std::time::Duration;
 use bytes::Bytes;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::client::async_client::MqttClient;
 use crate::client::error::MqttClientError;
+use crate::client::publish_options::PublishOptions;
+use crate::client::publisher::MqttPublisher;
 use crate::client::rpc::error::RequestError;
 use crate::client::rpc::options::RpcOptions;
 use crate::message_meta::MessageMeta;
+use crate::message_serializer::MessageSerializer;
 use crate::routing::subscriber::{ReceiveEvent, Subscriber};
 use crate::routing::subscription_manager::{MessageType, SubscriptionConfig};
 use crate::topic::TopicPatternPath;
@@ -119,9 +123,8 @@ impl<F> MqttRpcCaller<F> {
 			channel_capacity: options.response_channel_capacity,
 			..SubscriptionConfig::default()
 		};
-		// Awaiting create_subscription enqueues the SUBSCRIBE before we return, so
-		// a later call's PUBLISH on the shared connection orders behind it — no
-		// first-call race (see docs/DESIGN_RPC.md §3).
+		// A successful SUBACK must precede the first request. The backend
+		// can schedule queued publishes ahead of control packets.
 		let subscriber = client
 			.subscription_handler()
 			.create_subscription(topic_pattern, config)
@@ -148,6 +151,7 @@ impl<F> MqttRpcCaller<F> {
 	/// `call` body; the guard removes its registry entry on drop (completed,
 	/// timed out, or cancelled), so the map cannot leak.
 	pub fn register(&self) -> PendingReply<F> {
+		let started = Instant::now();
 		let token = self.inner.next_token.fetch_add(1, Ordering::Relaxed);
 		let (sender, receiver) = oneshot::channel();
 		self.inner
@@ -156,6 +160,7 @@ impl<F> MqttRpcCaller<F> {
 			.expect("RPC registry mutex poisoned")
 			.insert(token, sender);
 		PendingReply {
+			started,
 			inner: Arc::clone(&self.inner),
 			token,
 			receiver: Some(receiver),
@@ -190,6 +195,7 @@ impl<F> MqttRpcCaller<F> {
 /// when the reply arrives. Dropping it (on completion, timeout, or
 /// cancellation) removes its registry entry.
 pub struct PendingReply<F> {
+	started: Instant,
 	inner: Arc<CallerInner<F>>,
 	token: u64,
 	// `Option` so `await_reply` can move the receiver out of a type that has a
@@ -204,25 +210,61 @@ impl<F> PendingReply<F> {
 		self.token.to_be_bytes()
 	}
 
+	/// Run the generated request under a single deadline from registration.
+	/// Dropping the future also drops this guard and removes the token.
+	#[doc(hidden)]
+	pub async fn publish_and_wait<T, S: MessageSerializer<T>>(
+		self,
+		timeout: Duration,
+		publisher: &MqttPublisher<T, S>,
+		data: &T,
+		options: PublishOptions,
+	) -> Result<Arc<Bytes>, RequestError<Infallible>> {
+		let deadline = self.started.checked_add(timeout);
+		let publish = publisher.prepare_publish(data, options, deadline)?;
+		let expired = || RequestError::Timeout { elapsed: timeout };
+		let Some(deadline) = deadline else {
+			// A timeout beyond the representable clock range cannot expire.
+			let _receipt = publish.await?;
+			return self.receive().await;
+		};
+		if Instant::now() >= deadline {
+			return Err(expired());
+		}
+		tokio::select! {
+			biased;
+			_ = tokio::time::sleep_until(deadline) => Err(expired()),
+			reply = async {
+				let result = publish.await;
+				// The event loop drops an expired request, which can wake
+				// us before the timer driver has observed the deadline.
+				if Instant::now() >= deadline {
+					return Err(expired());
+				}
+				let _receipt = result?;
+				self.receive().await
+			} => reply,
+		}
+	}
+
 	/// Await the reply up to `timeout`. The error's decode slot is
 	/// [`Infallible`] — decoding happens in the caller after this resolves;
 	/// widen it with [`RequestError::widen`].
 	pub async fn await_reply(
-		mut self,
+		self,
 		timeout: Duration,
 	) -> Result<Arc<Bytes>, RequestError<Infallible>> {
-		let receiver = self
-			.receiver
+		tokio::time::timeout(timeout, self.receive())
+			.await
+			.map_err(|_| RequestError::Timeout { elapsed: timeout })?
+	}
+
+	async fn receive(mut self) -> Result<Arc<Bytes>, RequestError<Infallible>> {
+		self.receiver
 			.take()
-			.expect("await_reply called at most once");
-		match tokio::time::timeout(timeout, receiver).await {
-			| Ok(Ok(payload)) => Ok(payload),
-			// Sender dropped without sending == dispatch drained on shutdown.
-			| Ok(Err(_recv_error)) => Err(RequestError::CallerClosed),
-			| Err(_elapsed) => Err(RequestError::Timeout { elapsed: timeout }),
-		}
-		// `self` drops here: Drop removes the registry entry (a no-op once the
-		// dispatch task already removed it on a successful send).
+			.expect("reply awaited once")
+			.await
+			.map_err(|_| RequestError::CallerClosed)
 	}
 }
 

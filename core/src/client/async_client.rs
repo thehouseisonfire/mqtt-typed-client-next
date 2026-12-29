@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use arcstr::ArcStr;
 use bytes::Bytes;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time;
 use tracing::{debug, error, info, warn};
 
@@ -12,14 +12,14 @@ use super::publisher::MqttPublisher;
 use super::rpc::{MqttRpcCaller, RpcOptions};
 use super::subscriber::MqttSubscriber;
 use crate::backend::{
-	ActiveBackend, ActiveClient, ActiveEvents, BackendEvent, Capabilities,
-	DisconnectInitiator, MqttBackend, MqttBackendFactory, MqttEventSource,
+	Admission, BackendClient, BackendEvent, BackendEventLoop, Capabilities,
+	DisconnectInitiator, Pending, PublishSender, RequestQueue,
 };
 use crate::client::error::ConnectionEstablishmentError;
-use crate::connection::MqttConnection;
-use crate::connection_state::{ConnectionState, DisconnectReason};
+use crate::connection::{MqttConnection, ShutdownRequest};
+use crate::connection_state::{ConnectionState, DisconnectReason, transition};
 use crate::message_serializer::MessageSerializer;
-use crate::routing::subscription_manager::SubscriptionConfig;
+use crate::routing::subscription_manager::{Cleanup, SubscriptionConfig};
 use crate::routing::{SubscriptionManagerActor, SubscriptionManagerHandler};
 use crate::topic::{TopicError, TopicPatternPath};
 
@@ -29,11 +29,8 @@ use crate::topic::{TopicError, TopicPatternPath};
 /// Connection lifecycle is managed separately via `MqttConnection`.
 #[derive(Clone, Debug)]
 pub struct MqttClient<F> {
-	client: ActiveClient,
-	/// What this connection can do: the backend's tier-1 answer narrowed by the
-	/// requested options (DESIGN §4b). Computed once at connect — a second,
-	/// ad-hoc protocol bool alongside it is exactly how two sources of truth
-	/// drift apart.
+	publishes: PublishSender,
+	/// Available operations for the requested protocol and session policy.
 	capabilities: Capabilities,
 	subscription_manager_handler: SubscriptionManagerHandler<Bytes>,
 	serializer: F,
@@ -50,8 +47,16 @@ pub struct MqttClient<F> {
 /// `session_present` flag from its CONNACK (used to seed the initial
 /// `ConnectionState::Connected`).
 struct Established {
-	event_loop: ActiveEvents,
+	event_loop: BackendEventLoop,
 	session_present: bool,
+}
+
+/// Shutdown before CONNACK still needs the broker's session flag. Once
+/// draining starts the actor relinquishes its filters and cannot reconnect.
+enum Requests {
+	Open(Box<RequestQueue>),
+	WaitingForSession(ShutdownRequest, Pending),
+	Draining,
 }
 
 impl<F> MqttClient<F>
@@ -82,7 +87,7 @@ where
 				})?;
 		// These feed `tokio::sync::mpsc::channel`, which panics on 0. Reject 0
 		// here (a clean pre-connect error) instead of panicking after CONNACK.
-		// `event_loop_capacity` is deliberately not guarded: it feeds rumqttc's
+		// `event_loop_capacity` is deliberately not guarded: it feeds
 		// `flume::bounded`, where 0 is a valid rendezvous channel.
 		for (name, value) in [
 			(
@@ -100,20 +105,15 @@ where
 				)));
 			}
 		}
-		// Single construction point for the active backend.
-		let (client, new_event_loop) = ActiveBackend::connect(
+		let (client, new_event_loop) = BackendClient::connect(
 			&config.connection,
 			config.settings.event_loop_capacity,
 		)?;
-		let capabilities =
-			ActiveClient::static_capabilities().narrow_for(&config.connection);
+		let capabilities = Capabilities::for_connection(&config.connection);
 
 		let timeout_millis = config.settings.connection_timeout_millis;
 		let connection_timeout = Duration::from_millis(timeout_millis);
-		let Established {
-			event_loop: connected_event_loop,
-			session_present,
-		} = tokio::time::timeout(
+		let established = tokio::time::timeout(
 			connection_timeout,
 			Self::establish_connection(new_event_loop),
 		)
@@ -121,39 +121,69 @@ where
 		.map_err(|_| ConnectionEstablishmentError::Timeout { timeout_millis })?
 		.map_err(MqttClientError::ConnectionEstablishment)?;
 
-		let (controller, handler) = SubscriptionManagerActor::spawn(
-			client.clone(),
-			topic_path_cache_capacity,
-			config.settings.command_channel_capacity,
-			config.settings.unsubscribe_channel_capacity,
-		);
-
 		// Seed the connection-state channel from the bootstrap CONNACK. `connect`
 		// only returns after a successful CONNACK, so `Connected` is always the
 		// correct initial state.
-		let (state_tx, state_rx) =
-			watch::channel(ConnectionState::Connected { session_present });
+		let (state_tx, state_rx) = watch::channel(ConnectionState::Connected {
+			session_present: established.session_present,
+		});
 
-		// Spawn the event loop in a separate task to handle MQTT messages
-		// The event loop will terminate when it receives a Disconnect packet
+		let (publishes, subscriptions, queue) = RequestQueue::new(
+			client.clone(),
+			config.settings.event_loop_capacity,
+		);
+		let (controller, handler) = SubscriptionManagerActor::spawn(
+			subscriptions,
+			topic_path_cache_capacity,
+			config.settings.command_channel_capacity,
+			config.settings.unsubscribe_channel_capacity,
+			config.subscription_timeout,
+			state_rx.clone(),
+		);
+
+		let (shutdown_tx, shutdown_rx) = oneshot::channel();
+		let (abort_tx, abort_rx) = oneshot::channel();
 		let handler_clone = handler.clone();
 		let event_loop_handle = tokio::spawn(async move {
-			Self::run(connected_event_loop, handler_clone, state_tx).await;
+			let mut run = std::pin::pin!(Self::run(
+				established,
+				handler_clone,
+				state_tx.clone(),
+				config.subscription_timeout,
+				queue,
+				shutdown_rx,
+			));
+			tokio::select! {
+				biased;
+				reason = abort_rx => {
+					let reason = reason.unwrap_or(DisconnectReason::Aborted);
+					transition(&state_tx, ConnectionState::Disconnected {
+						reason: reason.clone(),
+					});
+					reason
+				}
+				reason = &mut run => reason,
+			}
 		});
 		let fresh_client = Self {
-			client: client.clone(),
+			publishes,
 			capabilities,
-			subscription_manager_handler: handler.clone(),
+			subscription_manager_handler: handler,
 			serializer: F::default(),
 			state_rx,
 		};
-		let connection =
-			MqttConnection::new(client, controller, event_loop_handle);
+		let connection = MqttConnection::new(
+			client,
+			controller,
+			event_loop_handle,
+			shutdown_tx,
+			abort_tx,
+		);
 		Ok((fresh_client, connection))
 	}
 
 	async fn establish_connection(
-		mut event_loop: ActiveEvents,
+		mut event_loop: BackendEventLoop,
 	) -> Result<Established, ConnectionEstablishmentError> {
 		loop {
 			match event_loop.poll().await {
@@ -196,10 +226,13 @@ where
 	/// Main event loop that processes MQTT messages and handles graceful shutdown
 	/// The loop terminates naturally when receiving a Disconnect packet (Incoming or Outgoing)
 	async fn run(
-		mut event_loop: ActiveEvents,
+		established: Established,
 		subscription_manager: SubscriptionManagerHandler<Bytes>,
 		state_tx: watch::Sender<ConnectionState>,
-	) {
+		subscription_timeout: Duration,
+		queue: RequestQueue,
+		mut shutdown: oneshot::Receiver<ShutdownRequest>,
+	) -> DisconnectReason {
 		// Two distinct counters, deliberately NOT merged:
 		//  - `error_count` drives the exponential backoff and the
 		//    `MAX_CONSECUTIVE_ERRORS` termination. It resets only on real
@@ -216,42 +249,102 @@ where
 		const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(100);
 		const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
-		// Main processing loop - continues until Disconnect packet is received.
-		// Each `break` yields the terminal `DisconnectReason`, published once
-		// after the loop (single exit point, mirroring the single cleanup trigger).
-		// State publishes are best-effort: `send` only errors once every
-		// `MqttClient` (holding a receiver) is dropped.
-		let reason = loop {
-			match event_loop.poll().await {
-				| Ok(BackendEvent::Connected {
-					session_present: false,
-				}) => {
-					info!(
-						"MQTT reconnected without session, resubscribing to \
-						 all topics"
-					);
-					reconnect_attempt = 0;
-					let _ = subscription_manager
-						.resubscribe_all()
-						.await
-						.inspect_err(|err| {
-							error!(error = ?err, "Failed to resubscribe to topics");
-						});
-					let _ = state_tx.send(ConnectionState::Connected {
-						session_present: false,
-					});
+		// A persistent session may resume mid-restoration. Keep its tracked
+		// notices across transport errors, but only release publishers after
+		// both a new CONNACK and all outstanding SUBACKs.
+		let mut restoring = None;
+		let mut deadline = None;
+		let mut event_loop = established.event_loop;
+		let mut session = Some(established.session_present);
+		let mut requests = Requests::Open(Box::new(queue));
+		let mut backoff = None;
+		let mut epoch = 0;
+		let reason = 'events: loop {
+			let delay = backoff.take();
+			let mut poll = std::pin::pin!(async {
+				if let Some(delay) = delay {
+					time::sleep(delay).await;
 				}
-				| Ok(BackendEvent::Connected {
-					session_present: true,
-				}) => {
-					info!(
-						"MQTT reconnected with session preserved, \
-						 subscriptions maintained by broker"
-					);
+				event_loop.poll().await
+			});
+			// Never cancel a backend poll to process shutdown or a SUBACK.
+			let event = loop {
+				let admission = if restoring.is_some() {
+					Admission::Restoring(epoch)
+				} else {
+					Admission::Ready
+				};
+				tokio::select! {
+					biased;
+					Ok(reply) = &mut shutdown,
+						if matches!(requests, Requests::Open(_)) => {
+						restoring = None;
+						deadline = None;
+						if let Requests::Open(queue) = requests {
+							let pending = queue.finish();
+							requests = if session.is_some() {
+								let cleanup = Cleanup::Unsubscribe;
+								let _ = reply.send((pending, cleanup));
+								Requests::Draining
+							} else {
+								Requests::WaitingForSession(reply, pending)
+							};
+						}
+					}
+					_ = wait_if_present(&mut deadline) => {
+						break 'events DisconnectReason::ResubscribeFailed;
+					}
+					result = wait_if_present(&mut restoring), if session.is_some() => {
+						if let Err(err) = result {
+							error!(?err, "Failed to restore subscriptions");
+							break 'events DisconnectReason::ResubscribeFailed;
+						}
+						restoring = None;
+						deadline = None;
+						transition(&state_tx, ConnectionState::Connected {
+							session_present: session.expect("received CONNACK"),
+						});
+					}
+					event = async {
+						match &mut requests {
+							Requests::Open(queue) if session.is_some() => {
+								queue.drive(poll.as_mut(), admission).await
+							}
+							_ => poll.as_mut().await,
+						}
+					} => break event,
+				}
+			};
+			match event {
+				| Ok(BackendEvent::Connected { session_present }) => {
 					reconnect_attempt = 0;
-					let _ = state_tx.send(ConnectionState::Connected {
-						session_present: true,
-					});
+					session = Some(session_present);
+					if let Requests::WaitingForSession(reply, pending) =
+						requests
+					{
+						let cleanup = if session_present {
+							Cleanup::Unsubscribe
+						} else {
+							Cleanup::Local
+						};
+						let _ = reply.send((pending, cleanup));
+						requests = Requests::Draining;
+						continue;
+					}
+					if !session_present {
+						epoch += 1;
+						deadline.get_or_insert_with(|| {
+							Box::pin(time::sleep(subscription_timeout))
+						});
+						restoring = Some(Box::pin(
+							subscription_manager.resubscribe_all(epoch),
+						));
+					} else if restoring.is_none() {
+						transition(
+							&state_tx,
+							ConnectionState::Connected { session_present },
+						);
+					}
 				}
 				| Ok(BackendEvent::Message {
 					topic,
@@ -264,11 +357,15 @@ where
 
 					debug!(topic = %topic, payload_size = payload.len(), "Received MQTT message");
 
-					if let Err(err) = subscription_manager
-						.dispatch_incoming_message(topic, meta, payload)
-						.await
-					{
-						error!(error = ?err, "Failed to send data to subscription manager");
+					let dispatch = subscription_manager
+						.dispatch_incoming_message(topic, meta, payload);
+					tokio::select! {
+						_ = wait_if_present(&mut deadline) => {
+							break DisconnectReason::ResubscribeFailed;
+						}
+						result = dispatch => if let Err(err) = result {
+							debug!(%err, "Subscription manager closed");
+						}
 					}
 				}
 				| Ok(BackendEvent::Disconnected {
@@ -296,21 +393,24 @@ where
 					// A SUBACK is a successful poll: reset both counters.
 					error_count = 0;
 					reconnect_attempt = 0;
-					// The broker rejected one or more filters. We cannot say WHICH
-					// `subscribe()` they belong to (§3a: a SUBACK is not
-					// correlatable to a request in 0.4), so surface an honest
-					// connection-level warning rather than a per-subscriber error.
-					// Fires on both the initial subscribe and the resubscribe path.
 					if !failures.is_empty() {
 						warn!(
 							?failures,
-							"broker rejected one or more subscription filters \
-							 (SUBACK); not correlatable to a specific \
-							 subscribe() in 0.4"
+							"Broker rejected subscription filters"
 						);
 					}
 				}
+				| Err(err) if err.is_disconnect_timeout() => {
+					break DisconnectReason::ShutdownTimeout;
+				}
+				| Err(err) if matches!(requests, Requests::Draining) => {
+					// rumqttc-next clears the disconnect barrier on transport
+					// loss. A replacement socket cannot complete that drain.
+					warn!(%err, "Connection lost during graceful shutdown");
+					break DisconnectReason::ShutdownInterrupted;
+				}
 				| Err(err) => {
+					session = None;
 					error_count += 1;
 					reconnect_attempt += 1;
 					error!(error_count = error_count, error = %err, "MQTT event loop error");
@@ -327,9 +427,12 @@ where
 						};
 					}
 
-					let _ = state_tx.send(ConnectionState::Reconnecting {
-						attempt: reconnect_attempt,
-					});
+					transition(
+						&state_tx,
+						ConnectionState::Reconnecting {
+							attempt: reconnect_attempt,
+						},
+					);
 
 					// Exponential backoff with jitter
 					let delay = INITIAL_RETRY_DELAY
@@ -337,24 +440,23 @@ where
 					let delay = delay.min(MAX_RETRY_DELAY);
 
 					warn!(delay = ?delay, error_count = error_count, "Retrying MQTT connection");
-					time::sleep(delay).await;
+					backoff = Some(delay);
 				}
 			}
 		};
-		info!("MQTT event loop terminated gracefully");
-		// Event loop naturally terminated after receiving Disconnect packet
-		// This ensures all MQTT messages were properly processed before shutdown
-
-		// Publish the terminal state BEFORE closing the message streams, so a
-		// task watching `connection_state()` can react before its `receive()`
-		// starts yielding `None`.
-		let _ = state_tx.send(ConnectionState::Disconnected { reason });
-
-		// Terminal death (any of the three break paths above) must close the
-		// subscriber channels, otherwise every consumer parks on `receive().await`
-		// forever. On explicit `MqttConnection::shutdown()` the controller already
-		// tore the actor down, so this is a harmless no-op on a closed channel.
+		info!(?reason, "MQTT event loop terminated");
+		transition(
+			&state_tx,
+			ConnectionState::Disconnected {
+				reason: reason.clone(),
+			},
+		);
+		// Close request channels before asking the actor to clean up. It
+		// may itself be waiting for space in the control queue.
+		drop(requests);
+		drop(event_loop);
 		subscription_manager.shutdown().await;
+		reason
 	}
 
 	/// Create typed publisher for specific topic.
@@ -371,13 +473,15 @@ where
 		//Add type illegal topic
 		validate_mqtt_topic(topic.as_str())?;
 		Ok(MqttPublisher::new(
-			self.client.clone(),
+			self.publishes.clone(),
+			self.capabilities.publish_properties,
 			self.serializer.clone(),
 			topic,
 		))
 	}
 
-	/// Subscribe to topic pattern with default configuration.
+	/// Subscribe and wait for broker acceptance before returning.
+	/// Subscribers sharing a filter share its acknowledgement.
 	///
 	/// Supports MQTT wildcards: `+` (single level), `#` (multi-level).
 	pub async fn subscribe<T>(
@@ -405,11 +509,7 @@ where
 		//TP::Error: Into<MqttClientError>
 	{
 		let topic_pattern = topic.try_into().map_err(Into::into)?;
-		// v5 fail-fast at the single subscribe funnel: a non-default MQTT 5
-		// subscribe option on a v4 connection is a typed capability error the
-		// user can match on, rather than the actor-flattened `SubscribeFailed`
-		// the deeper `subscribe_raw` backstop would surface. Mirrors the RPC
-		// setup gate.
+		// Surface a typed capability error before queueing the subscription.
 		self.capabilities
 			.check_subscribe(&config.subscribe_options)?;
 		let subscriber = self
@@ -428,17 +528,8 @@ where
 	/// `Clone` the returned handle to share it; calling `rpc()` again opens a
 	/// second subscription and dispatch task.
 	///
-	/// # Diagnosing "every call times out"
-	///
-	/// All calls on this caller share one response-topic subscription
-	/// (`rpc/reply/{instance_id}`, or the prefix you set via [`RpcOptions`]). If
-	/// the broker *rejects* that SUBSCRIBE — most often a broker ACL that forbids
-	/// the `rpc/reply/*` namespace — there is no direct error here; instead **every**
-	/// call subsequently times out. The only signal is the connection-level
-	/// `SubAckObserved` `warn!`. So if all RPC calls start timing out at once,
-	/// check the broker ACLs on the reply topic (and that log line) before
-	/// suspecting the responder. Addressable per-subscription ack correlation,
-	/// which would surface this rejection directly, is roadmap "Track B".
+	/// Returns after the broker accepts the response subscription. A
+	/// rejected SUBACK or subscription timeout fails setup directly.
 	pub async fn rpc(&self) -> Result<MqttRpcCaller<F>, MqttClientError> {
 		self.rpc_with(RpcOptions::default()).await
 	}
@@ -553,7 +644,7 @@ impl<F> MqttClient<F> {
 		S: Clone + Send + Sync + 'static,
 	{
 		MqttClient {
-			client: self.client.clone(),
+			publishes: self.publishes.clone(),
 			// Same connection, so the same capabilities.
 			capabilities: self.capabilities,
 			subscription_manager_handler: self
@@ -604,6 +695,16 @@ impl<F> MqttClient<F> {
 	/// override the serializer decode via `S::default()` instead.
 	pub(crate) fn serializer(&self) -> &F {
 		&self.serializer
+	}
+}
+
+/// Disable a select branch while its timer or restoration is absent.
+async fn wait_if_present<F: Future + Unpin>(
+	future: &mut Option<F>,
+) -> F::Output {
+	match future {
+		| Some(future) => future.await,
+		| None => std::future::pending().await,
 	}
 }
 

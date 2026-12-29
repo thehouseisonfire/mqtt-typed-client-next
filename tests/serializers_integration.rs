@@ -128,10 +128,6 @@ where
 						 cycle",
 					);
 
-					// Small delay to ensure subscription is ready
-					tokio::time::sleep(tokio::time::Duration::from_millis(200))
-						.await;
-
 					// Publish test message
 					let message = TestMessage {
 						text: format!("Integration test for {name}"),

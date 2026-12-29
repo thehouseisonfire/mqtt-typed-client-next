@@ -1,4 +1,4 @@
-//! Mapping from an inbound v5 PUBLISH's `rumqttc` properties onto [`Mqtt5Meta`].
+//! Mapping from an inbound v5 PUBLISH's `rumqttc-next` properties onto [`Mqtt5Meta`].
 //!
 //! A free function rather than an inherent method: see `error.rs` for why the
 //! facade types must not carry per-backend constructors.

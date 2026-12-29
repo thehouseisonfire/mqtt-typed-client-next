@@ -1,4 +1,4 @@
-//! Mappings from `rumqttc`'s SUBACK reason codes onto [`SubReasonCode`].
+//! Mappings from `rumqttc-next`'s SUBACK reason codes onto [`SubReasonCode`].
 //!
 //! Free functions rather than inherent methods: see `error.rs` for why the
 //! facade types must not carry per-backend constructors.

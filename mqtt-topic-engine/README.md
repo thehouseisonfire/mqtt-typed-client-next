@@ -42,7 +42,7 @@ Zero-dependency (by default) topic pattern parser, matcher, and router for MQTT 
 - **Modular Design** - Enable only the features you need for minimal binary size
 - **Well Tested** - Comprehensive test suite with 100+ tests covering edge cases
 - **Lightweight** - Minimal dependencies, optimized for embedded and performance-critical applications
-- **MQTT Client Agnostic** - Works with any MQTT client library (rumqttc, paho-mqtt, ntex-mqtt, etc.)
+- **MQTT Client Agnostic** - Works with any MQTT client library (rumqttc-next, paho-mqtt, ntex-mqtt, etc.)
 
 ## Installation
 
@@ -61,7 +61,7 @@ mqtt-topic-engine = "0.2"
 The library is highly modular with optional features:
 
 ```toml
-# Default: all features enabled
+# Default: routing and LRU caching
 mqtt-topic-engine = "0.2"
 
 # Minimal: only pattern matching and validation
@@ -74,7 +74,7 @@ mqtt-topic-engine = { version = "0.2", default-features = false, features = ["ro
 mqtt-topic-engine = { version = "0.2", default-features = false, features = ["lru-cache"] }
 
 # With specific MQTT client integration
-mqtt-topic-engine = { version = "0.2", features = ["rumqttc"] }
+mqtt-topic-engine = { version = "0.2", features = ["rumqttc-next"] }
 mqtt-topic-engine = { version = "0.2", features = ["paho-mqtt"] }
 mqtt-topic-engine = { version = "0.2", features = ["ntex-mqtt"] }
 ```
@@ -85,7 +85,7 @@ mqtt-topic-engine = { version = "0.2", features = ["ntex-mqtt"] }
 |---------|-------------|----------|
 | `router` | Topic routing with `TopicRouter` and `TopicMatcher` | Yes |
 | `lru-cache` | LRU caching for pattern matching results | Yes |
-| `rumqttc` | Integration with rumqttc MQTT client (QoS conversion) | No |
+| `rumqttc-next` | Shared MQTT 3.1.1 and MQTT 5 QoS conversions | No |
 | `paho-mqtt` | QoS conversion for paho-mqtt 0.14 | No |
 | `ntex-mqtt` | QoS conversion for ntex-mqtt 10 | No |
 
@@ -473,7 +473,7 @@ assert_eq!(to_resubscribe.get("sensors/+/data").copied(), Some(QoS::ExactlyOnce)
 assert_eq!(to_resubscribe.get("alerts/#").copied(), Some(QoS::AtLeastOnce));
 
 for (topic_pattern, qos) in &to_resubscribe {
-    // client.subscribe(topic_pattern.as_ref(), (*qos).to_rumqttc()).await?;
+    // client.subscribe(topic_pattern.as_ref(), (*qos).into()).await?;
     let _ = (topic_pattern, qos);
 }
 # Ok(())
@@ -482,57 +482,40 @@ for (topic_pattern, qos) in &to_resubscribe {
 
 ### Integration with MQTT Clients
 
-#### With rumqttc
+#### With rumqttc-next
+
+Enable `rumqttc-next` on the engine to convert QoS in both directions.
+Both protocol clients share the QoS type from `mqttbytes-core-next`.
+For MQTT 3.1.1, give the client package an explicit Cargo alias.
+
+```toml
+rumqttc_v4_next = { package = "rumqttc-v4-next", version = "0.35" }
+```
 
 ```rust,ignore
-use mqtt_topic_engine::{TopicRouter, TopicPatternPath, TopicPath, CacheStrategy};
-use rumqttc::{AsyncClient, MqttOptions, QoS, Event, Packet};
+use mqtt_topic_engine::{CacheStrategy, TopicPath, TopicPatternPath, TopicRouter};
+use rumqttc_v4_next::{AsyncClient, Broker, Event, MqttOptions, Packet, QoS};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Setup MQTT client
-    let mqtt_options = MqttOptions::new("test-client", "broker.hivemq.com", 1883);
-    let (client, mut eventloop) = AsyncClient::new(mqtt_options, 10);
-    
-    // Setup topic router
-    let mut router = TopicRouter::<String>::new();
-    
-    // Add subscription with automatic broker subscription
+    let options = MqttOptions::new("test-client", Broker::tcp("localhost", 1883));
+    let (client, mut events) = AsyncClient::builder(options).capacity(10).try_build()?;
+    let mut router = TopicRouter::new();
     let pattern = TopicPatternPath::new_from_string("sensors/+/data", CacheStrategy::NoCache)?;
-    let (needs_subscribe, _sub_id) = router.add_subscription(
-        pattern.clone(),
-        QoS::AtLeastOnce,
-        "sensor_handler".to_string()
-    );
-    
-    if needs_subscribe {
-        client.subscribe(pattern.mqtt_pattern().as_ref(), QoS::AtLeastOnce).await?;
+    let qos = QoS::AtLeastOnce;
+    let (subscribe, _) = router.add_subscription(pattern.clone(), qos, "sensor_handler");
+    if subscribe {
+        client.subscribe(pattern.mqtt_pattern().as_str(), qos).await?;
     }
-    
-    // Handle incoming messages
+
     loop {
-        match eventloop.poll().await {
-            Ok(Event::Incoming(Packet::Publish(publish))) => {
-                let topic = TopicPath::new(publish.topic.as_str())?;
-                let subscribers = router.get_subscribers(&topic);
-                
-                for (_sub_id, (pattern, _qos), handler) in subscribers {
-                    println!("Handler '{}' received message on pattern: {}", 
-                        handler, pattern.topic_pattern());
-                    
-                    // Route to appropriate handler
-                    // process_message(handler, &publish.payload);
-                }
-            }
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("Error: {:?}", e);
-                break;
+        if let Event::Incoming(Packet::Publish(publish)) = events.poll().await? {
+            let topic = TopicPath::new(std::str::from_utf8(&publish.topic)?)?;
+            for (_, _, handler) in router.get_subscribers(&topic) {
+                println!("{handler} received {:?}", publish.payload);
             }
         }
     }
-    
-    Ok(())
 }
 ```
 
@@ -731,14 +714,14 @@ Topic engine is designed for high-performance applications:
 The library includes its own QoS type and provides optional integration with popular MQTT clients through seamless QoS type conversions:
 
 **Supported MQTT clients:**
-- **rumqttc** - Enable with `features = ["rumqttc"]`
+- **rumqttc-next** - Enable with `features = ["rumqttc-next"]`
 - **paho-mqtt** - Enable with `features = ["paho-mqtt"]`
 - **ntex-mqtt** - Enable with `features = ["ntex-mqtt"]`
 - **Zero-dependency** - Works standalone without any MQTT client (default)
 
 ```toml
-# With rumqttc integration
-mqtt-topic-engine = { version = "0.2", features = ["rumqttc"] }
+# With rumqttc-next integration
+mqtt-topic-engine = { version = "0.2", features = ["rumqttc-next"] }
 
 # With paho-mqtt integration
 mqtt-topic-engine = { version = "0.2", features = ["paho-mqtt"] }
@@ -760,8 +743,8 @@ When MQTT client integration features are enabled, the library provides automati
 use mqtt_topic_engine::QoS;
 
 // From client-specific QoS to mqtt-topic-engine QoS
-#[cfg(feature = "rumqttc")]
-let qos: QoS = rumqttc::QoS::AtLeastOnce.into();
+#[cfg(feature = "rumqttc-next")]
+let qos: QoS = rumqttc_v4_next::QoS::AtLeastOnce.into();
 
 #[cfg(feature = "paho-mqtt")]
 let qos: QoS = paho_mqtt::QoS::AtLeastOnce.into();
@@ -772,8 +755,8 @@ let qos: QoS = ntex_mqtt::QoS::AtLeastOnce.into();
 // To client-specific QoS from mqtt-topic-engine QoS
 let engine_qos = QoS::AtLeastOnce;
 
-#[cfg(feature = "rumqttc")]
-let rumqttc_qos: rumqttc::QoS = engine_qos.to_rumqttc();
+#[cfg(feature = "rumqttc-next")]
+let rumqttc_qos: rumqttc_v4_next::QoS = engine_qos.into();
 
 #[cfg(feature = "paho-mqtt")]
 let paho_qos: paho_mqtt::QoS = engine_qos.to_paho_mqtt();
@@ -797,11 +780,11 @@ inside a full client or broker rather than offered as a reusable building block:
   topic tree for MQTT routing, and the closest standalone equivalent. This engine
   adds named-parameter extraction, pluggable LRU caching, a typed `QoS` with
   conversions to/from popular clients, and a zero-dependency embedded mode.
-- The matching built into full clients and brokers (e.g. **rumqttc**, **ntex-mqtt**) —
+- The matching built into full clients and brokers (e.g. **rumqttc-next**, **ntex-mqtt**) —
   reach for those when you don't need a reusable, client-agnostic matcher.
 
 Choose `mqtt-topic-engine` when you want MQTT wildcard matching with parameter
-extraction as a small, client-agnostic component — usable with rumqttc, paho-mqtt,
+extraction as a small, client-agnostic component — usable with rumqttc-next, paho-mqtt,
 ntex-mqtt, or no MQTT client at all.
 
 ## Contributing
@@ -820,5 +803,5 @@ at your option.
 ## See Also
 
 - [mqtt-typed-client](https://github.com/holovskyi/mqtt-typed-client) - Type-safe MQTT client using this engine
-- [rumqttc](https://github.com/bytebeamio/rumqtt) - Async MQTT client for Rust
+- [rumqttc-next](https://github.com/thehouseisonfire/rumqtt) - Async MQTT client for Rust
 - [MQTT Specification](https://mqtt.org/) - Official MQTT protocol documentation

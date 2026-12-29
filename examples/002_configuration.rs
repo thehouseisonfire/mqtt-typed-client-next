@@ -97,9 +97,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		.with_qos(QoS::AtLeastOnce) // QoS 1: Guaranteed delivery (at least once)
 		.with_retain(true); // Store last message for new subscribers
 
-	// Small delay to ensure subscription is ready
-	tokio::time::sleep(Duration::from_millis(100)).await;
-
 	// === 5. PUBLISH TEMPERATURE DATA ===
 	let reading = TemperatureReading { temperature: 22.5 };
 	let _ = publisher.publish(&reading).await?;

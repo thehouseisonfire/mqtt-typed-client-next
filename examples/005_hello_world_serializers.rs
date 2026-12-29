@@ -95,8 +95,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut subscriber = topic_client.subscribe().await?;
 	println!("Subscribed to: greetings/+/+");
 
-	tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-
 	let message = Message {
 		text: "Hello world!".to_string(),
 		timestamp: std::time::SystemTime::now()

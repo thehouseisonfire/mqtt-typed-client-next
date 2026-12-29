@@ -70,8 +70,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut subscriber = topic_client.subscribe().await?;
 	println!("Subscribed to: sensors/+/reading");
 
-	tokio::time::sleep(Duration::from_millis(500)).await;
-
 	// Attach MQTT 5 properties to this publish. Each is optional; set only what
 	// the message needs. A plain `publish(..)` would send none of these.
 	let options = PublishOptions::builder()

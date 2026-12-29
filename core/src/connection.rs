@@ -1,85 +1,142 @@
-//! MQTT connection management module
-//!
-//! This module provides the connection lifecycle management separated from
-//! the main client interface for cleaner API separation.
+//! MQTT connection lifecycle management.
 
-use tracing::{error, warn};
+use std::time::Duration;
 
-use crate::backend::{ActiveClient, MqttBackend};
+use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
+use tracing::warn;
+
+use crate::MqttClientError;
+use crate::backend::{BackendClient, Pending};
+use crate::client::error::ClientOperationError;
+use crate::connection_state::DisconnectReason;
 use crate::routing::SubscriptionManagerController;
+use crate::routing::subscription_manager::Cleanup;
 
-/// MQTT connection handle for lifecycle management
-///
-/// This type manages the connection lifecycle and provides graceful shutdown.
-/// It should be kept alive for the duration of the MQTT session.
+pub(crate) type ShutdownRequest = oneshot::Sender<(Pending, Cleanup)>;
+
+/// Owns the MQTT session. Call [`Self::shutdown`] before dropping it.
+/// Dropping this handle or cancelling shutdown aborts both background tasks
+/// and may discard pending messages.
 pub struct MqttConnection {
-	client: ActiveClient,
-	subscription_manager_controller: Option<SubscriptionManagerController>,
-	event_loop_handle: Option<tokio::task::JoinHandle<()>>,
+	client: BackendClient,
+	controller: SubscriptionManagerController,
+	event_loop: JoinHandle<DisconnectReason>,
+	shutdown: Option<oneshot::Sender<ShutdownRequest>>,
+	abort: Option<oneshot::Sender<DisconnectReason>>,
+	finished: bool,
 }
 
 impl MqttConnection {
-	/// Create a new connection handle
 	pub(crate) fn new(
-		client: ActiveClient,
-		subscription_manager_controller: SubscriptionManagerController,
-		event_loop_handle: tokio::task::JoinHandle<()>,
+		client: BackendClient,
+		controller: SubscriptionManagerController,
+		event_loop: JoinHandle<DisconnectReason>,
+		shutdown: oneshot::Sender<ShutdownRequest>,
+		abort: oneshot::Sender<DisconnectReason>,
 	) -> Self {
 		Self {
 			client,
-			subscription_manager_controller: Some(
-				subscription_manager_controller,
-			),
-			event_loop_handle: Some(event_loop_handle),
+			controller,
+			event_loop,
+			shutdown: Some(shutdown),
+			abort: Some(abort),
+			finished: false,
 		}
 	}
 
-	/// Gracefully shutdown the MQTT connection by:
-	/// 1. Shutting down subscription manager (sends unsubscribe commands for all topics)
-	/// 2. Sending MQTT Disconnect packet (triggers event loop termination)
-	/// 3. Waiting for event loop to finish processing
-	pub async fn shutdown(mut self) -> Result<(), crate::MqttClientError> {
-		// Step 1: Shutdown subscription manager first to clean up subscriptions
-		// This will send unsubscribe commands to the broker for all active topics
-		if let Some(controller) = self.subscription_manager_controller.take() {
-			// Ensure we have a controller to shutdown
-			if let Err(e) = controller.shutdown().await {
-				warn!(error = %e, "Failed to shutdown subscription manager");
+	/// Stop accepting publishes, drain outstanding messages and disconnect.
+	/// The entire shutdown has a five-second deadline. To change the deadline,
+	/// use [`Self::shutdown_with_timeout`].
+	pub async fn shutdown(self) -> Result<(), MqttClientError> {
+		self.shutdown_with_timeout(Duration::from_secs(5)).await
+	}
+
+	/// Gracefully shut down within a single time budget.
+	///
+	/// Waits for QoS 0 flushes, QoS 1 PUBACKs and QoS 2 PUBCOMPs, even for
+	/// dropped receipts. Publishers still waiting for backend capacity
+	/// receive a closed-channel error. During reconnect, shutdown skips
+	/// restoration and removes filters only if the broker resumed the session.
+	/// Transport loss after draining begins returns
+	/// [`MqttClientError::ShutdownInterrupted`]. Exceeding the deadline
+	/// returns [`MqttClientError::ShutdownTimeout`]. In either case the
+	/// session ends and some messages may remain undelivered.
+	pub async fn shutdown_with_timeout(
+		mut self,
+		timeout: Duration,
+	) -> Result<(), MqttClientError> {
+		let started = Instant::now();
+		let shutdown = tokio::time::timeout(timeout, async {
+			// Stop admission and restoration before closing the actor it uses.
+			let (reply, pending) = oneshot::channel();
+			self.shutdown
+				.take()
+				.expect("only one shutdown")
+				.send(reply)
+				.map_err(|_| MqttClientError::ShutdownInterrupted)?;
+			let (pending, cleanup) = pending
+				.await
+				.map_err(|_| MqttClientError::ShutdownInterrupted)?;
+			let (publishes, actor) = tokio::join!(
+				pending.drain(),
+				self.controller.shutdown(cleanup)
+			);
+			// A transport failure may already have terminated the event loop
+			// while the actor was handing off its final UNSUBSCRIBE.
+			self.client
+				.disconnect(timeout.saturating_sub(started.elapsed()))
+				.await
+				.map_err(|err| match err {
+					| MqttClientError::ClientOperation(
+						ClientOperationError::RequestChannelClosed,
+					) => MqttClientError::ShutdownInterrupted,
+					| other => other,
+				})?;
+			let reason = (&mut self.event_loop)
+				.await
+				.map_err(|_| MqttClientError::ShutdownInterrupted)?;
+			match reason {
+				| DisconnectReason::CleanShutdown => {
+					actor.map_err(|_| MqttClientError::ShutdownInterrupted)?;
+					publishes
+				}
+				| DisconnectReason::ShutdownTimeout => {
+					Err(MqttClientError::ShutdownTimeout)
+				}
+				| _ => Err(MqttClientError::ShutdownInterrupted),
 			}
-		} else {
-			warn!("No subscription manager controller available for shutdown");
-		}
+		})
+		.await;
 
-		// Step 2: Send Disconnect packet to MQTT broker
-		// This will cause the event loop to receive Outgoing(Disconnect) and break
-		if let Err(e) = self.client.disconnect().await {
-			warn!(error = %e, "Failed to disconnect MQTT client");
-		}
-
-		// Step 3: Wait for event loop to terminate naturally after processing Disconnect
-		if let Some(handle) = self.event_loop_handle.take() {
-			// Ensure we have a handle to wait on
-			if let Err(e) = handle.await {
-				warn!(error = %e, "Event loop task failed");
+		let result = match shutdown {
+			| Ok(result) => result,
+			| Err(_) => {
+				self.abort(DisconnectReason::ShutdownTimeout);
+				let _ = (&mut self.event_loop).await;
+				Err(MqttClientError::ShutdownTimeout)
 			}
-		} else {
-			warn!("No event loop handle available to await");
-		}
+		};
+		self.finished = true;
+		result
+	}
 
-		Ok(())
+	fn abort(&mut self, reason: DisconnectReason) {
+		// The event loop owns the state transition. Drop can run while the
+		// caller holds a watch::Ref, so it must never take the write lock.
+		if let Some(abort) = self.abort.take() {
+			let _ = abort.send(reason);
+		}
+		self.controller.abort();
 	}
 }
 
-// implement Drop for MqttConnection to ensure graceful shutdown
 impl Drop for MqttConnection {
 	fn drop(&mut self) {
-		if self.subscription_manager_controller.is_some()
-			|| self.event_loop_handle.is_some()
-		{
-			error!(
-				"MqttConnection dropped without calling shutdown(). Please \
-				 call shutdown() and await its completion before dropping."
-			);
+		if !self.finished {
+			warn!("MQTT connection dropped before graceful shutdown completed");
 		}
+		// Dropping a JoinHandle detaches the task. Explicitly abort any work
+		// left on timeout, cancellation or an early error.
+		self.abort(DisconnectReason::Aborted);
 	}
 }

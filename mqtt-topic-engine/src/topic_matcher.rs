@@ -149,7 +149,8 @@ impl<T: Default + Len> TopicMatcherNode<T> {
 		current_node.exact_match_data.get_or_insert_with(T::default)
 	}
 
-	/// Finds or creates a subscription data entry matching the given topic pattern
+	/// Update the matching entry and prune empty descendants. Returns whether
+	/// this node is empty, including all its children.
 	pub fn update_node<F>(
 		&mut self,
 		topic_path: &[TopicPatternItem],

@@ -1,6 +1,7 @@
 # MQTT Typed Client vs rumqttc: Detailed Comparison
 
-This document provides a comprehensive comparison between `mqtt-typed-client` and the underlying `rumqttc` library, highlighting the advantages of the type-safe, high-level approach.
+This guide compares direct use of upstream `rumqttc` with the typed API of
+`mqtt-typed-client`. The typed client uses `rumqttc-next` internally.
 
 ## TL;DR
 
@@ -241,6 +242,5 @@ while let Some(event) = subscriber.receive().await {
 
 ## Conclusion
 
-`mqtt-typed-client` provides a high-level, type-safe abstraction over `rumqttc` that eliminates most boilerplate code while adding compile-time guarantees and automatic optimizations. For most MQTT applications, the type safety, reduced error potential, and improved developer experience make it the preferred choice over direct `rumqttc` usage.
-
-The underlying `rumqttc` library remains the solid foundation that powers `mqtt-typed-client`, and direct `rumqttc` usage is still appropriate for specialized use cases requiring full protocol control.
+Choose the typed client for automatic topic matching, routing and serialization.
+A low-level client gives you direct control over the event loop.

@@ -2,11 +2,12 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{
 	Receiver, Sender,
 	error::{SendError, TrySendError},
 };
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::{
 	routing::subscription_manager::MessageType, topic::SubscriptionId,
@@ -94,6 +95,7 @@ impl<M, E> ReceiveEvent<M, E> {
 pub struct Subscriber<T> {
 	receiver: Receiver<MessageType<T>>,
 	unsubscribe_tx: Option<Sender<SubscriptionId>>,
+	reap: Arc<Notify>,
 	id: SubscriptionId,
 	dropped_messages: Arc<AtomicU64>,
 	/// Cumulative drop count already reported to the consumer via `Lagged`.
@@ -105,12 +107,14 @@ impl<T> Subscriber<T> {
 	pub(crate) fn new(
 		receiver: Receiver<MessageType<T>>,
 		unsubscribe_tx: Sender<SubscriptionId>,
+		reap: Arc<Notify>,
 		id: SubscriptionId,
 		dropped_messages: Arc<AtomicU64>,
 	) -> Self {
 		Self {
 			receiver,
 			unsubscribe_tx: Some(unsubscribe_tx),
+			reap,
 			id,
 			dropped_messages,
 			last_seen_drops: 0,
@@ -165,8 +169,10 @@ impl<T> Subscriber<T> {
 	pub async fn unsubscribe(
 		mut self,
 	) -> Result<(), SendError<SubscriptionId>> {
-		if let Some(unsubscribe_tx) = self.unsubscribe_tx.take() {
-			unsubscribe_tx.send(self.id).await
+		if let Some(unsubscribe_tx) = &self.unsubscribe_tx {
+			unsubscribe_tx.send(self.id).await?;
+			self.unsubscribe_tx = None;
+			Ok(())
 		} else {
 			warn!(subscription_id = ?self.id, "Subscription already canceled");
 			Ok(())
@@ -196,25 +202,12 @@ impl<T> Subscriber<T> {
 
 impl<T> Drop for Subscriber<T> {
 	fn drop(&mut self) {
-		if let Some(unsubscribe_tx) = self.unsubscribe_tx.take() {
-			match unsubscribe_tx.try_send(self.id) {
-				| Ok(_) => {
-					debug!(
-						subscription_id = ?self.id,
-						"Subscription unsubscribed in Drop"
-					);
-				}
-				| Err(TrySendError::Closed(_)) => {
-					// The channel is closed, meaning the subscription manager has already
-					// processed the unsubscribe command, so we can just ignore this.
-				}
-				| Err(err) => {
-					warn!(
-						subscription_id = ?self.id,
-						error = ?err,
-							"Failed to unsubscribe in Drop"
-					);
-				}
+		if let Some(tx) = self.unsubscribe_tx.take() {
+			// Close before notifying so even a concurrent sweep sees this ID.
+			self.receiver.close();
+			if let Err(TrySendError::Full(_)) = tx.try_send(self.id) {
+				// Coalesce bursts without allocating an unbounded overflow queue.
+				self.reap.notify_one();
 			}
 		}
 	}

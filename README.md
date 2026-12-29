@@ -2,7 +2,7 @@
 
 # MQTT Typed Client
 
-A **type-safe async MQTT client** built on top of rumqttc
+A **type-safe async MQTT client** built on [rumqttc-next](https://github.com/thehouseisonfire/rumqtt)
 
 **Automatic topic routing and subscription management** with **compile-time guarantees**
 
@@ -21,10 +21,10 @@ them with `split('/')`, and deserialize payloads by hand — and the compiler
 can't help when you swap two segments or typo a prefix:
 
 ```rust,ignore
-// rumqttc: easy to get wrong, fails silently at runtime
+// rumqttc-next with manual topic construction
 let topic = format!("sensors/{}/{}/data", location, device_id); // swapped order? compiler shrugs
 let payload = serde_json::to_vec(&reading)?;
-client.publish(topic, QoS::AtLeastOnce, false, payload).await?;
+client.publish(topic, payload, PublishOptions::new(QoS::AtLeastOnce)).await?;
 ```
 
 With `mqtt-typed-client` the topic *is* a type. One derive turns the pattern into
@@ -38,16 +38,16 @@ struct SensorTopic { location: String, device_id: u32, payload: SensorReading }
 client.sensor_topic().publish("kitchen", 42, &reading).await?;
 ```
 
-The bigger win is on the receiving side. Every rumqttc app grows the same
-hand-written dispatch loop:
+On the receiving side, a low-level client leaves dispatch to your application.
 
 ```rust,ignore
-// rumqttc: one loop, all routing by hand
+// rumqttc-next with manual routing
 while let Ok(event) = eventloop.poll().await {
     if let Event::Incoming(Packet::Publish(p)) = event {
-        if p.topic.starts_with("sensors/") {
-            let parts: Vec<_> = p.topic.split('/').collect(); // parse, convert, dispatch...
-        } else if p.topic.starts_with("alerts/") {
+        let topic = std::str::from_utf8(&p.topic)?;
+        if topic.starts_with("sensors/") {
+            let parts: Vec<_> = topic.split('/').collect(); // parse, convert, dispatch...
+        } else if topic.starts_with("alerts/") {
             // more of the same...
         }
     }
@@ -161,6 +161,48 @@ async fn main() -> Result<()> {
 }
 ```
 
+## Subscription readiness and shutdown
+
+`subscribe().await` returns after a successful SUBACK. You can publish
+immediately. RPC setup also waits for the broker to accept the reply topic.
+Rejections report `SubscriptionError::Rejected` with the broker reason.
+Set the five-second setup timeout with
+`MqttClientConfig::with_subscription_timeout`.
+
+During a reconnect, new subscriptions and publishes wait for the current
+session to be ready. If a subscription is still waiting for queue space
+when a fresh session starts, the client retries it after restoration within
+the original setup timeout. The client restores the last QoS granted by the
+broker. A late SUBACK can change that grant even if the caller cancelled
+the upgrade. If a connection drops during restoration, pending
+acknowledgements still count toward the same setup deadline. A rejection
+or timeout during restoration ends the session with
+`DisconnectReason::ResubscribeFailed`.
+
+On MQTT 5, `Resume` and `ResumeFor` use session state held by the running
+event loop. If the broker resumes an old session for a newly constructed
+client, connect returns `ConnectionEstablishmentError::MissingSessionState`.
+Use `CleanPerConnection` to discard that broker session.
+
+A publish receipt confirms backend enqueueing. Delivery after a connection
+loss depends on whether the broker resumes the session.
+`connection.shutdown().await` stops new publishes across all client clones
+and waits for queued messages to flush (QoS 0) or complete their
+acknowledgement exchange (QoS 1 and 2).
+The five-second deadline includes subscription cleanup and disconnect.
+Use `connection.shutdown_with_timeout(Duration::from_secs(15)).await`
+to change it. A timeout ends the session with
+`MqttClientError::ShutdownTimeout` and delivery may be incomplete.
+If the transport fails once draining has begun, shutdown returns
+`MqttClientError::ShutdownInterrupted` and the connection reports
+`DisconnectReason::ShutdownInterrupted`. Some messages may be undelivered.
+Dropping the connection or cancelling shutdown aborts the session.
+Observers see `DisconnectReason::Aborted` unless the session already ended.
+
+MQTT 5 reads one packet per batch by default. Increasing the batch size
+through the unstable backend API can lose messages that arrive in the
+same batch as a broker DISCONNECT with rumqttc-next 0.35.
+
 ## MQTT 5
 
 Connect with protocol 5 to send MQTT 5 PUBLISH properties. MQTT 3.1.1 stays the
@@ -207,6 +249,12 @@ client.get_temp().serve(|req: GetTemp| async move {
     TempReply { value: read_sensor(&req.device_id).await }
 }).await?;
 ```
+
+The RPC timeout covers reconnection, publishing and waiting for the reply.
+The event loop checks that deadline before handing a request to the
+backend, even if the caller has not run its timeout handler yet. A request
+that expires in the client queue returns `RequestError::Timeout` without
+publishing. A request already accepted by the backend may still execute.
 
 Remote application errors are the reply type's own concern —
 `response = Result<Reply, MyError>` — distinct from `RequestError` (timeout /
@@ -267,7 +315,7 @@ they need no feature flag:
 Enable additional (feature-gated) serializers:
 ```toml
 [dependencies]
-mqtt-typed-client = { version = "0.4.0", features = ["messagepack", "cbor"] }
+mqtt-typed-client = { path = "../mqtt-typed-client", features = ["messagepack", "cbor"] }
 ```
 
 Custom serializers can be implemented by implementing the `MessageSerializer` trait.
@@ -421,39 +469,24 @@ Transport security and extras are opt-in via feature flags:
 | `websocket` | MQTT over WebSocket |
 | `proxy` | Connect through an HTTP/HTTPS proxy |
 
-(The 0.2 `rumqttc-*` feature names are gone as of 0.4, as 0.3 announced when it
-deprecated them. Use the names above; `rumqttc-url` has no successor — URL
-parsing is built in.)
-
 ## MQTT backend
 
-The MQTT stack underneath is chosen at compile time by a `backend-*` feature.
-Exactly one must be enabled — enabling none or both is a compile error with a
-message saying so.
+The client always uses [rumqttc-next](https://github.com/thehouseisonfire/rumqtt)
+0.35. MQTT 3.1.1 is the default. Set `ProtocolVersion::V5` or add
+`protocol=5` to the connection URL to use MQTT 5.
 
-| Feature | Backend |
-| --- | --- |
-| `backend-rumqttc` *(default)* | upstream [`rumqttc`](https://crates.io/crates/rumqttc) — the supported choice |
-| `backend-rumqttc-next` | the maintained [fork](https://github.com/thehouseisonfire/rumqtt) (`rumqttc-v4-next` / `rumqttc-v5-next`) — **experimental** |
-
-Since `backend-rumqttc` is a default feature, picking the other one means
-turning defaults off:
+When upgrading, remove any `backend-*` features from your manifest.
+Both protocols remain available with defaults disabled. For example,
+a JSON client with macros and plain TCP needs only these features.
 
 ```toml
-mqtt-typed-client = { version = "0.4.0", default-features = false,
-                      features = ["backend-rumqttc-next", "macros", "json"] }
+mqtt-typed-client = { path = "../mqtt-typed-client", default-features = false, features = ["macros", "json"] }
 ```
 
-The typed client API is the same either way — topics, publish, subscribe, RPC
-and options name no backend type. The one exception is the deliberate escape
-hatch: the semver-exempt `unstable-backend-api` surface has by definition the
-shape of whichever backend is selected. (`QoS::to_rumqttc()` /
-`to_rumqttc_v5()` / `From<rumqttc::QoS>` used to be a second exception, visible
-only under `backend-rumqttc`. They are no longer enabled by this crate under
-any backend — see the CHANGELOG for the one-line migration.) Beyond
-those, the fork's extra facilities (manual acks, publish tracking) are not yet
-reachable through this crate's API, so there is no reason to switch unless you
-are helping to exercise the second backend.
+The `unstable-backend-api` feature exposes `ConnectionOptions::backend_tweak`
+and the matching `backend::unstable::{rumqttc_v4_next, rumqttc_v5_next}`
+re-exports. This API is exempt from semver guarantees. The typed client
+does not yet expose manual acknowledgements or publish tracking.
 
 For custom TLS setups you can build the rustls config yourself. The crate
 re-exports the backend's `rustls` (version-matched, so you don't add a
@@ -521,16 +554,16 @@ async fn main() -> Result<()> {
 }
 ```
 
-## What mqtt-typed-client adds over rumqttc
+## What mqtt-typed-client adds over rumqttc-next
 
 **Publishing:**
 ```rust,ignore
-// rumqttc - manual topic construction and serialization
+// rumqttc-next with manual topic construction and serialization
 let sensor_id = "sensor001";
 let data = SensorData { temperature: 23.5 };
 let topic = format!("sensors/{}/temperature", sensor_id);
 let payload = serde_json::to_vec(&data)?;
-client.publish(topic, QoS::AtLeastOnce, false, payload).await?;
+client.publish(topic, payload, PublishOptions::new(QoS::AtLeastOnce)).await?;
 
 // mqtt-typed-client - type-safe, automatic  
 topic_client.publish(&sensor_id, &data).await?;
@@ -539,22 +572,17 @@ topic_client.publish(&sensor_id, &data).await?;
 **Subscribing with routing:** see [The problem](#the-problem) above. The
 `eventloop.poll()` dispatch loop is replaced by per-topic typed subscribers.
 
-**For a detailed comparison see:** [docs/COMPARISON_WITH_RUMQTTC.md](https://github.com/holovskyi/mqtt-typed-client/blob/main/docs/COMPARISON_WITH_RUMQTTC.md)
+See also the [comparison with upstream rumqttc](https://github.com/holovskyi/mqtt-typed-client/blob/main/docs/COMPARISON_WITH_RUMQTTC.md)
 
 ## Alternatives
 
-- **[rumqttc](https://github.com/bytebeamio/rumqtt)** — the async MQTT client this
-  crate builds on. Use it directly when you want full manual control over topics,
-  serialization, and the event loop.
+- **[rumqttc-next](https://github.com/thehouseisonfire/rumqtt)** provides the
+  underlying clients. Use them directly for manual control over topics,
+  serialization and the event loop.
 - **[paho-mqtt](https://crates.io/crates/paho-mqtt)** — Rust bindings to the Eclipse
   Paho C client; a fit when you need that mature C library or its feature set.
 - **[ntex-mqtt](https://crates.io/crates/ntex-mqtt)** — MQTT client and server built on
   the ntex framework; worth a look if you're already in that ecosystem or need a broker.
-
-Reach for `mqtt-typed-client` when you want typed topic routing and automatic
-(de)serialization on top of rumqttc, without hand-writing the dispatch layer.
-It is a layer over rumqttc, not a replacement: if your app handles one or two
-topics and you want to drive the event loop yourself, raw rumqttc is less machinery.
 
 ## License
 
@@ -583,6 +611,6 @@ For detailed API documentation, visit [docs.rs/mqtt-typed-client](https://docs.r
 
 ## See Also
 
-- [rumqttc](https://github.com/bytebeamio/rumqtt) - The underlying MQTT client library
+- [rumqttc-next](https://github.com/thehouseisonfire/rumqtt) - The underlying MQTT client library
 - [MQTT Protocol Specification](https://mqtt.org/) - Official MQTT documentation
 - [Rust Async Book](https://rust-lang.github.io/async-book/) - Guide to async Rust programming

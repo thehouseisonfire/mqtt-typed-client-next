@@ -16,7 +16,7 @@ readme = "README.md"
 # EXCLUDED — it links a native C library that the docs.rs builder lacks, so
 # all-features would fail. router + lru-cache (defaults) are documented too.
 [package.metadata.docs.rs]
-features = ["rumqttc", "ntex-mqtt"]
+features = ["rumqttc-next", "ntex-mqtt"]
 
 [dependencies]
 arcstr.workspace = true
@@ -24,7 +24,7 @@ arcstr.workspace = true
 smallvec = "1.16"
 lru = { workspace = true, optional = true }
 thiserror.workspace = true
-rumqttc = { workspace = true, optional = true }
+mqttbytes-core-next = { version = "0.35", optional = true }
 paho-mqtt = { version = "0.14", optional = true, default-features = false }
 # Optional interop with ntex-mqtt 10 requires Rust 1.97.
 ntex-mqtt = { version = "10", optional = true, default-features = false }
@@ -34,6 +34,6 @@ tracing.workspace = true
 default = ["router", "lru-cache"]
 router = []
 lru-cache = ["dep:lru"]
-rumqttc = ["dep:rumqttc"]
+rumqttc-next = ["dep:mqttbytes-core-next"]
 paho-mqtt = ["dep:paho-mqtt"]
 ntex-mqtt = ["dep:ntex-mqtt"]

@@ -38,7 +38,8 @@ pub enum ConnectionState {
 	},
 
 	/// Terminal. The event loop has exited; no further transitions occur and
-	/// every subscriber's `receive()` now yields `None`.
+	/// subscribers can drain previously accepted messages before `receive()`
+	/// yields `None`.
 	#[non_exhaustive]
 	Disconnected {
 		/// Why the event loop terminated.
@@ -53,6 +54,18 @@ pub enum DisconnectReason {
 	/// [`MqttConnection::shutdown`](crate::MqttConnection::shutdown) was called
 	/// (the outgoing-DISCONNECT path).
 	CleanShutdown,
+
+	/// The connection handle was dropped or shutdown was cancelled.
+	Aborted,
+
+	/// The transport failed while graceful shutdown was draining the session.
+	ShutdownInterrupted,
+
+	/// The shutdown deadline expired. Some publishes may be undelivered.
+	ShutdownTimeout,
+
+	/// The client could not restore all subscriptions after session loss.
+	ResubscribeFailed,
 
 	/// The broker sent a DISCONNECT with a non-recoverable reason (a recoverable
 	/// one triggers a reconnect instead of this terminal state).
@@ -155,13 +168,6 @@ impl DisconnectReasonCode {
 	/// - our-fault protocol/packet errors — reconnecting resends the same bad
 	///   data (`MalformedPacket`, `ProtocolError`, `TopicNameInvalid`, …).
 	/// - capability gaps — `*NotSupported`.
-	#[cfg_attr(
-		not(any(
-			feature = "backend-rumqttc",
-			feature = "backend-rumqttc-next"
-		)),
-		allow(dead_code, reason = "no analogue on the mqtt5 backend")
-	)]
 	pub(crate) fn is_recoverable(self) -> bool {
 		!matches!(
 			self,
@@ -183,6 +189,21 @@ impl DisconnectReasonCode {
 				| Self::WildcardSubscriptionsNotSupported
 		)
 	}
+}
+
+/// Serialize updates with cancellation. An abort may race a poll on a
+/// different worker, but a terminal state must never be overwritten.
+pub(crate) fn transition(
+	state: &tokio::sync::watch::Sender<ConnectionState>,
+	next: ConnectionState,
+) {
+	state.send_if_modified(|current| {
+		if matches!(current, ConnectionState::Disconnected { .. }) {
+			return false;
+		}
+		*current = next;
+		true
+	});
 }
 
 #[cfg(test)]

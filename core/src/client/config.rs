@@ -1,6 +1,7 @@
 //! Configuration for MQTT client initialization
 
 use std::marker::PhantomData;
+use std::time::Duration;
 
 use super::connection_options::{ConnectionOptions, LastWillMessage};
 use super::error::UrlParseError;
@@ -69,79 +70,27 @@ pub struct ClientSettings {
 	/// **Default:** 100 (suitable for most applications)
 	pub topic_cache_size: usize,
 
-	/// **Event Loop Channel Capacity** - Internal buffer for MQTT protocol messages.
+	/// Capacity of the backend request channels and the bounded queue
+	/// for publishers waiting for admission. A publish returns a receipt
+	/// only after the backend accepts it. Larger queues can absorb bigger
+	/// bursts at the cost of more memory and longer waits under load.
 	///
-	/// Controls the buffer size of the underlying backend event loop channel.
-	/// This affects how many MQTT protocol packets (ConnAck, Publish, PubAck, etc.)
-	/// can be queued internally before backpressure occurs.
-	///
-	/// **Impact:**
-	/// - **Memory**: ~100-500 bytes × capacity (depends on message sizes)
-	/// - **Throughput**: Higher capacity = better burst handling
-	/// - **Latency**: Lower capacity = more responsive to backpressure
-	/// - **Reliability**: Buffer overflow causes connection instability
-	///
-	/// **Tuning Guidelines:**
-	/// - **Low throughput** (< 10 msgs/sec): 5-20
-	/// - **Medium throughput** (10-100 msgs/sec): 20-50
-	/// - **High throughput** (100+ msgs/sec): 50-200
-	/// - **Burst workloads**: 100-500
-	///
-	/// **Symptoms of undersized buffer:**
-	/// - Connection drops under load
-	/// - Message delivery delays
-	/// - "Channel full" errors in logs
-	///
-	/// **Default:** 10 (conservative, suitable for moderate loads)
+	/// Defaults to 10. Zero selects a rendezvous with the backend and a
+	/// single waiting slot in the publisher queue.
 	pub event_loop_capacity: usize,
 
-	/// **Command Channel Capacity** - Queue size for subscription management commands.
+	/// Capacity of each of the two bounded queues feeding the subscription
+	/// manager. One carries subscription commands, the other incoming messages.
+	/// Separate queues allow routing to continue during subscription setup.
 	///
-	/// Controls the buffer for internal commands between the client API and the
-	/// subscription manager actor. Commands include: subscribe, send, resubscribe_all.
-	/// Each command represents a method call like `client.subscribe()` or message dispatch.
-	///
-	/// **Impact:**
-	/// - **Memory**: ~200-1000 bytes × capacity (varies by command type)
-	/// - **API responsiveness**: Higher capacity = less blocking on rapid API calls
-	/// - **Concurrency**: Enables better parallelism between API and message processing
-	///
-	/// **Tuning Guidelines:**
-	/// - **Sequential usage**: 10-50 (one command at a time)
-	/// - **Concurrent subscriptions**: 50-200 (multiple subscribe() calls)
-	/// - **High-frequency operations**: 200-1000 (frequent sub/unsub)
-	/// - **Batch operations**: 500+ (bulk subscription changes)
-	///
-	/// **Symptoms of undersized buffer:**
-	/// - API calls block/timeout
-	/// - Slow subscription setup
-	/// - "Command channel full" errors
-	///
-	/// **Default:** 100 (handles moderate concurrent usage)
+	/// Defaults to 100 entries per queue.
 	pub command_channel_capacity: usize,
 
-	/// **Unsubscribe Channel Capacity** - Queue size for cleanup operations.
+	/// Capacity of the queue for unsubscribe notifications. If it fills,
+	/// the manager scans for closed subscribers to collect missed drops.
+	/// Increasing the capacity can reduce scans during bursts of removals.
 	///
-	/// Controls the buffer for unsubscribe notifications from dropped subscribers.
-	/// When a subscriber is dropped (goes out of scope), it sends an unsubscribe
-	/// notification through this channel for cleanup.
-	///
-	/// **Impact:**
-	/// - **Memory**: ~50-100 bytes × capacity
-	/// - **Cleanup latency**: Higher capacity = delayed cleanup under burst drops
-	/// - **Resource leaks**: Undersized buffer can delay topic cleanup
-	///
-	/// **Tuning Guidelines:**
-	/// - **Stable subscriptions**: 5-20 (subscribers rarely drop)
-	/// - **Dynamic subscriptions**: 20-100 (frequent sub/unsub cycles)
-	/// - **High churn rate**: 100+ (many short-lived subscribers)
-	///
-	/// **Symptoms of undersized buffer:**
-	/// - Memory leaks (uncleaned topics)
-	/// - Broker still sending to unsubscribed topics
-	/// - "Unsubscribe channel full" warnings
-	///
-	/// **Default:** 10 (sufficient for typical cleanup patterns)
+	/// Defaults to 10 entries.
 	pub unsubscribe_channel_capacity: usize,
 
 	/// **Connection Timeout** - Maximum time to wait for initial MQTT connection.
@@ -188,16 +137,19 @@ pub struct MqttClientConfig<S> {
 	pub connection: ConnectionOptions,
 	/// Client-level performance and behavior settings
 	pub settings: ClientSettings,
-	/// Phantom data for serializer type
+	pub(crate) subscription_timeout: Duration,
 	_serializer: PhantomData<S>,
 }
 
 impl<S> MqttClientConfig<S> {
+	const DEFAULT_SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(5);
+
 	/// Create config with default settings
 	pub fn new(client_id: &str, host: &str, port: u16) -> Self {
 		Self {
 			connection: ConnectionOptions::new(client_id, host, port),
 			settings: ClientSettings::default(),
+			subscription_timeout: Self::DEFAULT_SUBSCRIPTION_TIMEOUT,
 			_serializer: PhantomData,
 		}
 	}
@@ -210,6 +162,7 @@ impl<S> MqttClientConfig<S> {
 		Ok(Self {
 			connection: ConnectionOptions::from_url(url)?,
 			settings: ClientSettings::default(),
+			subscription_timeout: Self::DEFAULT_SUBSCRIPTION_TIMEOUT,
 			_serializer: PhantomData,
 		})
 	}
@@ -217,6 +170,16 @@ impl<S> MqttClientConfig<S> {
 	/// Create config for localhost:1883
 	pub fn localhost(client_id: &str) -> Self {
 		Self::new(client_id, "localhost", 1883)
+	}
+
+	/// Set the deadline for subscription setup, including SUBACK (default 5s).
+	/// This applies to typed subscriptions, RPC and reconnects.
+	pub fn with_subscription_timeout(
+		&mut self,
+		timeout: Duration,
+	) -> &mut Self {
+		self.subscription_timeout = timeout;
+		self
 	}
 
 	/// Configure Last Will and Testament message

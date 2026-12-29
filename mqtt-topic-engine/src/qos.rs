@@ -4,7 +4,7 @@
 //! MQTT client implementation.
 //!
 //! This module provides conversions to/from popular MQTT client libraries:
-//! - `rumqttc` - Enable with feature `rumqttc`
+//! - `rumqttc-next` - Shared by MQTT 3.1.1 and MQTT 5
 //! - `paho-mqtt` - Enable with feature `paho-mqtt`
 //! - `ntex-mqtt` - Enable with feature `ntex-mqtt`
 //!
@@ -39,36 +39,6 @@ pub enum QoS {
 }
 
 impl QoS {
-	/// Convert to rumqttc QoS type
-	///
-	/// # Example
-	/// ```ignore
-	/// let qos = QoS::AtLeastOnce;
-	/// let rumqttc_qos = qos.to_rumqttc();
-	/// ```
-	#[cfg(feature = "rumqttc")]
-	pub fn to_rumqttc(self) -> rumqttc::QoS {
-		match self {
-			| QoS::AtMostOnce => rumqttc::QoS::AtMostOnce,
-			| QoS::AtLeastOnce => rumqttc::QoS::AtLeastOnce,
-			| QoS::ExactlyOnce => rumqttc::QoS::ExactlyOnce,
-		}
-	}
-
-	/// Convert to rumqttc MQTT v5 QoS type
-	///
-	/// Upstream `rumqttc` ships a distinct `QoS` enum under `v5::mqttbytes`, so
-	/// this cannot reuse [`to_rumqttc`](Self::to_rumqttc).
-	#[cfg(feature = "rumqttc")]
-	pub fn to_rumqttc_v5(self) -> rumqttc::v5::mqttbytes::QoS {
-		use rumqttc::v5::mqttbytes::QoS as V5;
-		match self {
-			| QoS::AtMostOnce => V5::AtMostOnce,
-			| QoS::AtLeastOnce => V5::AtLeastOnce,
-			| QoS::ExactlyOnce => V5::ExactlyOnce,
-		}
-	}
-
 	/// Convert to paho-mqtt QoS type
 	///
 	/// # Example
@@ -102,25 +72,24 @@ impl QoS {
 	}
 }
 
-#[cfg(feature = "rumqttc")]
-impl From<rumqttc::QoS> for QoS {
-	fn from(qos: rumqttc::QoS) -> Self {
+#[cfg(feature = "rumqttc-next")]
+impl From<QoS> for mqttbytes_core::QoS {
+	fn from(qos: QoS) -> Self {
 		match qos {
-			| rumqttc::QoS::AtMostOnce => QoS::AtMostOnce,
-			| rumqttc::QoS::AtLeastOnce => QoS::AtLeastOnce,
-			| rumqttc::QoS::ExactlyOnce => QoS::ExactlyOnce,
+			| QoS::AtMostOnce => Self::AtMostOnce,
+			| QoS::AtLeastOnce => Self::AtLeastOnce,
+			| QoS::ExactlyOnce => Self::ExactlyOnce,
 		}
 	}
 }
 
-#[cfg(feature = "rumqttc")]
-impl From<rumqttc::v5::mqttbytes::QoS> for QoS {
-	fn from(qos: rumqttc::v5::mqttbytes::QoS) -> Self {
-		use rumqttc::v5::mqttbytes::QoS as V5;
+#[cfg(feature = "rumqttc-next")]
+impl From<mqttbytes_core::QoS> for QoS {
+	fn from(qos: mqttbytes_core::QoS) -> Self {
 		match qos {
-			| V5::AtMostOnce => QoS::AtMostOnce,
-			| V5::AtLeastOnce => QoS::AtLeastOnce,
-			| V5::ExactlyOnce => QoS::ExactlyOnce,
+			| mqttbytes_core::QoS::AtMostOnce => Self::AtMostOnce,
+			| mqttbytes_core::QoS::AtLeastOnce => Self::AtLeastOnce,
+			| mqttbytes_core::QoS::ExactlyOnce => Self::ExactlyOnce,
 		}
 	}
 }
@@ -157,21 +126,20 @@ impl fmt::Display for QoS {
 	}
 }
 
-#[cfg(all(test, feature = "rumqttc"))]
-mod rumqttc_v5_tests {
+#[cfg(all(test, feature = "rumqttc-next"))]
+mod tests {
 	use super::QoS;
+	use mqttbytes_core::QoS as BackendQoS;
 
 	#[test]
-	fn v5_round_trip_all_levels() {
-		for qos in [QoS::AtMostOnce, QoS::AtLeastOnce, QoS::ExactlyOnce] {
-			assert_eq!(QoS::from(qos.to_rumqttc_v5()), qos);
+	fn rumqttc_next_preserves_all_qos_levels() {
+		for (qos, backend) in [
+			(QoS::AtMostOnce, BackendQoS::AtMostOnce),
+			(QoS::AtLeastOnce, BackendQoS::AtLeastOnce),
+			(QoS::ExactlyOnce, BackendQoS::ExactlyOnce),
+		] {
+			assert_eq!(BackendQoS::from(qos), backend);
+			assert_eq!(QoS::from(backend), qos);
 		}
-	}
-
-	#[test]
-	fn v5_is_a_distinct_enum_from_v4() {
-		use rumqttc::v5::mqttbytes::QoS as V5;
-		assert_eq!(QoS::AtLeastOnce.to_rumqttc_v5(), V5::AtLeastOnce);
-		assert_eq!(QoS::from(V5::ExactlyOnce), QoS::ExactlyOnce);
 	}
 }

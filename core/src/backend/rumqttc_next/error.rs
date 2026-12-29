@@ -1,9 +1,4 @@
-//! Mappings from the fork's error and reason-code types onto the facade's.
-//!
-//! Free functions for the same reason as in the upstream sibling: the facade
-//! types are crate-local, so two backends writing `impl ConnectReasonCode { fn
-//! from_v5(..) }` would be duplicate definitions (E0592) even though the modules
-//! are `cfg`'d apart.
+//! Convert rumqttc-next errors and reason codes into client errors.
 
 use crate::client::error::{
 	BackendError, ClientOperationError, ConnectReasonCode,
@@ -89,6 +84,10 @@ pub(super) fn establishment_error_v5(
 	err: ::rumqttc_v5_next::ConnectionError,
 ) -> ConnectionEstablishmentError {
 	match err {
+		| ::rumqttc_v5_next::ConnectionError::SessionStateMismatch {
+			clean_start: false,
+			session_present: true,
+		} => ConnectionEstablishmentError::MissingSessionState,
 		| ::rumqttc_v5_next::ConnectionError::ConnectionRefused(code) => {
 			ConnectionEstablishmentError::BrokerRejected {
 				code: connect_reason_v5(code),

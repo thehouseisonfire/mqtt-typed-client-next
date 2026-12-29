@@ -132,7 +132,6 @@ async fn shared_group_splits_delivery() {
 		.subscribe()
 		.await
 		.expect("member b subscribes");
-	tokio::time::sleep(Duration::from_millis(400)).await;
 
 	const N: u64 = 12;
 	for seq in 0..N {
@@ -207,7 +206,6 @@ async fn plain_observer_sees_everything_shared_members_split() {
 		.subscribe()
 		.await
 		.expect("plain observer subscribes");
-	tokio::time::sleep(Duration::from_millis(400)).await;
 
 	const N: u64 = 10;
 	for seq in 0..N {
@@ -329,7 +327,6 @@ async fn no_local_plus_shared_rejected_before_wire() {
 		.subscribe()
 		.await
 		.expect("a plain subscribe still works after the rejection");
-	tokio::time::sleep(Duration::from_millis(300)).await;
 	let _ = client
 		.no_local_share_topic()
 		.publish(&Job { seq: 42 })
@@ -428,7 +425,6 @@ async fn unsubscribe_uses_prefixed_filter() {
 		.subscribe()
 		.await
 		.expect("member 2 subscribes");
-	tokio::time::sleep(Duration::from_millis(400)).await;
 
 	// Drop ONLY member 1's subscriber; keep its client + connection alive. This
 	// triggers the store-join UNSUBSCRIBE of `$share/unsubgroup/test/share/unsub`.

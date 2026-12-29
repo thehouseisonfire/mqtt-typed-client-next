@@ -170,7 +170,9 @@ pub struct CallOptionsBuilder {
 }
 
 impl CallOptionsBuilder {
-	/// Override the caller's default deadline for this call.
+	/// Override the caller's default deadline for this call. The budget
+	/// includes reconnects, publishing and waiting for the reply. A timeout
+	/// cannot retract a request already queued for transmission.
 	pub fn timeout(mut self, timeout: Duration) -> Self {
 		self.opts.timeout = Some(timeout);
 		self

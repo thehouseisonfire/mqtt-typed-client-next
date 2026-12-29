@@ -72,9 +72,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// The observer subscribes plainly and receives everything.
 	let mut observer_sub = observer.chat_topic().subscribe().await?;
 
-	// Let both subscriptions land before publishing.
-	tokio::time::sleep(Duration::from_millis(400)).await;
-
 	println!("[publisher] publishing \"hello room\"");
 	let _ = publisher
 		.chat_topic()

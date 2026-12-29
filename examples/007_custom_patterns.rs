@@ -90,9 +90,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("Subscribed to: dev/greetings/+/+");
 
-	// Small delay to ensure subscription is ready
-	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
 	// === 3. CUSTOM PUBLISHING WITH .get_publisher_to() ===
 	// Instead of: topic_client.publish("rust", "alice", &message).await?
 	// Use: topic_client.get_publisher_to().publish().await?

@@ -3,18 +3,20 @@ use std::marker::PhantomData;
 use arcstr::ArcStr;
 use bytes::Bytes;
 use mqtt_topic_engine::QoS;
+use tokio::time::Instant;
 
 use super::error::MqttClientError;
 use super::publish_options::{PublishOptions, PublishPropsWire};
 use super::receipt::{PublishOutcome, PublishReceipt};
-use crate::backend::{ActiveClient, MqttBackend};
+use crate::backend::{PublishSender, Support};
 use crate::message_serializer::MessageSerializer;
 
 /// Typed MQTT publisher for a specific topic.
 ///
 /// Created via `MqttClient::get_publisher()`. Supports QoS and retain configuration.
 pub struct MqttPublisher<T, F> {
-	client: ActiveClient,
+	publishes: PublishSender,
+	publish_properties: Support,
 	topic: ArcStr,
 	qos: QoS,
 	retain: bool,
@@ -28,12 +30,14 @@ where
 {
 	/// Internal constructor. Use MqttClient::get_publisher() instead.
 	pub(crate) fn new(
-		client: ActiveClient,
+		publishes: PublishSender,
+		publish_properties: Support,
 		serializer: F,
 		topic: impl Into<ArcStr>,
 	) -> Self {
 		Self {
-			client,
+			publishes,
+			publish_properties,
 			topic: topic.into(),
 			qos: QoS::AtLeastOnce,
 			retain: false,
@@ -68,7 +72,8 @@ where
 		self.retain
 	}
 
-	/// Publishes data to the configured topic.
+	/// Enqueue a publish. During reconnect, wait for subscription restoration.
+	/// A successful enqueue does not guarantee broker acknowledgement.
 	pub async fn publish(
 		&self,
 		data: &T,
@@ -96,16 +101,33 @@ where
 	/// and MQTT 5 properties).
 	///
 	/// Options left unset fall back to this publisher's configured QoS/retain.
-	/// On a v4 connection a publish that sets any MQTT 5 property is rejected
-	/// with a typed [`CapabilityError`](crate::errors::CapabilityError).
+	/// On MQTT 3.1.1, setting any MQTT 5 property returns
+	/// [`CapabilityError::RequiresV5`](crate::errors::CapabilityError::RequiresV5)
+	/// before serialization or waiting for queue space.
 	pub async fn publish_with(
 		&self,
 		data: &T,
 		opts: PublishOptions,
 	) -> Result<PublishReceipt, MqttClientError> {
-		let payload = self.serialize(data)?;
-		self.publish_wire(payload, opts.into_wire(self.qos, self.retain))
-			.await
+		self.prepare_publish(data, opts, None)?.await
+	}
+
+	/// Serialize before waiting for capacity so an RPC can check its remaining
+	/// budget after a potentially expensive serializer returns.
+	pub(crate) fn prepare_publish(
+		&self,
+		data: &T,
+		opts: PublishOptions,
+		deadline: Option<Instant>,
+	) -> Result<
+		impl Future<Output = Result<PublishReceipt, MqttClientError>> + '_,
+		MqttClientError,
+	> {
+		let wire = opts.into_wire(self.qos, self.retain);
+		if wire.v5.is_some() {
+			self.publish_properties.check("MQTT 5 publish properties")?;
+		}
+		Ok(self.publish_wire(self.serialize(data)?, wire, deadline))
 	}
 
 	fn serialize(&self, data: &T) -> Result<Vec<u8>, MqttClientError> {
@@ -114,23 +136,16 @@ where
 			.map_err(|e| MqttClientError::Serialization(format!("{e:?}")))
 	}
 
-	/// Enqueue an already-serialized payload with the given wire options and
-	/// return its receipt. In 0.4 the enqueue result is the whole outcome
-	/// (`Success`); Track B threads a real ack through here.
-	// The `map_err` below is a no-op while the active backend's error type IS
-	// `MqttClientError`, which is what clippy objects to. It is load-bearing for
-	// any backend whose error type merely converts into it, i.e. the whole point
-	// of the `MqttBackend::Error: Into<MqttClientError>` bound.
-	#[allow(clippy::useless_conversion)]
+	/// Return a receipt on enqueue. The connection tracks delivery separately.
 	async fn publish_wire(
 		&self,
 		payload: Vec<u8>,
 		wire: PublishPropsWire,
+		deadline: Option<Instant>,
 	) -> Result<PublishReceipt, MqttClientError> {
-		self.client
-			.publish_raw(self.topic.as_str(), Bytes::from(payload), wire)
-			.await
-			.map_err(Into::<MqttClientError>::into)?;
+		self.publishes
+			.publish(self.topic.clone(), Bytes::from(payload), wire, deadline)
+			.await?;
 		Ok(PublishReceipt::immediate(PublishOutcome::success()))
 	}
 
@@ -141,24 +156,25 @@ where
 		retain: bool,
 	) -> Result<PublishReceipt, MqttClientError> {
 		let payload = self.serialize(data)?;
-		self.publish_wire(payload, PublishPropsWire::plain(self.qos, retain))
-			.await
+		self.publish_wire(
+			payload,
+			PublishPropsWire::plain(self.qos, retain),
+			None,
+		)
+		.await
 	}
 
 	/// Clear retained message for this topic
 	///
 	/// Sends an empty payload with retain=true to remove any retained message.
 	/// Uses the same QoS level as configured for this publisher.
-	// See `publish_wire` for why the conversion stays.
-	#[allow(clippy::useless_conversion)]
 	pub async fn clear_retained(&self) -> Result<(), MqttClientError> {
-		self.client
-			.publish_raw(
-				self.topic.as_str(),
-				Bytes::new(),
-				PublishPropsWire::plain(self.qos, true),
-			)
-			.await
-			.map_err(Into::<MqttClientError>::into)
+		self.publish_wire(
+			Vec::new(),
+			PublishPropsWire::plain(self.qos, true),
+			None,
+		)
+		.await
+		.map(drop)
 	}
 }

@@ -93,9 +93,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// The observer subscribes plainly (no group) and sees everything.
 	let mut obs = observer.job_queue().subscribe().await?;
 
-	// Let all three SUBSCRIBEs land before publishing.
-	tokio::time::sleep(Duration::from_millis(400)).await;
-
 	const JOBS: u64 = 6;
 	println!("[producer] publishing {JOBS} jobs\n");
 	for id in 1..=JOBS {

@@ -1,9 +1,7 @@
 //! Protocol-neutral connection configuration.
 //!
-//! [`ConnectionOptions`] replaces the previously leaked `rumqttc::MqttOptions`
-//! in the public API. It deliberately mirrors only the settings most
-//! applications need; every other backend knob is reachable through the
-//! semver-exempt escape hatch behind the `unstable-backend-api` feature.
+//! [`ConnectionOptions`] covers common settings. The `unstable-backend-api`
+//! feature gives access to the raw rumqttc-next options.
 
 #[cfg(any(
 	feature = "tls-rustls",
@@ -39,6 +37,12 @@ impl std::fmt::Debug for Credentials {
 ///
 /// Modeled on MQTT 5 semantics (`clean_start` + session expiry) with a
 /// documented MQTT 3.1.1 mapping, per the dual-protocol API design.
+///
+/// MQTT 5 resumes require matching local session state. The event loop keeps
+/// that state across reconnects. If the broker resumes a previous session
+/// for a newly constructed client, connection establishment fails with
+/// [`MissingSessionState`](crate::errors::ConnectionEstablishmentError::MissingSessionState).
+/// Use [`Self::CleanPerConnection`] to discard the old broker session.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SessionPolicy {
@@ -68,7 +72,7 @@ pub enum ProtocolVersion {
 	/// MQTT 3.1.1 (protocol level 4)
 	#[default]
 	V4,
-	/// MQTT 5.0 (protocol level 5), on the upstream `rumqttc::v5` backend.
+	/// MQTT 5.0 (protocol level 5).
 	V5,
 }
 
@@ -147,18 +151,10 @@ impl std::fmt::Debug for TlsConfig {
 ///
 /// # What it cannot express yet
 ///
-/// Trusting the platform root store *and* presenting a client certificate — the
-/// usual shape of mTLS against a broker with a publicly-trusted server
-/// certificate. There is no constructor for it because there is no lowering:
-/// `rumqttc::TlsConfiguration::Simple` has no optional-CA form, so honouring it
-/// would mean assembling a rustls `ClientConfig` inside this crate, which is
-/// exactly the backend coupling this variant exists to avoid. Use
-/// [`TlsConfig::Rustls`] for that today; the private fields here are what keep
-/// the door open to doing it properly later.
+/// Use [`TlsConfig::Rustls`] to present a client certificate while trusting
+/// the platform root store. The PEM configuration requires an explicit CA.
 ///
-/// The bytes are not parsed here. On the rumqttc backends malformed PEM is a
-/// connect-time error; that is a property of those backends, not a guarantee
-/// this type makes.
+/// rumqttc-next parses PEM bytes when connecting.
 #[derive(Clone)]
 pub struct PemTls {
 	pub(crate) ca: Vec<u8>,
@@ -216,9 +212,7 @@ impl std::fmt::Debug for PemTls {
 
 /// Client-side material for mutual TLS, PEM-encoded.
 ///
-/// A named struct rather than upstream's `(Vec<u8>, Vec<u8>)`: both fields are
-/// byte vectors, so swapping them is a compile-clean mistake that fails at
-/// handshake time with an error that does not name the cause.
+/// Named fields distinguish the certificate chain from the private key.
 #[derive(Clone)]
 pub struct PemClientAuth {
 	/// PEM-encoded client certificate chain, leaf first.
@@ -311,23 +305,8 @@ impl From<crate::backend::rustls::ClientConfig> for TlsConfig {
 /// options.transport = Transport::Ws;
 /// ```
 ///
-/// # The scheme must match the variant — `wss://` for [`Transport::Wss`]
-///
-/// <div class="warning">
-///
-/// Up to and including 0.4.0 this page said to use `ws://` even for `Wss`,
-/// "because the TLS is stated by the variant, not by the scheme". **That is
-/// wrong on the default backend and the mistake is silent.**
-///
-/// Upstream `rumqttc` selects the TLS mode from the URL scheme: with `ws://` it
-/// treats the connection as plaintext and discards the TLS configuration, so
-/// the connection is established **unencrypted**, with no error and no warning.
-/// The `backend-rumqttc-next` fork applies TLS itself and is unaffected.
-///
-/// Write `wss://` for [`Transport::Wss`] and `ws://` for [`Transport::Ws`].
-/// `wss://` works correctly on both backends.
-///
-/// </div>
+/// Use `wss://` with [`Transport::Wss`]. The transport variant controls TLS.
+/// rumqttc-next takes the WebSocket endpoint and TLS configuration separately.
 ///
 /// ```no_run
 /// # use mqtt_typed_client_core::client::connection_options::{ConnectionOptions, Transport, TlsConfig};
@@ -356,7 +335,7 @@ pub enum Transport {
 	/// `ws://…` URL — see the type-level note above.
 	Ws,
 	/// WebSocket over TLS (requires `websocket` + a `tls-rustls*` feature).
-	/// `host` must be a full `ws://…` URL — see the type-level note above.
+	/// `host` must be a full `wss://…` URL — see the type-level note above.
 	Wss(TlsConfig),
 }
 
@@ -376,17 +355,9 @@ pub enum Transport {
 /// ConnectionTarget::websocket_tls("broker.example", 8084, "/mqtt", TlsConfig::Default);
 /// ```
 ///
-/// # No URL scheme, on purpose
+/// The WebSocket constructors accept a host, port and path. Choose
+/// [`Self::websocket_tls`] to configure TLS for that endpoint.
 ///
-/// The WebSocket constructors take parts rather than a URL because the backends
-/// disagree about which scheme means TLS: upstream `rumqttc` derives the mode
-/// from the scheme and needs `wss://`, while the `rumqttc-*-next` fork applies
-/// TLS itself and **rejects** `wss://`. A single spelling chosen here would be
-/// wrong on one of them, silently. Each backend renders its own URL from these
-/// parts instead. Keeping the URL out of the caller's hands also keeps
-/// credentials and query parameters out of it: only host, port and
-/// `path_and_query` ever reach the wire, so nothing this type holds can put a
-/// password into the broker's access log.
 ///
 /// # Fields are private and stay that way
 ///
@@ -467,11 +438,7 @@ impl ConnectionTarget {
 
 	/// The broker host, for logs and health endpoints.
 	///
-	/// `Option` because the set of targets is meant to grow to ones that have no
-	/// host — a Unix domain socket is the next candidate, and both backends can
-	/// already express it. Returning `&str` today would mean either inventing
-	/// `""` later or breaking the signature, in a type that exists to avoid
-	/// exactly that.
+	/// Future targets such as Unix sockets may have no host.
 	pub fn host(&self) -> Option<&str> {
 		Some(&self.host)
 	}
@@ -484,12 +451,6 @@ impl ConnectionTarget {
 
 /// Wrap a bare IPv6 literal in brackets so the assembled WebSocket URL parses.
 ///
-/// Without brackets `ws://::1:8083/mqtt` is not a valid URI and is rejected
-/// before any connection is attempted. Both backends then strip the brackets
-/// again and rebuild the address as `format!("{domain}:{port}")` — which looks
-/// broken and is not: `std`'s `ToSocketAddrs` splits at the *last* colon, so
-/// `::1:8083` resolves to `[::1]:8083`. Not exercised end to end here, so this
-/// is documented as "should work", not as tested.
 fn bracket_ipv6(host: String) -> String {
 	if host.contains(':') && !host.starts_with('[') {
 		format!("[{host}]")
@@ -533,17 +494,7 @@ impl std::fmt::Debug for ConnectionTarget {
 /// The connection target as a lowering needs to see it: destination and
 /// transport as **one** decision.
 ///
-/// Internal, and the shape is dictated by the backends rather than chosen. It
-/// must be an enum and not a struct with `Option` fields, because the mqtt5
-/// lowering refuses the transports it cannot do by exhaustive match — a new
-/// target arriving as `None` in one more field would compile there and silently
-/// downgrade to plaintext TCP, which is the worst answer available.
-///
-/// TLS rides as an `Option` on each arm rather than doubling the arms: it is a
-/// modifier of both, and both rumqttc backends already model it that way.
-///
-/// `Copy` so a lowering can match it once for the address and again for the
-/// transport without threading a borrow through both.
+/// Both transports carry their own optional TLS configuration.
 #[derive(Clone, Copy)]
 pub(crate) enum ConnectionTargetView<'a> {
 	/// TCP, optionally wrapped in TLS.
@@ -552,23 +503,9 @@ pub(crate) enum ConnectionTargetView<'a> {
 		port: u16,
 		tls: Option<&'a TlsConfig>,
 	},
-	/// A WebSocket endpoint, still carried as the whole URL string it is today.
-	///
-	/// `port` is what upstream `rumqttc` receives as `MqttOptions::port`, and no
-	/// backend reads it on this path — the port comes from the URL, defaulting
-	/// to 80/443 via `split_url`. It is passed through unchanged rather than
-	/// dropped so that this view is exactly the status quo; it becomes
-	/// load-bearing once we assemble the URL ourselves.
+	/// The URL includes the WebSocket port and path.
 	WebSocket {
-		/// Unread only on mqtt5, which refuses WebSocket before looking.
-		#[cfg_attr(feature = "backend-mqtt5", allow(dead_code))]
 		url: &'a str,
-		/// Read by upstream rumqttc alone, and even there nothing downstream
-		/// consumes it (see above). Scoped per backend rather than allowed
-		/// outright, so that a field which stops being used *everywhere* still
-		/// gets caught.
-		#[cfg_attr(not(feature = "backend-rumqttc"), allow(dead_code))]
-		port: u16,
 		tls: Option<&'a TlsConfig>,
 	},
 }
@@ -600,9 +537,7 @@ pub struct ConnectionOptions {
 	/// the WebSocket endpoint: `ws://host:port/path` for
 	/// [`Transport::Ws`] and `wss://host:port/path` for [`Transport::Wss`].
 	///
-	/// **The scheme must match the variant.** Writing `ws://` alongside
-	/// [`Transport::Wss`] silently produces an unencrypted connection on the
-	/// default backend — see the warning on [`Transport`].
+	/// [`Transport::Wss`] enables TLS. The URL scheme alone cannot enable it.
 	pub host: String,
 	/// Broker port
 	pub port: u16,
@@ -687,12 +622,10 @@ impl ConnectionOptions {
 			},
 			| Transport::Ws => ConnectionTargetView::WebSocket {
 				url: &self.host,
-				port: self.port,
 				tls: None,
 			},
 			| Transport::Wss(tls) => ConnectionTargetView::WebSocket {
 				url: &self.host,
-				port: self.port,
 				tls: Some(tls),
 			},
 		}
@@ -700,9 +633,9 @@ impl ConnectionOptions {
 
 	/// Parse connection options from an MQTT URL.
 	///
-	/// Grammar (compatible with rumqttc's URL grammar where mirrored):
+	/// Supported URL components:
 	/// - schemes: `tcp`/`mqtt` (port 1883), `ssl`/`mqtts` (8883), `ws`/`wss`
-	///   (8000 — rumqttc-compat quirk). All schemes parse regardless of
+	///   (8000). All schemes parse regardless of
 	///   compiled features; transport availability is checked at connect.
 	///
 	/// **The `ws`/`wss` schemes parse but do not yield a working configuration**
@@ -715,7 +648,7 @@ impl ConnectionOptions {
 	///   (`true` → [`SessionPolicy::CleanPerConnection`], `false` →
 	///   [`SessionPolicy::Resume`]), `protocol` (`4` or `5`).
 	///
-	/// Backend-tuning parameters accepted by rumqttc URLs (`inflight_num`,
+	/// Legacy tuning parameters (`inflight_num`,
 	/// `request_channel_capacity_num`, `max_request_batch_num`,
 	/// `pending_throttle_usecs`, `max_incoming_packet_size_bytes`,
 	/// `max_outgoing_packet_size_bytes`) are intentionally NOT supported —
@@ -738,7 +671,7 @@ impl ConnectionOptions {
 			| "mqtt" | "tcp" => (Transport::Tcp, 1883),
 			| "mqtts" | "ssl" => (Transport::Tls(TlsConfig::Default), 8883),
 			| "ws" => (Transport::Ws, 8000),
-			// rumqttc-compat: wss also defaults to 8000, not 443
+			// Keep the historical default port for both WebSocket schemes.
 			| "wss" => (Transport::Wss(TlsConfig::Default), 8000),
 			| other => return Err(UrlParseError::Scheme(other.to_string())),
 		};
@@ -837,9 +770,13 @@ impl ConnectionOptions {
 	///
 	/// This is the escape hatch for backend knobs the facade does not mirror.
 	/// Its signature may change with ANY backend change — it is exempt from
-	/// this crate's semver guarantees. The backend crate itself is
-	/// re-exported as `mqtt_typed_client_core::backend::unstable::rumqttc` so you
-	/// don't need a version-matched dependency of your own.
+	/// this crate's semver guarantees. The `backend::unstable` module
+	/// re-exports `rumqttc_v4_next` and `rumqttc_v5_next` for access to the
+	/// matching option types.
+	///
+	/// MQTT 5 always enforces strict session resumption after these tweaks.
+	/// The default read batch size of one preserves publishes arriving
+	/// immediately before a broker DISCONNECT in rumqttc-next 0.35.
 	#[cfg(feature = "unstable-backend-api")]
 	pub fn backend_tweak(
 		&mut self,
@@ -852,8 +789,7 @@ impl ConnectionOptions {
 		self
 	}
 
-	/// The registered tweaks, for the active backend's options lowering. The
-	/// lowering lives in `crate::backend`, so the field cannot stay private.
+	/// Tweaks in registration order for the selected protocol.
 	#[cfg(feature = "unstable-backend-api")]
 	pub(crate) fn backend_tweaks(
 		&self,
@@ -968,8 +904,7 @@ mod tests {
 			ConnectionTarget::websocket("broker.example", 8083, "/mqtt").host(),
 			Some("broker.example")
 		);
-		// TCP hosts are left verbatim: nothing parses them as a URL, and both
-		// backends want the bare form for `to_socket_addrs`.
+		// TCP sockets accept bare IPv6 literals.
 		assert_eq!(ConnectionTarget::tcp("::1", 1883).host(), Some("::1"));
 	}
 
@@ -1017,7 +952,7 @@ mod tests {
 			("mqtts://h?client_id=c", 8883),
 			("ssl://h?client_id=c", 8883),
 			("ws://h?client_id=c", 8000),
-			("wss://h?client_id=c", 8000), // rumqttc-compat quirk
+			("wss://h?client_id=c", 8000),
 		];
 		for (url, port) in cases {
 			assert_eq!(ConnectionOptions::from_url(url).unwrap().port, port);
@@ -1044,16 +979,8 @@ mod tests {
 			ConnectionOptions::from_url("mqtt://h?client_id=c&protocol=5")
 				.unwrap();
 		assert_eq!(opts.protocol, ProtocolVersion::V5);
-		// ...and the parsed options are ones the active backend accepts. Routed
-		// through the factory rather than a named per-backend converter so this
-		// stays true for every backend; `connect` performs no I/O, the event
-		// loop it hands back is never polled.
-		assert!(
-			<crate::backend::ActiveBackend as crate::backend::MqttBackendFactory>::connect(
-				&opts, 10
-			)
-			.is_ok()
-		);
+		// Construction performs no I/O until the event loop is polled.
+		assert!(crate::backend::BackendClient::connect(&opts, 10).is_ok());
 		assert!(matches!(
 			ConnectionOptions::from_url("mqtt://h?client_id=c&protocol=3"),
 			Err(UrlParseError::UnsupportedProtocol(_))

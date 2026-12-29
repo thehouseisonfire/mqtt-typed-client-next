@@ -66,11 +66,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Subscribed to: greetings/+/+");
 
 	// === 3. MESSAGE PUBLISHING ===
-	// Small delay to ensure that subscription is ready
-	// This is just for demonstration purposes because subscriber
-	// and publisher are in the same process.
-	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
 	// Create message
 	let hello_message = Message {
 		text: "Hello, World!".to_string(),

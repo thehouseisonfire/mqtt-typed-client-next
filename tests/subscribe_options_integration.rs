@@ -148,9 +148,6 @@ async fn no_local_suppresses_own_publications() {
 		.await
 		.expect("observer subscription");
 
-	// Let both SUBSCRIBEs land before publishing.
-	tokio::time::sleep(Duration::from_millis(400)).await;
-
 	let _receipt = publisher
 		.no_local_topic()
 		.publish(&Ping { seq: 1 })

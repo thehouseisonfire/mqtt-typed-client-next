@@ -73,9 +73,6 @@ where
 	let mut subscriber =
 		client.subscribe::<TestMessage>(topic.as_str()).await?;
 
-	// Small delay to ensure subscription is ready
-	tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-
 	// Publish test message
 	let message = TestMessage {
 		text: format!("Hello from {name} serializer!"),

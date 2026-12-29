@@ -24,7 +24,7 @@
 
 mod shared;
 
-use std::time::Duration;
+use tokio::sync::Barrier;
 
 use mqtt_typed_client::{
 	MqttClient, MqttClientError, ReceiveEvent, WincodeSerializer,
@@ -76,6 +76,7 @@ async fn run_player(
 	player: &str,
 	other_player: &str,
 	is_starter: bool,
+	ready: &Barrier,
 ) -> Result<(), MqttClientError> {
 	// Get typed topic client for PingPongTopic
 	let topic_client = client.ping_pong_topic();
@@ -89,7 +90,8 @@ async fn run_player(
 		.subscribe()
 		.await?;
 
-	// Starter player sends first message to opponent
+	// Both subscriptions have a successful SUBACK before the first ping.
+	ready.wait().await;
 	if is_starter {
 		let ping_message = PingPongMessage::Ping(0);
 		println!("{player:>10}: starts the game with {ping_message:?}\n");
@@ -155,26 +157,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("- Connected to MQTT broker\n");
 
 	// === 2. PLAYER SETUP ===
-	let client_clone = client.clone();
-	let alice_handler =
-		async move { run_player(client_clone, "alice", "bob", false).await };
-	let bob_handler = async move {
-		// === 3. GAME INITIALIZATION ===
-		// Give Alice time to subscribe first
+	let ready = Barrier::new(2);
+	let game = tokio::try_join!(
+		run_player(client.clone(), "alice", "bob", false, &ready),
+		run_player(client, "bob", "alice", true, &ready),
+	);
 
-		// DEMO SIMPLIFICATION: MQTT provides SUBACK confirmation for subscriptions,
-		// but rumqttc doesn't expose this ACK in its API. Using sleep as workaround.
-		// Production code should implement discovery patterns or use MQTT libraries
-		// that provide subscription confirmation callbacks.
-		tokio::time::sleep(Duration::from_millis(1000)).await;
-		run_player(client, "bob", "alice", true).await
-	};
-
-	// === 4. CONCURRENT GAMEPLAY ===
-	let _ = tokio::join!(alice_handler, bob_handler);
-
-	// === 5. CLEANUP ===
+	// === 3. CLEANUP ===
 	connection.shutdown().await?;
+	game?;
 	println!("\n- Goodbye!");
 
 	Ok(())

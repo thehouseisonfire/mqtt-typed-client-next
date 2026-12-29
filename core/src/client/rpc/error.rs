@@ -16,8 +16,8 @@ use crate::client::error::MqttClientError;
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError<DE> {
-	/// No reply arrived within the deadline. The request is NOT retracted (MQTT
-	/// has no unsend), so the responder may still have executed the handler.
+	/// The deadline expired during publication or while awaiting the reply.
+	/// A request already accepted by the backend may still reach the responder.
 	#[error("RPC timed out after {elapsed:?}")]
 	Timeout {
 		/// How long the call waited before giving up.

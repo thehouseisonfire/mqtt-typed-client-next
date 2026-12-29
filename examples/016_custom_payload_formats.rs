@@ -123,8 +123,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut frame_sub = client.tunnel_frame().subscribe().await?;
 	println!("✓ Subscribed to all four topics");
 
-	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
 	// Publish bare values. Each goes on the wire as its Display form / raw bytes.
 	let _ = client
 		.color_set()

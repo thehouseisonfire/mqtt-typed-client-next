@@ -198,8 +198,6 @@ pub use message_serializer::{ConfiguredWincodeSerializer, WincodeSerializer};
 pub use message_serializer::{
 	RawBytesSerializer, TextDeserializeError, TextSerializer,
 };
-// Protocol-neutral QoS (from mqtt-topic-engine); conversion to the backend's
-// QoS happens internally at the rumqttc boundary.
 pub use mqtt_topic_engine::QoS;
 // === Advanced API ===
 // Advanced subscription configuration

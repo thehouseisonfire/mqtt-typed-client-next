@@ -13,7 +13,7 @@ pub enum SendError {
 }
 
 /// Errors during subscription operations
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 #[non_exhaustive]
 pub enum SubscriptionError {
 	/// Communication channel closed
@@ -25,6 +25,15 @@ pub enum SubscriptionError {
 	/// Failed to subscribe to MQTT broker
 	#[error("Failed to subscribe to MQTT broker")]
 	SubscribeFailed,
+	/// The broker rejected the requested filter.
+	#[error("Broker rejected subscription: {reason:?}")]
+	Rejected {
+		/// MQTT SUBACK failure reason.
+		reason: crate::SubReasonCode,
+	},
+	/// Subscription setup did not complete before the deadline.
+	#[error("Timed out waiting for subscription readiness")]
+	Timeout,
 	/// Failed to resubscribe to topics after reconnect
 	#[error("Failed to resubscribe after reconnect")]
 	ResubscribeFailed,
@@ -32,11 +41,6 @@ pub enum SubscriptionError {
 	/// MQTT 5 subscribe options. One connection carries one subscription per
 	/// filter, so divergent options cannot coexist: subscribe with matching
 	/// options, or use a distinct filter.
-	///
-	/// Unsubscribe is processed asynchronously on a separate channel, so a
-	/// just-dropped subscriber may still hold the filter for a brief window — a
-	/// resubscribe with different options in that window can transiently see
-	/// this error even though the caller believes the filter is free.
 	#[error(
 		"subscribe options conflict on '{pattern}': requested {requested:?}, \
 		 established {established:?}"
@@ -54,11 +58,6 @@ pub enum SubscriptionError {
 	/// with no group marker, so one connection cannot carry two flavors of one
 	/// filter without silently cross-delivering between groups. Join the other
 	/// group from a separate client connection instead.
-	///
-	/// Like [`OptionsConflict`](Self::OptionsConflict), a just-dropped
-	/// subscriber may hold the filter for a brief window (unsubscribe is
-	/// asynchronous), so this can transiently fire even when the caller
-	/// believes the filter is free.
 	#[error(
 		"share-group conflict on '{pattern}': requested {requested:?}, \
 		 established {established:?} — one connection cannot hold two share \

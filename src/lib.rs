@@ -40,9 +40,6 @@ pub use mqtt_typed_client_macros::*;
 pub mod prelude {
 	//! Convenient imports for common use cases
 
-	// Gated, because core gates it: the root crate stopped inheriting core's
-	// default features when backend selection moved here, so a build without
-	// `wincode` no longer gets the serializer for free.
 	#[cfg(feature = "wincode")]
 	pub use mqtt_typed_client_core::WincodeSerializer;
 	pub use mqtt_typed_client_core::structured::*;
@@ -61,7 +58,7 @@ pub mod comparison {
 	//! Detailed comparison with rumqttc
 	//!
 	//! This module provides comprehensive side-by-side comparison
-	//! between mqtt-typed-client and the underlying rumqttc library.
+	//! between mqtt-typed-client and upstream rumqttc.
 	//!
 	#![doc = include_str!("../docs/COMPARISON_WITH_RUMQTTC.md")]
 }

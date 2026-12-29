@@ -1,17 +1,12 @@
-//! The fork backend: a runtime enum over `rumqttc-v4-next` and
-//! `rumqttc-v5-next`.
-//!
-//! Structurally this is the sibling of [`super::super::rumqttc::protocol`], and
-//! the shape of the difference is the point of the exercise: upstream's two
-//! protocol stacks live in ONE crate, so its enum picks between two modules,
-//! while here the same enum picks between two crates that share only
-//! `rumqttc-core`/`mqttbytes-core`. The
-//! [`MqttBackend`]/[`MqttEventSource`]/[`MqttBackendFactory`] seam is identical
-//! either way, which is what the two-backend step exists to demonstrate.
+//! Dispatch operations and normalize events for MQTT 3.1.1 and MQTT 5.
 
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::{
+	FutureExt,
+	future::{BoxFuture, Shared},
+};
 use mqtt_topic_engine::QoS;
 use rumqttc_v5_next::{PublishProperties, RetainForwardRule, SubscribeFilter};
 use tracing::warn;
@@ -24,34 +19,31 @@ use super::error::{
 use super::grant::{sub_reason_v4, sub_reason_v5};
 use super::meta::mqtt5_meta;
 use super::options::{to_v4_options, to_v5_options};
-use super::qos;
-use crate::backend::{
-	BackendEvent, Capabilities, DisconnectInitiator, MqttBackend,
-	MqttBackendFactory, MqttEventSource, Support, UnsupportedReason,
-};
+use super::publishes::Completion;
+use crate::backend::{BackendEvent, DisconnectInitiator};
 use crate::client::connection_options::{ConnectionOptions, ProtocolVersion};
-use crate::client::error::{CapabilityError, MqttClientError};
+use crate::client::error::{BackendError, CapabilityError, MqttClientError};
 use crate::client::publish_options::{PublishPropsNeutral, PublishPropsWire};
 use crate::client::subscribe_options::{RetainHandling, SubscribeOptions};
 use crate::message_meta::RawMeta;
+use crate::routing::SubscriptionError;
 
-/// The connected client, dispatching each operation to whichever protocol was
-/// negotiated at connect.
-///
-/// `Clone` + `Debug` are load-bearing: `MqttClient` derives both and
-/// `get_publisher` clones the backend client; both fork clients are cheap to
-/// clone (channel handles).
+/// Clones share the backend request channels for one event loop.
 #[derive(Clone, Debug)]
-pub(crate) enum BackendClient {
+pub(crate) struct BackendClient {
+	protocol: ProtocolClient,
+}
+
+#[derive(Clone, Debug)]
+enum ProtocolClient {
 	V4(::rumqttc_v4_next::AsyncClient),
 	V5(::rumqttc_v5_next::AsyncClient),
 }
 
 /// The event-loop half, owned and polled by the run task.
 ///
-/// Same reasoning as the upstream sibling: exactly one per connection, moved
-/// straight into its own task and never collected, so the size lint's concern
-/// does not apply and boxing would only add an allocation plus a deref per poll.
+/// Each connection moves one event loop into its task. Boxing would add
+/// an allocation and a dereference on every poll.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum BackendEventLoop {
 	V4(::rumqttc_v4_next::EventLoop),
@@ -96,42 +88,75 @@ impl std::fmt::Display for BackendPollError {
 	}
 }
 
-impl MqttBackend for BackendClient {
-	type Error = MqttClientError;
+/// The same broker acknowledgement gates every subscriber to a filter.
+pub(crate) type Readiness =
+	Shared<BoxFuture<'static, Result<QoS, SubscriptionError>>>;
 
-	/// Same tier-1 verdict as upstream on the three wire axes — both protocol
-	/// crates are always present, so which one a connection gets is a tier-2
-	/// question keyed on `ConnectionOptions::protocol`.
-	///
-	/// The two ack axes are where this backend actually differs from upstream,
-	/// and they are still reported unsupported. That is a statement about THIS
-	/// facade, not about the fork: the fork does expose both (`*_tracked` plus
-	/// `PublishNotice`/`SubscribeNotice` for outbound correlation,
-	/// `set_manual_acks` plus `ManualAck` for deferred inbound acks), but
-	/// `MqttBackend::publish_raw` returns `()` with nowhere to put a handle and
-	/// `BackendEvent::Message` has no ack-token slot. Claiming support here
-	/// would be a capability nothing can consume. Settling those signatures is
-	/// §5 step 2; see DESIGN §2 "accepted debt".
-	fn static_capabilities() -> Capabilities {
-		Capabilities {
-			publish_properties: Support::Supported,
-			subscribe_options: Support::Supported,
-			shared_subscriptions: Support::Supported,
-			..Capabilities::none(UnsupportedReason::NotExposedByFacade)
-		}
+impl BackendPollError {
+	pub(crate) fn is_disconnect_timeout(&self) -> bool {
+		matches!(
+			self,
+			Self::V4(rumqttc_v4_next::ConnectionError::DisconnectTimeout)
+				| Self::V5(rumqttc_v5_next::ConnectionError::DisconnectTimeout)
+		)
+	}
+}
+
+impl BackendClient {
+	fn new(protocol: ProtocolClient) -> Self {
+		Self { protocol }
 	}
 
-	/// Publish raw bytes to a concrete topic. A v5 property on a v4 connection
-	/// is a hard capability error, never a silent drop.
-	async fn publish_raw(
+	/// Construct a matching client and event loop for the requested protocol.
+	pub(crate) fn connect(
+		options: &ConnectionOptions,
+		capacity: usize,
+	) -> Result<(Self, BackendEventLoop), MqttClientError> {
+		Ok(match options.protocol {
+			| ProtocolVersion::V4 => {
+				let (client, event_loop) =
+					::rumqttc_v4_next::AsyncClient::builder(to_v4_options(
+						options,
+					)?)
+					.capacity(capacity)
+					.try_build()
+					.map_err(|e| {
+						MqttClientError::ConfigurationValue(e.to_string())
+					})?;
+				(
+					BackendClient::new(ProtocolClient::V4(client)),
+					BackendEventLoop::V4(event_loop),
+				)
+			}
+			| ProtocolVersion::V5 => {
+				let (client, event_loop) =
+					::rumqttc_v5_next::AsyncClient::builder(to_v5_options(
+						options,
+					)?)
+					.capacity(capacity)
+					.try_build()
+					.map_err(|e| {
+						MqttClientError::ConfigurationValue(e.to_string())
+					})?;
+				(
+					BackendClient::new(ProtocolClient::V5(client)),
+					BackendEventLoop::V5(event_loop),
+				)
+			}
+		})
+	}
+
+	/// Only called by the event loop while the current session is ready.
+	/// Never leave a blocked backend sender that could run during reconnect.
+	pub(super) fn try_publish_raw(
 		&self,
 		topic: &str,
 		payload: Bytes,
-		wire: PublishPropsWire,
-	) -> Result<(), MqttClientError> {
+		wire: &PublishPropsWire,
+	) -> Result<Completion, MqttClientError> {
 		let PublishPropsWire { qos, retain, v5 } = wire;
-		match self {
-			| BackendClient::V4(client) => {
+		match &self.protocol {
+			| ProtocolClient::V4(client) => {
 				if v5.is_some() {
 					return Err(CapabilityError::RequiresV5 {
 						feature: "MQTT 5 publish properties",
@@ -139,87 +164,150 @@ impl MqttBackend for BackendClient {
 					.into());
 				}
 				let options =
-					rumqttc_v4_next::PublishOptions::new(qos::to_backend(qos))
-						.retain(retain);
-				client
-					.publish(topic, payload, options)
-					.await
-					.map_err(client_error_v4)
-			}
-			| BackendClient::V5(client) => {
-				let mut options =
-					rumqttc_v5_next::PublishOptions::new(qos::to_backend(qos))
-						.retain(retain);
-				if let Some(props) = v5 {
-					options =
-						options.properties(build_publish_properties(props));
+					rumqttc_v4_next::PublishOptions::new((*qos).into())
+						.retain(*retain);
+				let notice = client
+					.try_publish_tracked(topic, payload, options)
+					.map_err(client_error_v4)?;
+				Ok(async move {
+					notice
+						.wait_completion_async()
+						.await
+						.map_err(BackendError::new)
 				}
-				client
-					.publish(topic, payload, options)
-					.await
-					.map_err(client_error_v5)
+				.boxed())
+			}
+			| ProtocolClient::V5(client) => {
+				let mut options =
+					rumqttc_v5_next::PublishOptions::new((*qos).into())
+						.retain(*retain);
+				if let Some(props) = v5 {
+					options = options
+						.properties(build_publish_properties(props.clone()));
+				}
+				let notice = client
+					.try_publish_tracked(topic, payload, options)
+					.map_err(client_error_v5)?;
+				Ok(async move {
+					notice
+						.wait_completion_async()
+						.await
+						.map_err(BackendError::new)
+				}
+				.boxed())
 			}
 		}
 	}
 
 	/// Subscribe to a single topic filter. The unbypassable v4 backstop mirrors
-	/// `publish_raw`: every subscribe path (initial, qos-raise, resubscribe)
+	/// `try_publish_raw`: every subscribe path (initial, qos-raise, resubscribe)
 	/// flows through here.
-	async fn subscribe_raw(
+	pub(crate) fn try_subscribe_raw(
 		&self,
 		topic: &str,
 		qos: QoS,
 		options: &SubscribeOptions,
-	) -> Result<(), MqttClientError> {
-		match self {
-			| BackendClient::V4(client) => {
+	) -> Result<Readiness, MqttClientError> {
+		match &self.protocol {
+			| ProtocolClient::V4(client) => {
 				if options.requires_v5() {
 					return Err(CapabilityError::RequiresV5 {
 						feature: options.requires_v5_feature(),
 					}
 					.into());
 				}
-				client
-					.subscribe(topic, qos::to_backend(qos))
-					.await
-					.map_err(client_error_v4)
+				let notice = client
+					.try_subscribe_tracked(topic, qos.into())
+					.map_err(client_error_v4)?;
+				Ok(async move {
+					let ack = notice
+						.wait_async()
+						.await
+						.map_err(|_| SubscriptionError::SubscribeFailed)?;
+					check_suback(ack.return_codes, |code| match code {
+						| rumqttc_v4_next::SubscribeReasonCode::Success(
+							qos,
+						) => Ok(qos.into()),
+						| failure => {
+							Err(sub_reason_v4(failure)
+								.expect("non-success SUBACK"))
+						}
+					})
+				}
+				.boxed()
+				.shared())
 			}
-			| BackendClient::V5(client) => client
-				.subscribe_many(std::iter::once(build_v5_filter(
-					topic, qos, options,
-				)))
-				.await
-				.map_err(client_error_v5),
+			| ProtocolClient::V5(client) => {
+				let filter = build_v5_filter(topic, qos, options);
+				let notice = client
+					.try_subscribe_many_tracked([filter])
+					.map_err(client_error_v5)?;
+				Ok(async move {
+					let ack = notice
+						.wait_async()
+						.await
+						.map_err(|_| SubscriptionError::SubscribeFailed)?;
+					check_suback(ack.return_codes, |code| match code {
+						| rumqttc_v5_next::SubscribeReasonCode::Success(
+							qos,
+						) => Ok(qos.into()),
+						| failure => {
+							Err(sub_reason_v5(failure)
+								.expect("non-success SUBACK"))
+						}
+					})
+				}
+				.boxed()
+				.shared())
+			}
 		}
 	}
 
-	async fn unsubscribe(&self, topic: &str) -> Result<(), MqttClientError> {
-		match self {
-			| BackendClient::V4(client) => {
+	pub(crate) async fn unsubscribe(
+		&self,
+		topic: &str,
+	) -> Result<(), MqttClientError> {
+		match &self.protocol {
+			| ProtocolClient::V4(client) => {
 				client.unsubscribe(topic).await.map_err(client_error_v4)
 			}
-			| BackendClient::V5(client) => {
+			| ProtocolClient::V5(client) => {
 				client.unsubscribe(topic).await.map_err(client_error_v5)
 			}
 		}
 	}
 
-	async fn disconnect(&self) -> Result<(), MqttClientError> {
-		match self {
-			| BackendClient::V4(client) => {
-				client.disconnect().await.map_err(client_error_v4)
-			}
-			| BackendClient::V5(client) => {
-				client.disconnect().await.map_err(client_error_v5)
-			}
+	pub(crate) async fn disconnect(
+		&self,
+		timeout: Duration,
+	) -> Result<(), MqttClientError> {
+		match &self.protocol {
+			| ProtocolClient::V4(client) => client
+				.disconnect_with_timeout(timeout)
+				.await
+				.map_err(client_error_v4),
+			| ProtocolClient::V5(client) => client
+				.disconnect_with_timeout(timeout)
+				.await
+				.map_err(client_error_v5),
 		}
 	}
 }
 
-impl MqttEventSource for BackendEventLoop {
-	type Error = BackendPollError;
+fn check_suback<T>(
+	codes: Vec<T>,
+	grant: fn(T) -> Result<QoS, crate::SubReasonCode>,
+) -> Result<QoS, SubscriptionError> {
+	let [code]: [T; 1] = codes
+		.try_into()
+		.map_err(|_| SubscriptionError::SubscribeFailed)?;
+	grant(code).map_err(|reason| SubscriptionError::Rejected { reason })
+}
 
-	async fn poll(&mut self) -> Result<BackendEvent, BackendPollError> {
+impl BackendEventLoop {
+	pub(crate) async fn poll(
+		&mut self,
+	) -> Result<BackendEvent, BackendPollError> {
 		match self {
 			| BackendEventLoop::V4(event_loop) => event_loop
 				.poll()
@@ -228,7 +316,7 @@ impl MqttEventSource for BackendEventLoop {
 				.map_err(BackendPollError::V4),
 			| BackendEventLoop::V5(event_loop) => {
 				match event_loop.poll().await {
-					// As upstream: a v5 broker DISCONNECT does NOT arrive as
+					// A v5 broker DISCONNECT does NOT arrive as
 					// `Ok(Incoming(Disconnect))` — the state machine turns it
 					// into `ServerDisconnect` on the poll ERROR path. A
 					// non-recoverable reason terminates the loop gracefully with
@@ -258,10 +346,7 @@ impl MqttEventSource for BackendEventLoop {
 }
 
 /// Normalize a v4 backend event onto the facade's [`BackendEvent`].
-///
-/// DIVERGENCE from upstream: the fork hands over the v4 topic as `Bytes`
-/// (zero-copy) where upstream hands over a `String`, so the UTF-8 gate upstream
-/// needs only on v5 is needed on both paths here.
+/// Both protocol versions deliver topic bytes requiring UTF-8 validation.
 fn event_from_v4(ev: ::rumqttc_v4_next::Event) -> BackendEvent {
 	use ::rumqttc_v4_next::{
 		ConnectReturnCode, Event, Outgoing, Packet, SubscribeReasonCode,
@@ -280,7 +365,7 @@ fn event_from_v4(ev: ::rumqttc_v4_next::Event) -> BackendEvent {
 					topic,
 					payload: p.payload,
 					meta: RawMeta {
-						qos: qos::from_backend(p.qos),
+						qos: p.qos.into(),
 						retain: p.retain,
 						dup: p.dup,
 						v5: None,
@@ -324,8 +409,6 @@ fn event_from_v4(ev: ::rumqttc_v4_next::Event) -> BackendEvent {
 
 /// Normalize a v5 backend event onto the facade's [`BackendEvent`].
 fn event_from_v5(ev: ::rumqttc_v5_next::Event) -> BackendEvent {
-	// DIVERGENCE: the fork gives each protocol crate its own `Outgoing`;
-	// upstream shares one between v4 and v5.
 	use ::rumqttc_v5_next::{ConnectReturnCode, Event, Outgoing, Packet};
 	match ev {
 		| Event::Incoming(Packet::ConnAck(ack))
@@ -341,7 +424,7 @@ fn event_from_v5(ev: ::rumqttc_v5_next::Event) -> BackendEvent {
 					topic,
 					payload: p.payload,
 					meta: RawMeta {
-						qos: qos::from_backend(p.qos),
+						qos: p.qos.into(),
 						retain: p.retain,
 						dup: p.dup,
 						v5: p.properties.map(mqtt5_meta),
@@ -411,7 +494,7 @@ fn build_v5_filter(
 	);
 	SubscribeFilter {
 		path: options.wire_filter(topic).into_owned(),
-		qos: qos::to_backend(qos),
+		qos: qos.into(),
 		nolocal: options.no_local,
 		preserve_retain: options.retain_as_published,
 		retain_forward_rule: retain_forward_rule(options.retain_handling),
@@ -434,51 +517,6 @@ fn build_publish_properties(props: PublishPropsNeutral) -> PublishProperties {
 	}
 }
 
-/// Constructs the fork's client/event-loop pair. The single place either
-/// protocol crate is instantiated.
-/// Named `Factory` for the same reason as the upstream sibling: `backend/mod.rs`
-/// names `active::protocol::Factory` once, with no per-backend `cfg`.
-pub(crate) struct Factory;
-
-impl MqttBackendFactory for Factory {
-	type Client = BackendClient;
-	type Events = BackendEventLoop;
-
-	fn connect(
-		options: &ConnectionOptions,
-		capacity: usize,
-	) -> Result<(Self::Client, Self::Events), MqttClientError> {
-		// DIVERGENCE: builder-only construction. Upstream has
-		// `AsyncClient::new(options, capacity)`.
-		Ok(match options.protocol {
-			| ProtocolVersion::V4 => {
-				let (client, event_loop) =
-					::rumqttc_v4_next::AsyncClient::builder(to_v4_options(
-						options,
-					)?)
-					.capacity(capacity)
-					.try_build()
-					.map_err(|e| {
-						MqttClientError::ConfigurationValue(e.to_string())
-					})?;
-				(BackendClient::V4(client), BackendEventLoop::V4(event_loop))
-			}
-			| ProtocolVersion::V5 => {
-				let (client, event_loop) =
-					::rumqttc_v5_next::AsyncClient::builder(to_v5_options(
-						options,
-					)?)
-					.capacity(capacity)
-					.try_build()
-					.map_err(|e| {
-						MqttClientError::ConfigurationValue(e.to_string())
-					})?;
-				(BackendClient::V5(client), BackendEventLoop::V5(event_loop))
-			}
-		})
-	}
-}
-
 #[cfg(test)]
 mod tests {
 	use std::time::Duration;
@@ -487,10 +525,9 @@ mod tests {
 	use mqtt_topic_engine::QoS;
 
 	use super::{
-		BackendClient, BackendEvent, BackendPollError, MqttBackend,
+		BackendClient, BackendEvent, BackendPollError, ProtocolClient,
 		RetainForwardRule, SubscribeFilter, build_publish_properties,
-		build_v5_filter, event_from_v4, event_from_v5, qos,
-		retain_forward_rule,
+		build_v5_filter, event_from_v4, event_from_v5, retain_forward_rule,
 	};
 	use crate::client::error::{
 		CapabilityError, ConnectReasonCode, ConnectionEstablishmentError,
@@ -549,46 +586,44 @@ mod tests {
 		)
 		.capacity(10)
 		.build();
-		(BackendClient::V4(client), eventloop)
+		(BackendClient::new(ProtocolClient::V4(client)), eventloop)
 	}
 
-	#[tokio::test]
-	async fn v4_publish_with_v5_property_is_capability_error() {
+	#[test]
+	fn v4_publish_with_v5_property_is_capability_error() {
 		let (client, _eventloop) = v4_client();
 		let wire = PublishOptions::builder()
 			.content_type("application/json")
 			.build()
 			.into_wire(QoS::AtMostOnce, false);
 		let err = client
-			.publish_raw("t", Bytes::from_static(b"x"), wire)
-			.await
-			.expect_err("a v5 property on a v4 connection must be rejected");
+			.try_publish_raw("t", Bytes::from_static(b"x"), &wire)
+			.err()
+			.expect("a v5 property on a v4 connection must be rejected");
 		assert!(matches!(
 			err,
 			MqttClientError::Capability(CapabilityError::RequiresV5 { .. })
 		));
 	}
 
-	#[tokio::test]
-	async fn v4_plain_publish_enqueues() {
+	#[test]
+	fn v4_plain_publish_enqueues() {
 		let (client, _eventloop) = v4_client();
 		let wire = PublishPropsWire::plain(QoS::AtMostOnce, false);
-		client
-			.publish_raw("t", Bytes::from_static(b"x"), wire)
-			.await
+		let _notice = client
+			.try_publish_raw("t", Bytes::from_static(b"x"), &wire)
 			.expect("a qos/retain-only publish is v4-legal and enqueues");
 	}
 
-	#[tokio::test]
-	async fn v4_subscribe_with_v5_option_is_capability_error() {
+	#[test]
+	fn v4_subscribe_with_v5_option_is_capability_error() {
 		let (client, _eventloop) = v4_client();
 		let options = SubscribeOptions {
 			retain_handling: RetainHandling::Never,
 			..Default::default()
 		};
 		let err = client
-			.subscribe_raw("t/+", QoS::AtLeastOnce, &options)
-			.await
+			.try_subscribe_raw("t/+", QoS::AtLeastOnce, &options)
 			.expect_err(
 				"a v5 subscribe option on a v4 connection must be rejected",
 			);
@@ -598,16 +633,15 @@ mod tests {
 		));
 	}
 
-	#[tokio::test]
-	async fn v4_subscribe_with_share_group_is_capability_error() {
+	#[test]
+	fn v4_subscribe_with_share_group_is_capability_error() {
 		let (client, _eventloop) = v4_client();
 		let options = SubscribeOptions {
 			share_group: Some("workers".parse().unwrap()),
 			..Default::default()
 		};
 		let err = client
-			.subscribe_raw("t/+", QoS::AtLeastOnce, &options)
-			.await
+			.try_subscribe_raw("t/+", QoS::AtLeastOnce, &options)
 			.expect_err("a shared subscription on a v4 connection is rejected");
 		match err {
 			| MqttClientError::Capability(CapabilityError::RequiresV5 {
@@ -620,16 +654,15 @@ mod tests {
 		}
 	}
 
-	#[tokio::test]
-	async fn v4_default_subscribe_enqueues() {
+	#[test]
+	fn v4_default_subscribe_enqueues() {
 		let (client, _eventloop) = v4_client();
-		client
-			.subscribe_raw(
+		let _ready = client
+			.try_subscribe_raw(
 				"t/+",
 				QoS::AtLeastOnce,
 				&SubscribeOptions::default(),
 			)
-			.await
 			.expect("a default-options subscribe is v4-legal and enqueues");
 	}
 
@@ -646,7 +679,7 @@ mod tests {
 		let mixed = Event::Incoming(Packet::SubAck(SubAck::new(
 			1,
 			vec![
-				SubscribeReasonCode::Success(qos::to_backend(QoS::AtLeastOnce)),
+				SubscribeReasonCode::Success(QoS::AtLeastOnce.into()),
 				SubscribeReasonCode::Failure,
 			],
 		)));
@@ -657,9 +690,7 @@ mod tests {
 
 		let all_ok = Event::Incoming(Packet::SubAck(SubAck::new(
 			2,
-			vec![SubscribeReasonCode::Success(qos::to_backend(
-				QoS::AtMostOnce,
-			))],
+			vec![SubscribeReasonCode::Success(QoS::AtMostOnce.into())],
 		)));
 		assert!(failures(event_from_v4(all_ok)).is_empty());
 	}
@@ -670,7 +701,7 @@ mod tests {
 		let mixed = Event::Incoming(Packet::SubAck(SubAck {
 			pkid: 1,
 			return_codes: vec![
-				SubscribeReasonCode::Success(qos::to_backend(QoS::AtMostOnce)),
+				SubscribeReasonCode::Success(QoS::AtMostOnce.into()),
 				SubscribeReasonCode::NotAuthorized,
 			],
 			properties: None,
@@ -682,23 +713,20 @@ mod tests {
 
 		let all_ok = Event::Incoming(Packet::SubAck(SubAck {
 			pkid: 2,
-			return_codes: vec![SubscribeReasonCode::Success(qos::to_backend(
-				QoS::ExactlyOnce,
-			))],
+			return_codes: vec![SubscribeReasonCode::Success(
+				QoS::ExactlyOnce.into(),
+			)],
 			properties: None,
 		}));
 		assert!(failures(event_from_v5(all_ok)).is_empty());
 	}
 
-	/// The gate upstream needs only on v5. The fork hands v4 topics over as
-	/// `Bytes`, so a spec-violating broker can reach this path on either
-	/// protocol — dropped with a warning rather than panicking or corrupting.
 	#[test]
 	fn v4_non_utf8_topic_is_dropped_not_panicked() {
 		use ::rumqttc_v4_next::{Event, Packet, Publish};
 		let mut publish = Publish::new(
 			"placeholder",
-			qos::to_backend(QoS::AtMostOnce),
+			QoS::AtMostOnce.into(),
 			Bytes::from_static(b"x"),
 		);
 		publish.topic = Bytes::from_static(&[0xff, 0xfe]);
@@ -733,10 +761,8 @@ mod tests {
 			QoS::AtLeastOnce,
 			&SubscribeOptions::default(),
 		);
-		let plain = SubscribeFilter::new(
-			"sensors/+/temp",
-			qos::to_backend(QoS::AtLeastOnce),
-		);
+		let plain =
+			SubscribeFilter::new("sensors/+/temp", QoS::AtLeastOnce.into());
 		assert_eq!(built, plain);
 	}
 

@@ -87,8 +87,7 @@ pub enum CapabilityError {
 		/// The feature that was requested
 		feature: &'static str,
 	},
-	/// The feature is not supported by the active backend (reserved for the
-	/// post-0.4 ack-track backends).
+	/// The client cannot provide this operation.
 	#[error("`{feature}` is not supported by the active backend")]
 	UnsupportedByBackend {
 		/// The feature that was requested
@@ -174,6 +173,12 @@ pub enum UrlParseError {
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectionEstablishmentError {
+	/// The broker resumed an MQTT 5 session without matching local state.
+	#[error(
+		"Cannot resume MQTT 5 session without matching local session state"
+	)]
+	MissingSessionState,
+
 	/// Network-level connection failure (DNS, TCP, TLS, I/O, protocol state)
 	#[error("Network connection failed: {0}")]
 	Network(#[source] BackendError),
@@ -215,6 +220,12 @@ pub enum ConnectionEstablishmentError {
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum MqttClientError {
+	/// The graceful shutdown deadline expired before the connection drained.
+	#[error("MQTT shutdown timed out")]
+	ShutdownTimeout,
+	/// The event loop terminated before sending DISCONNECT.
+	#[error("MQTT connection terminated during shutdown")]
+	ShutdownInterrupted,
 	/// Failed to hand an operation to the MQTT request queue
 	#[error("Client operation failed: {0}")]
 	ClientOperation(#[from] ClientOperationError),

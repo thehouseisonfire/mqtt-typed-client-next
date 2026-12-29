@@ -1,13 +1,9 @@
-//! Reserved subscription-grant types (MQTT 5 SUBACK outcome, Track B).
+//! MQTT subscription outcomes.
 //!
-//! These describe the per-subscription result the broker reports in a SUBACK:
-//! the QoS actually granted, or the reason a filter was rejected. They are
-//! **never constructed in 0.4** — the addressable per-subscriber delivery of
-//! [`SubscriptionGranted`](crate::ReceiveEvent::SubscriptionGranted) /
-//! [`SubscriptionLost`](crate::ReceiveEvent::SubscriptionLost) needs the
-//! subscriber-id reverse mapping that lands with Track B. The types (and their
-//! wire mappings) exist now so those reserved `ReceiveEvent` variants have a
-//! stable public payload and adding the delivery later is not a semver break.
+//! Setup failures carry a [`SubReasonCode`] in
+//! [`crate::errors::SubscriptionError::Rejected`].
+//! [`SubscriptionGrant`] and [`SubscriptionLoss`] are reserved for future
+//! delivery through [`crate::ReceiveEvent`].
 
 use mqtt_topic_engine::QoS;
 

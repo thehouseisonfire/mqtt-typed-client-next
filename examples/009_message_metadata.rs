@@ -58,8 +58,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let mut subscriber = topic_client.subscribe().await?;
 	println!("Subscribed to: telemetry/+");
 
-	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
 	let _ = topic_client
 		.publish("sensor_42", &Reading { celsius: 21.7 })
 		.await?;

@@ -75,9 +75,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		 macro)"
 	);
 
-	// Small delay to ensure subscriptions are ready
-	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
 	// Publish modern sensor data (Wincode)
 	let modern_data = BinaryData {
 		value: 42,

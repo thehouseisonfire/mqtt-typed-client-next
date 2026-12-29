@@ -11,11 +11,9 @@ categories = ["network-programming", "asynchronous"]
 authors = ["Artem Holovskyi <artem.holovskyi@gmail.com>"]
 readme = "README.md"
 
-# Explicit, for the same reason as the root crate: `all-features` stops being a
-# buildable configuration once mutually exclusive backends exist.
+# Keep the documented features in sync with CI.
 [package.metadata.docs.rs]
 features = [
-	"backend-rumqttc",
 	"wincode-serializer",
 	"json",
 	"messagepack",
@@ -33,62 +31,26 @@ features = [
 ]
 
 [features]
-default = ["backend-rumqttc", "wincode-serializer", "json"]
+default = ["wincode-serializer", "json"]
 
-# Backend selection. EXACTLY ONE must be enabled; `src/backend/mod.rs` turns
-# either wrong count into a compile error naming the fix. Building with
-# `--no-default-features` therefore requires naming a backend explicitly.
-#
-# Deliberately does NOT enable `mqtt-topic-engine/rumqttc`. That link used to
-# supply the QoS conversions, which put methods naming a backend crate on a
-# semver-covered public re-export and made them appear and disappear with the
-# selected backend — and it did not generalise: the fork unifies v4/v5 QoS into
-# one `mqttbytes-core` type, which the engine's two-impl shape cannot express.
-# Every backend now carries its own mapping in `backend/<name>/qos.rs`, so
-# adding a backend never touches the engine.
-backend-rumqttc = ["dep:rumqttc"]
-# Experimental fork. Disable the default backend when opting in.
-backend-rumqttc-next = ["dep:rumqttc_v4_next", "dep:rumqttc_v5_next"]
-# EXPERIMENTAL PROOF OF CONCEPT. Not a supported
-# configuration: v0 speaks MQTT 5 only, has no TLS (combining it with a `tls-*`
-# feature is a compile error), and acknowledges inbound messages automatically.
-# It exists to answer one question — whether a trustworthy disconnect signal can
-# be synthesized on a backend that emits none — see
-# docs/DESIGN_BACKEND_ABSTRACTION.md §6 #1 and §9a. Never name it in a feature
-# list handed to cargo or docs.rs.
-backend-mqtt5 = ["dep:mqtt5"]
-
-# Transport capability features: forward to whichever backend is selected, never
-# change public type shapes (see docs/research/DUAL_PROTOCOL_API_DESIGN_2026.md).
-# The fork happens to use upstream's feature names, so each line is a plain
-# union across the backends rather than a per-backend spelling.
-#
-# `pkg?/…` — the `?` keeps the dependency GRAPH clean, which is the point.
-# Without it, asking for TLS would build all three backend crates whichever
-# backend was selected. (It would not select a backend: that keys on the
-# `backend-*` features, and `dep:` syntax means no implicit feature of the same
-# name exists at all — such a build would still hit the no-backend error.)
+# Enable the same transports for both protocol versions.
 websocket = [
-	"rumqttc?/websocket",
-	"rumqttc_v4_next?/websocket",
-	"rumqttc_v5_next?/websocket",
+	"rumqttc_v4_next/websocket",
+	"rumqttc_v5_next/websocket",
 ]
 tls-rustls = [
-	"rumqttc?/use-rustls",
-	"rumqttc_v4_next?/use-rustls",
-	"rumqttc_v5_next?/use-rustls",
+	"rumqttc_v4_next/use-rustls",
+	"rumqttc_v5_next/use-rustls",
 ]
 tls-rustls-no-provider = [
-	"rumqttc?/use-rustls-no-provider",
-	"rumqttc_v4_next?/use-rustls-no-provider",
-	"rumqttc_v5_next?/use-rustls-no-provider",
+	"rumqttc_v4_next/use-rustls-no-provider",
+	"rumqttc_v5_next/use-rustls-no-provider",
 ]
 tls-native = [
-	"rumqttc?/use-native-tls",
-	"rumqttc_v4_next?/use-native-tls",
-	"rumqttc_v5_next?/use-native-tls",
+	"rumqttc_v4_next/use-native-tls",
+	"rumqttc_v5_next/use-native-tls",
 ]
-proxy = ["rumqttc?/proxy", "rumqttc_v4_next?/proxy", "rumqttc_v5_next?/proxy"]
+proxy = ["rumqttc_v4_next/proxy", "rumqttc_v5_next/proxy"]
 # SEMVER-EXEMPT escape hatch: raw backend options access (backend_tweak).
 unstable-backend-api = []
 wincode-serializer = ["dep:wincode"]
@@ -107,10 +69,8 @@ wincode = { workspace = true, optional = true }
 bytes = "1.12"
 futures = "0.3.34"
 lru.workspace = true
-rumqttc = { workspace = true, optional = true }
-rumqttc_v4_next = { workspace = true, optional = true }
-rumqttc_v5_next = { workspace = true, optional = true }
-mqtt5 = { workspace = true, optional = true }
+rumqttc_v4_next.workspace = true
+rumqttc_v5_next.workspace = true
 url = { version = "2.5.9", default-features = false }
 serde = { workspace = true, optional = true }
 thiserror.workspace = true
@@ -123,12 +83,7 @@ postcard = { version = "1.2", optional = true, default-features = false, feature
 prost = { version = "0.14.6", optional = true }
 ron = { version = "0.12", optional = true }
 flexbuffers = { version = "26", optional = true }
-# NO features. The engine's `rumqttc` feature (QoS conversions to rumqttc's own
-# types) is not enabled from anywhere in this workspace any more — see the
-# `backend-rumqttc` entry in `[features]`. Enabling it here would pull rumqttc in
-# through the engine on every backend, including ones that must not link it.
-mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
-
+mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.1", features = ["rumqttc-next"] }
 
 # Dev-only: used by tests to exercise the `mqtt_topic` macro against core types.
 # Path-only (NO version) on purpose: cargo strips path-only dev-deps from the

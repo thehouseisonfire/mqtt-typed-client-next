@@ -90,9 +90,6 @@ async fn test_macro_per_topic_serializer_round_trip() {
 		.await
 		.expect("subscribe to JSON-serialized topic");
 
-	// Give the subscription time to settle on the broker.
-	tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-
 	let sent = DeviceStatus {
 		message: "operational".to_string(),
 		count: 7,
