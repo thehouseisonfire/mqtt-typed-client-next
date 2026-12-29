@@ -28,9 +28,8 @@ the backends are mutually exclusive.
 
 ## Coding Style
 
-Use Rust 2024, hard tabs, and an 80-column width as configured in
-`rustfmt.toml`. Use `snake_case` for modules and functions, `UpperCamelCase`
-for types, and `SCREAMING_SNAKE_CASE` for constants. Document public APIs.
+Use hard tabs, and an 80-column width as configured in `rustfmt.toml`. Document
+public APIs.
 
 - `cargo +nightly fmt --all -- --check` matches CI’s formatting check.
 - `cargo clippy --workspace --all-targets -- -D warnings` treats warnings as errors.

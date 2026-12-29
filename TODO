@@ -1,0 +1,3 @@
+update all deps, correctly and idiomatically.
+Figure out why it is on nightly and if it can be brough to stable.
+Also add mosquitto for testing
