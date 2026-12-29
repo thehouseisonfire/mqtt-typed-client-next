@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::convert::TryFrom;
 use std::fmt::{self, Display, Write};
 use std::slice::Iter;
+use std::str::FromStr;
 use std::sync::Arc;
 #[cfg(feature = "lru-cache")]
 use std::sync::Mutex;
@@ -634,6 +635,14 @@ impl TryFrom<&str> for TopicPatternPath {
 
 	fn try_from(value: &str) -> Result<Self, Self::Error> {
 		Self::new_from_string(value, CacheStrategy::NoCache)
+	}
+}
+
+impl FromStr for TopicPatternPath {
+	type Err = TopicPatternError;
+
+	fn from_str(value: &str) -> Result<Self, Self::Err> {
+		Self::try_from(value)
 	}
 }
 

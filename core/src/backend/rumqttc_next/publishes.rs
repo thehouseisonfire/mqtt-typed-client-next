@@ -161,7 +161,7 @@ impl RequestQueue {
 		// The RPC task may not have run its timer yet. Check the absolute
 		// deadline here, including on every retry after a full backend queue.
 		if request.reply.poll_closed(cx).is_pending()
-			&& !request.deadline.is_some_and(|end| Instant::now() >= end)
+			&& request.deadline.is_none_or(|end| Instant::now() < end)
 		{
 			let result = self.client.try_publish_raw(
 				request.topic.as_str(),

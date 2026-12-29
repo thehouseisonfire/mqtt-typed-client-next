@@ -8,8 +8,7 @@ use crate::CacheStrategy;
 use crate::{TopicPatternError, TopicPatternPath};
 
 fn create_pattern(pattern: &str) -> TopicPatternPath {
-	TopicPatternPath::new_from_string(pattern, CacheStrategy::NoCache)
-		.expect("Pattern should be valid")
+	pattern.parse().expect("Pattern should be valid")
 }
 
 trait TopicPatternPathTestExt {
