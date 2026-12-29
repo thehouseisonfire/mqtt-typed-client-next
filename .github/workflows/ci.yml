@@ -271,10 +271,14 @@ jobs:
         done
         echo "broker did not become ready in time"; exit 1
 
-    - name: Test basic examples
+    - name: Build basic examples
+      run: >-
+        cargo build --features "$FULL_FEATURES"
+        --example 000_hello_world --example 001_ping_pong
+
+    - name: Run basic examples
       run: |
-        timeout 30s cargo run --example 000_hello_world --features "$FULL_FEATURES" || echo "Example completed or timed out"
-        timeout 30s cargo run --example 001_ping_pong --features "$FULL_FEATURES" || echo "Example completed or timed out"
+        timeout --kill-after=5s 30s ./target/debug/examples/000_hello_world
+        timeout --kill-after=5s 30s ./target/debug/examples/001_ping_pong
       env:
-        # examples/shared/config.rs reads MQTT_BROKER (not MQTT_BROKER_URL)
         MQTT_BROKER: mqtt://localhost:1883
