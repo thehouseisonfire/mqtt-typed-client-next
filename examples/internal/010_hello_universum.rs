@@ -7,12 +7,12 @@
 //! structured communication system where different actors can ask the World
 //!
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient};
+use wincode::{SchemaRead, SchemaWrite};
+use mqtt_typed_client::{WincodeSerializer, MqttClient};
 use mqtt_typed_client_macros::mqtt_topic;
 use tokio::signal;
 
-#[derive(Encode, Decode)]
+#[derive(SchemaWrite, SchemaRead)]
 struct Message {
 	text: String,
 }
@@ -33,7 +33,7 @@ pub struct MessageTopic {
 const WORLD: &str = "World";
 
 async fn spawn_world(
-	client: &MqttClient<BincodeSerializer>,
+	client: &MqttClient<WincodeSerializer>,
 ) -> mqtt_typed_client::Result<()> {
 	println!("\nUniversum spawned!\n");
 	let topic_client = client.message_topic();
@@ -56,7 +56,7 @@ async fn spawn_world(
 }
 
 async fn spawn_actor(
-	client: &MqttClient<BincodeSerializer>,
+	client: &MqttClient<WincodeSerializer>,
 	actor: &str,
 	question: &str,
 ) -> mqtt_typed_client::Result<()> {
@@ -102,7 +102,7 @@ fn get_broker_url() -> String {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&get_broker_url())
+		MqttClient::<WincodeSerializer>::connect(&get_broker_url())
 			.await
 			.inspect_err(|e| {
 				eprintln!("❌ Connection failed:{e}. Try:");

@@ -8,11 +8,12 @@
 - `macros/` defines procedural macros such as `#[mqtt_topic]`.
   `mqtt-topic-engine/` handles topic patterns, matching, and routing.
 - `tests/` contains integration suites. Find numbered demos in `examples/`,
-  design notes in `docs/`, and the local EMQX broker setup in `dev/`.
+  design notes in `docs/`, and local EMQX and Mosquitto brokers in `dev/`.
 
 ## Build and Run Locally
 
 Run commands from the repository root. Use stable Rust for development.
+The workspace minimum is Rust 1.89.0.
 
 - `cargo build --workspace` builds all crates with default features.
 - `bash dev/certs/generate-certs.sh` generates local TLS certificates once
@@ -31,7 +32,7 @@ the backends are mutually exclusive.
 Use hard tabs, and an 80-column width as configured in `rustfmt.toml`. Document
 public APIs.
 
-- `cargo +nightly fmt --all -- --check` matches CI’s formatting check.
+- `cargo fmt --all -- --check` matches CI’s formatting check.
 - `cargo clippy --workspace --all-targets -- -D warnings` treats warnings as errors.
 
 ## Testing
@@ -47,8 +48,9 @@ serially. Requiring the broker prevents silent skips.
 MQTT_REQUIRE_BROKER=1 cargo test --tests -- --test-threads=1
 ```
 
-Tests read `MQTT_BROKER_URL`. For feature-gated tests, use the explicit
-feature sets in `.github/workflows/ci.yml`.
+For Mosquitto, run `docker compose -f dev/docker-compose.yml up -d --wait mosquitto`
+and set `MQTT_BROKER_URL=mqtt://127.0.0.1:1884` for the same command.
+For feature-gated tests, use the feature sets in `.github/workflows/ci.yml`.
 
 ## Commits and Pull Requests
 

@@ -55,7 +55,8 @@ struct Established {
 }
 
 impl<F> MqttClient<F>
-where F: Default + Clone + Send + Sync + 'static
+where
+	F: Default + Clone + Send + Sync + 'static,
 {
 	/// Create MQTT client with default configuration.
 	///
@@ -472,38 +473,43 @@ impl<F> MqttClient<F> {
 	/// # Example
 	///
 	/// ```rust,no_run
-	/// use mqtt_typed_client_core::{MqttClient, BincodeSerializer, JsonSerializer};
+	/// # #[cfg(all(feature = "wincode-serializer", feature = "json"))]
+	/// # {
+	/// use mqtt_typed_client_core::{MqttClient, WincodeSerializer, JsonSerializer};
 	/// use serde::{Deserialize, Serialize};
-	/// use bincode::{Encode, Decode};
+	/// use wincode::{SchemaWrite, SchemaRead};
 	///
-	/// #[derive(Serialize, Deserialize, Encode, Decode)]
+	/// #[derive(Serialize, Deserialize)]
 	/// struct LegacyData { value: f64 }
 	///
-	/// #[derive(Serialize, Deserialize, Encode, Decode)]
+	/// #[derive(SchemaWrite, SchemaRead)]
 	/// struct ModernData { value: f64 }
 	///
 	/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-	/// // Connect with default Bincode serializer
-	/// let (client, connection) = MqttClient::<BincodeSerializer>::connect("mqtt://localhost?client_id=doc_client").await?;
+	/// // Connect with default Wincode serializer
+	/// let (client, connection) = MqttClient::<WincodeSerializer>::connect("mqtt://localhost?client_id=doc_client").await?;
 	///
 	/// // Use JSON serializer for legacy topics
 	/// let json_client = client.clone_with_serializer::<JsonSerializer>();
 	/// let legacy_sub = json_client.subscribe::<LegacyData>("legacy/sensors/+").await?;
 	///
-	/// // Original client with Bincode still usable
+	/// // Original client with Wincode still usable
 	/// let modern_sub = client.subscribe::<ModernData>("v2/sensors/+").await?;
 	/// # Ok(())
 	/// # }
+	/// # }
 	/// ```
 	pub fn clone_with_serializer<S>(&self) -> MqttClient<S>
-	where S: Default + Clone + Send + Sync + 'static {
+	where
+		S: Default + Clone + Send + Sync + 'static,
+	{
 		self.clone_with_custom_serializer(S::default())
 	}
 
 	/// Clone client with a custom-configured serializer instance.
 	///
 	/// Use this method when you need non-default serializer configuration,
-	/// such as custom encoding settings for Bincode or other serializers
+	/// such as custom encoding settings for Wincode or other serializers
 	/// that support configuration.
 	///
 	/// This is a lightweight operation - the underlying MQTT connection
@@ -516,25 +522,27 @@ impl<F> MqttClient<F> {
 	/// # Example
 	///
 	/// ```rust,no_run
-	/// use mqtt_typed_client_core::{MqttClient, BincodeSerializer};
-	/// use serde::{Deserialize, Serialize};
-	/// use bincode::{Encode, Decode};
+	/// # #[cfg(feature = "wincode-serializer")]
+	/// # {
+	/// use mqtt_typed_client_core::{MqttClient, WincodeSerializer};
+	/// use wincode::{SchemaRead, SchemaWrite};
 	///
-	/// #[derive(Serialize, Deserialize, Encode, Decode)]
+	/// #[derive(SchemaWrite, SchemaRead)]
 	/// struct Data { value: f64 }
 	///
 	/// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-	/// let (client, connection) = MqttClient::<BincodeSerializer>::connect("mqtt://localhost?client_id=doc_client").await?;
+	/// let (client, connection) = MqttClient::<WincodeSerializer>::connect("mqtt://localhost?client_id=doc_client").await?;
 	///
-	/// // Create custom Bincode configuration
-	/// let custom_config = bincode::config::standard()
-	///     .with_little_endian();
-	/// let custom_bincode = BincodeSerializer::with_config(custom_config);
+	/// // Create custom Wincode configuration
+	/// let custom_config = wincode::config::DefaultConfig::default()
+	///     .with_varint_encoding();
+	/// let custom_wincode = WincodeSerializer::with_config(custom_config);
 	///
 	/// // Use custom-configured serializer
-	/// let custom_client = client.clone_with_custom_serializer(custom_bincode);
+	/// let custom_client = client.clone_with_custom_serializer(custom_wincode);
 	/// let publisher = custom_client.get_publisher::<Data>("topic/with/custom/encoding")?;
 	/// # Ok(())
+	/// # }
 	/// # }
 	/// ```
 	pub fn clone_with_custom_serializer<S>(

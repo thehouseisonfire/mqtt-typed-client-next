@@ -10,7 +10,7 @@ A **type-safe async MQTT client** built on top of rumqttc
 [![Crates.io](https://img.shields.io/crates/v/mqtt-typed-client.svg)](https://crates.io/crates/mqtt-typed-client)
 [![Documentation](https://docs.rs/mqtt-typed-client/badge.svg)](https://docs.rs/mqtt-typed-client)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/holovskyi/mqtt-typed-client/blob/main/LICENSE-MIT)
-[![MSRV](https://img.shields.io/badge/MSRV-1.85.1-blue.svg)](https://blog.rust-lang.org/2025/01/09/Rust-1.85.0.html)
+[![MSRV](https://img.shields.io/badge/MSRV-1.89.0-blue.svg)](https://blog.rust-lang.org/2025/08/07/Rust-1.89.0.html)
 
 </div>
 
@@ -75,36 +75,36 @@ tokio::select! {
 - **Reconnect that keeps subscriptions** — automatic resubscribe on reconnect (happy path), graceful shutdown, LWT
 - **MQTT 5** — connect with protocol 5 for typed publish properties, request/response fields, and per-message v5 metadata (see [MQTT 5](#mqtt-5) below)
 
-**MSRV**: Rust 1.85.1 (driven by default `bincode` serializer; can be lowered with alternative serializers)
+The workspace requires Rust 1.89.0 or newer.
 
 ## Quick Start
 
-Add the crate and the few deps the derive example needs:
+For this unreleased version, point Cargo at your local checkout.
+
 ```toml
 [dependencies]
-mqtt-typed-client = "0.4.0"
+mqtt-typed-client = { path = "../mqtt-typed-client" }
 tokio = { version = "1", features = ["full"] }
-serde = { version = "1", features = ["derive"] }
-bincode = "2"
+wincode = { version = "0.6.3", features = ["derive"] }
 ```
 
-> `serde` is needed for the `Serialize`/`Deserialize` derives and `bincode` for the
-> default serializer's `Encode`/`Decode`. Switch serializers (e.g. `json`) and the
-> derive requirements change accordingly.
+Derive `SchemaWrite` and `SchemaRead` on each Wincode payload. JSON topics
+use Serde's `Serialize` and `Deserialize` instead.
 
 ```rust,no_run
+// The topic macro references the core API through this crate name.
+extern crate mqtt_typed_client as mqtt_typed_client_core;
 use mqtt_typed_client::prelude::*;
-use serde::{Deserialize, Serialize};
-use bincode::{Encode, Decode};
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Serialize, Deserialize, Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 enum SensorStatus {
     Active,
     Inactive,
     Maintenance,
 }
 
-#[derive(Serialize, Deserialize, Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct SensorReading {
     temperature: f64,
     status: SensorStatus,    // enum field
@@ -122,7 +122,7 @@ struct SensorTopic {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Connect to MQTT broker
-    let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+    let (client, connection) = MqttClient::<WincodeSerializer>::connect(
         "mqtt://broker.hivemq.com:1883?client_id=demo_client"
     ).await?;
 
@@ -167,12 +167,12 @@ Connect with protocol 5 to send MQTT 5 PUBLISH properties. MQTT 3.1.1 stays the
 default; the v5 stack ships in the same crate with no MSRV or edition bump.
 
 ```rust,ignore
-use mqtt_typed_client::{BincodeSerializer, MqttClient, PublishOptions};
+use mqtt_typed_client::{WincodeSerializer, MqttClient, PublishOptions};
 use std::time::Duration;
 
 // protocol=5 selects the v5 stack
 let (client, connection) =
-    MqttClient::<BincodeSerializer>::connect("mqtt://broker:1883?protocol=5").await?;
+    MqttClient::<WincodeSerializer>::connect("mqtt://broker:1883?protocol=5").await?;
 
 // per-publish v5 properties via the builder
 let opts = PublishOptions::builder()
@@ -249,14 +249,14 @@ cargo run --example 000_hello_world
 
 Multiple serialization formats are supported via feature flags:
 
-- `bincode` - Binary serialization (default, most efficient)
+- `wincode` - Binary serialization with `WincodeSerializer` (default)
 - `json` - JSON serialization (default, human-readable)
 - `messagepack` - MessagePack binary format
 - `cbor` - CBOR binary format
 - `postcard` - Embedded-friendly binary format
 - `ron` - Rusty Object Notation
 - `flexbuffers` - FlatBuffers FlexBuffers
-- `protobuf` - Protocol Buffers (requires generated types)
+- `protobuf` - Protocol Buffers (requires `prost::Message` from prost 0.14)
 
 Two more serializers are **always available** (they pull no extra dependency), so
 they need no feature flag:
@@ -272,13 +272,41 @@ mqtt-typed-client = { version = "0.4.0", features = ["messagepack", "cbor"] }
 
 Custom serializers can be implemented by implementing the `MessageSerializer` trait.
 
-**Choosing a serializer:**
+### Migrating from Bincode 2
+
+Replace the `bincode` feature with `wincode` (in the core crate,
+`bincode-serializer` becomes `wincode-serializer`). Replace `BincodeSerializer`
+with `WincodeSerializer` and update the derives as shown in the quick start.
+
+**The default wire format changes.** Wincode uses little-endian fixed-width
+integers. The previous default used variable-length integers. Upgrade publishers
+and subscribers together and republish retained values, or move to new topics.
+Each MQTT payload must contain exactly one value. Wincode also limits
+preallocation to 4 MiB by default.
+
+For existing variable-length data, test your schemas against saved payloads
+before switching. This configuration matches the previous encoding for the
+integer and string pair tested in the serializer suite.
+
+```rust
+use mqtt_typed_client::{MessageSerializer, WincodeSerializer};
+
+let config = wincode::config::DefaultConfig::default().with_varint_encoding();
+let serializer = WincodeSerializer::with_config(config);
+let bytes = serializer.serialize(&(300_u32, String::from("hi"))).unwrap();
+assert_eq!(bytes, [251, 44, 1, 2, b'h', b'i']);
+```
+
+Use `client.clone_with_custom_serializer(serializer)` to apply this
+configuration to a connection.
+
+### Choosing a serializer
 
 - **Interop with an existing (non-Rust) system** → `TextSerializer` /
   `RawBytesSerializer`. Payloads are *bare* values (`21.5`, `ON`, Homie `255,0,0`,
-  raw bytes), not framed structs — JSON would quote strings (`"21.5"`) and bincode
+  raw bytes), not framed structs — JSON would quote strings (`"21.5"`) and wincode
   would length-prefix, so neither round-trips.
-- **Performance / embedded / no_std** → `bincode`, `postcard`.
+- **Performance / embedded / no_std** → `wincode`, `postcard`.
 - **Human-readable** → `json`, `ron`.
 
 > **Interop tip.** `TextSerializer` is a blanket over any `T: Display + FromStr` —
@@ -406,7 +434,7 @@ message saying so.
 | Feature | Backend |
 | --- | --- |
 | `backend-rumqttc` *(default)* | upstream [`rumqttc`](https://crates.io/crates/rumqttc) — the supported choice |
-| `backend-rumqttc-next` | the maintained [fork](https://github.com/thehouseisonfire/rumqtt) (`rumqttc-v4-next` / `rumqttc-v5-next`) — **experimental**, requires Rust 1.89 |
+| `backend-rumqttc-next` | the maintained [fork](https://github.com/thehouseisonfire/rumqtt) (`rumqttc-v4-next` / `rumqttc-v5-next`) — **experimental** |
 
 Since `backend-rumqttc` is a default feature, picking the other one means
 turning defaults off:
@@ -453,10 +481,9 @@ For cases where you need direct control without macros:
 
 ```rust,no_run
 use mqtt_typed_client::prelude::*;
-use serde::{Deserialize, Serialize};
-use bincode::{Encode, Decode};
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Serialize, Deserialize, Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct SensorData {
     temperature: f64,
     humidity: f64,
@@ -464,7 +491,7 @@ struct SensorData {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+    let (client, connection) = MqttClient::<WincodeSerializer>::connect(
         "mqtt://broker.hivemq.com:1883?client_id=demo_client"
     ).await?;
 

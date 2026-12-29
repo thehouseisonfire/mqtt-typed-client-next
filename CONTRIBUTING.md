@@ -45,6 +45,10 @@ Feature requests are welcome! Please:
 
 ### Development Setup
 
+Use stable Rust for building, testing and formatting. CI also checks beta,
+nightly and the minimum supported Rust version. For live tests, follow the
+[EMQX and Mosquitto instructions](dev/README.md).
+
 ```bash
 # Clone the repository
 git clone https://github.com/holovskyi/mqtt-typed-client.git
@@ -74,37 +78,22 @@ The two backends are:
 - **`backend-rumqttc`** — upstream `rumqttc`. On by default, and what docs.rs
   builds.
 - **`backend-rumqttc-next`** — the `thehouseisonfire` fork
-  (`rumqttc-v4-next` / `rumqttc-v5-next`). Experimental, and **needs Rust
-  1.89+**, above this workspace's declared `rust-version` of 1.85.1 — Cargo has
-  no per-feature MSRV, so this is documented rather than declared. Because
-  `backend-rumqttc` is a default feature, selecting the fork means turning
-  defaults off and restating what you still want.
+  (`rumqttc-v4-next` / `rumqttc-v5-next`). Experimental. Use
+  `--no-default-features` and list the serializers and macros you need.
 
-CI names its sets explicitly in `.github/workflows/ci.yml` (`FULL_FEATURES`,
-`MSRV_FEATURES`, `CORE_FEATURES`, `FORK_FEATURES`, `FORK_CORE_FEATURES`) and
-guards them with `scripts/check-feature-coverage.py`: under `--all-targets`
-cargo *skips* a target whose `required-features` are unmet, prints nothing and
-exits 0, so a hand-edited list that drops a feature would quietly stop compiling
-three of the examples and two integration tests. The guard also asserts that
-neither backend appears in the other's set, and that the fork never reaches the
-MSRV set or a docs.rs list.
-
-The fork commands below are per-package, and it is worth knowing why — an
-earlier version of this file gave the wrong reason. `--workspace` *can* reach
-the fork, as long as `--no-default-features` comes with it: that flag applies to
-the whole selection, and `--features` binds to the workspace root package, which
-forwards to core. The real reasons for per-package commands are that
-`--workspace` also drags the engine and macros through a build that has nothing
-to do with the backend, and that per-package is what lets the MSRV leg skip the
-fork cleanly (its MSRV is 1.89, above this workspace's 1.85.1).
+CI exercises both backends on Rust 1.89.0 (the workspace minimum), stable,
+beta and nightly. The explicit feature sets in `.github/workflows/ci.yml`
+are checked by `scripts/check-feature-coverage.py`. It checks that every
+example and integration suite has its required features and keeps the
+default backend's feature lists in sync with docs.rs.
 
 To reproduce the CI feature run locally (use `python3` or `python`, whichever
 your platform provides):
 
 ```bash
-FULL="backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+FULL="backend-rumqttc,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-CORE="backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+CORE="backend-rumqttc,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 python scripts/check-feature-coverage.py -p mqtt-typed-client \
@@ -119,17 +108,18 @@ cargo test --workspace --lib
 cargo test -p mqtt-typed-client      --features "$FULL" --lib
 cargo test -p mqtt-typed-client      --features "$FULL" --doc
 cargo test -p mqtt-typed-client-core --features "$CORE" --lib
+cargo test -p mqtt-typed-client-core --features "$CORE" --doc
 
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client      --features "$FULL"
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p mqtt-typed-client-core --features "$CORE"
 ```
 
-And the same again for the fork backend (needs Rust 1.89+):
+For the fork backend, run the same checks with defaults disabled.
 
 ```bash
-FORK="backend-rumqttc-next,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+FORK="backend-rumqttc-next,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-FORK_CORE="backend-rumqttc-next,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
+FORK_CORE="backend-rumqttc-next,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,\
 websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 python scripts/check-feature-coverage.py -p mqtt-typed-client --no-default-features \

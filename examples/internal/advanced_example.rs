@@ -8,7 +8,7 @@ use std::{
 	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client::prelude::*;
 use mqtt_typed_client::topic::topic_match::TopicMatch;
 use mqtt_typed_client_macros::mqtt_topic;
@@ -17,20 +17,20 @@ use tokio::{signal, time};
 
 // === Data Types ===
 
-#[derive(Serialize, Deserialize, Encode, Decode, Debug, Clone)]
+#[derive(Serialize, Deserialize, SchemaWrite, SchemaRead, Debug, Clone)]
 struct SensorReading {
 	value: f32,
 	unit: String,
 	timestamp: u64,
 }
 
-#[derive(Serialize, Deserialize, Encode, Decode, Debug)]
+#[derive(Serialize, Deserialize, SchemaWrite, SchemaRead, Debug)]
 struct AlertConfig {
 	threshold: f32,
 	enabled: bool,
 }
 
-#[derive(Serialize, Deserialize, Encode, Decode, Debug)]
+#[derive(Serialize, Deserialize, SchemaWrite, SchemaRead, Debug)]
 struct DeviceStatus {
 	online: bool,
 	battery: Option<usize>,
@@ -95,7 +95,7 @@ struct AlertCommand {
 
 async fn smart_building_monitor() -> Result<()> {
 	// Connection with automatic lifecycle management
-	let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+	let (client, connection) = MqttClient::<WincodeSerializer>::connect(
 		"mqtt://broker.mqtt.cool:1883?client_id=smart_building",
 	)
 	.await?;
@@ -225,7 +225,7 @@ async fn smart_building_monitor() -> Result<()> {
 }
 
 async fn simulate_building_data(
-	client: MqttClient<BincodeSerializer>,
+	client: MqttClient<WincodeSerializer>,
 ) -> Result<()> {
 	println!("🎭 Starting data simulation...\n");
 

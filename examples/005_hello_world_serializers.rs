@@ -49,7 +49,8 @@ impl MessagePackSerializer {
 }
 
 impl<T> MessageSerializer<T> for MessagePackSerializer
-where T: serde::Serialize + serde::de::DeserializeOwned + 'static
+where
+	T: serde::Serialize + serde::de::DeserializeOwned + 'static,
 {
 	type SerializeError = rmp_serde::encode::Error;
 	type DeserializeError = rmp_serde::decode::Error;

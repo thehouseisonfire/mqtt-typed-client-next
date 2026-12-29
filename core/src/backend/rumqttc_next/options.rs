@@ -269,6 +269,12 @@ pub(super) fn to_v5_options(
 		::rumqttc_v5_next::MqttOptions::new(o.client_id.clone(), broker);
 	opts.set_keep_alive(keep_alive_secs(o.keep_alive));
 	opts.set_clean_start(clean_start);
+	if !clean_start {
+		// Resume also applies to a fresh client with no local session store.
+		opts.set_broker_session_resume_policy(
+			rumqttc_v5_next::BrokerSessionResumePolicy::AllowBrokerOnly,
+		);
+	}
 	opts.set_session_expiry_interval(Some(session_expiry));
 	opts.set_transport(transport);
 	if let Some(creds) = &o.credentials {
@@ -287,14 +293,8 @@ pub(super) fn to_v5_options(
 		));
 	}
 
-	// Automatic client-side topic aliasing is left OFF, matching upstream, which
-	// has no such mechanism at all: a facade that quietly rewrote topics would
-	// diverge between backends. `auto_topic_aliases` already defaults to false
-	// in 0.33.3, so this is not a behaviour change — it is a guard against the
-	// default moving, and the reason `TopicAliasPolicy` is NOT set here (its
-	// value is inert while the switch above is off, and pinning it would be the
-	// thing that breaks on a version bump).
-	opts.set_auto_topic_aliases(false);
+	// Match upstream and leave application-supplied aliases alone.
+	opts.set_topic_alias_policy(rumqttc_v5_next::TopicAliasPolicy::Disabled);
 
 	#[cfg(feature = "unstable-backend-api")]
 	for tweak in o.backend_tweaks() {
@@ -626,6 +626,10 @@ mod tests {
 		let v5 = to_v5_options(&opts).unwrap();
 		assert!(!v5.clean_start());
 		assert_eq!(v5.session_expiry_interval(), Some(u32::MAX));
+		assert_eq!(
+			v5.broker_session_resume_policy(),
+			rumqttc_v5_next::BrokerSessionResumePolicy::AllowBrokerOnly
+		);
 
 		opts.session = SessionPolicy::ResumeFor(Duration::from_secs(90));
 		let v5 = to_v5_options(&opts).unwrap();
@@ -782,6 +786,9 @@ mod tests {
 	fn automatic_topic_aliasing_is_off() {
 		let mut opts = ConnectionOptions::new("c", "h", 1883);
 		opts.protocol = ProtocolVersion::V5;
-		assert!(!to_v5_options(&opts).unwrap().auto_topic_aliases());
+		assert_eq!(
+			to_v5_options(&opts).unwrap().topic_alias_policy(),
+			rumqttc_v5_next::TopicAliasPolicy::Disabled
+		);
 	}
 }

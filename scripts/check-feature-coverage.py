@@ -15,7 +15,6 @@ passes to cargo:
     python scripts/check-feature-coverage.py \
         --package mqtt-typed-client \
         --features "$FULL_FEATURES" \
-        --msrv-features "$MSRV_FEATURES" \
         --forwards-to mqtt-typed-client-core="$CORE_FEATURES"
 
 It asserts, against `cargo metadata`:
@@ -33,8 +32,7 @@ It asserts, against `cargo metadata`:
    set under test stay out of it — out of the full set's resolved
    closure, out of the MSRV set's closure, and out of the docs.rs list. Mutually exclusive backends are the
    case this exists for: `backend-rumqttc-next` must never join the
-   documented set (it would trip the both-backends `compile_error!`) and
-   must never join the MSRV set (its own MSRV is 1.89, ours is 1.85.1).
+   documented set because it would enable both backends.
 
 `--skip-docs-rs` turns off check 4 for a run over a set that is
 deliberately not the documented one — the fork-backend set. Checks 1, 2

@@ -10,23 +10,23 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttConnection, RequestError, ServeOptions,
+	MqttClient, MqttConnection, RequestError, ServeOptions, WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct Req {
 	n: u64,
 }
 
-#[derive(Encode, Decode, Debug, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, PartialEq)]
 struct Rep {
 	n: u64,
 }
 
-#[derive(Encode, Decode, Debug, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, PartialEq)]
 struct DivErr {
 	message: String,
 }
@@ -61,13 +61,13 @@ struct TimeoutJob {
 	payload: Req,
 }
 
-type Client = MqttClient<BincodeSerializer>;
+type Client = MqttClient<WincodeSerializer>;
 
 async fn connect(client_id: &str) -> Option<(Client, MqttConnection)> {
 	let base = std::env::var("MQTT_BROKER_URL")
 		.unwrap_or_else(|_| "mqtt://localhost:1883".to_string());
 	let url = format!("{base}?client_id={client_id}&protocol=5");
-	match MqttClient::<BincodeSerializer>::connect(&url).await {
+	match MqttClient::<WincodeSerializer>::connect(&url).await {
 		| Ok(pair) => Some(pair),
 		| Err(e) => {
 			assert!(
@@ -160,7 +160,7 @@ async fn serve_shared_splits_two_members() {
 
 	const N: u64 = 12;
 	let rpc = caller.rpc().await.expect("caller");
-	for n in 0 .. N {
+	for n in 0..N {
 		let reply = rpc
 			.split_job()
 			.call(&Req { n })

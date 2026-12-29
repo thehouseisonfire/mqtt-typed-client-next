@@ -5,34 +5,32 @@
 //!
 //! All serializers are tested since this example requires all features to be enabled.
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, CborSerializer, FlexbuffersSerializer, JsonSerializer,
+	CborSerializer, FlexbuffersSerializer, JsonSerializer,
 	MessagePackSerializer, MessageSerializer, MqttClient, PostcardSerializer,
-	ProtobufSerializer, ReceiveEvent, RonSerializer,
+	ProtobufSerializer, ReceiveEvent, RonSerializer, WincodeSerializer,
 };
 use serde::{Deserialize, Serialize};
+use wincode::{SchemaRead, SchemaWrite};
 
 // Test message that works with all serializers
 // Different serializers require different derive macros:
 // - Serde-compatible: Serialize, Deserialize (JSON, MessagePack, CBOR, Postcard, RON, Flexbuffers)
-// - Bincode: Encode, Decode
+// - Wincode: SchemaWrite, SchemaRead
 // - Protobuf: requires generated types from .proto files
 // - Cap'n Proto: requires generated types from .capnp files
-#[derive(Serialize, Deserialize, Encode, Decode, Debug, Clone)]
+#[derive(Serialize, Deserialize, SchemaWrite, SchemaRead, Debug, Clone)]
 struct TestMessage {
 	text: String,
 	id: u32,
 }
-
-// Remove the separate BincodeTestMessage - we'll use TestMessage for everything
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Testing all 8 available serializers...\n");
 
 	// Test all serializers with full publish/subscribe cycle
-	test_full_cycle::<BincodeSerializer>("Bincode").await?;
+	test_full_cycle::<WincodeSerializer>("Wincode").await?;
 	test_full_cycle::<JsonSerializer>("JSON").await?;
 	test_full_cycle::<MessagePackSerializer>("MessagePack").await?;
 	test_full_cycle::<CborSerializer>("CBOR").await?;
@@ -118,7 +116,9 @@ where
 async fn test_connection_only<S>(
 	name: &str,
 ) -> Result<(), Box<dyn std::error::Error>>
-where S: Default + Clone + Send + Sync + 'static {
+where
+	S: Default + Clone + Send + Sync + 'static,
+{
 	println!("Testing {name} serializer (connection only)...");
 
 	let url = format!(

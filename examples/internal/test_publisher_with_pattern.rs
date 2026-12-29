@@ -3,12 +3,12 @@
 //! This test verifies that the new simplified API correctly handles
 //! custom topic patterns and validates pattern compatibility.
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, QoS};
+use wincode::{SchemaRead, SchemaWrite};
+use mqtt_typed_client::{WincodeSerializer, MqttClient, QoS};
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct TestData {
 	value: i32,
 }
@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("🧪 Testing get_publisher_to() with custom patterns");
 
 	// This would work with a real MQTT broker:
-	let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+	let (client, connection) = MqttClient::<WincodeSerializer>::connect(
 		"mqtt://broker.hivemq.com:1883?client_id=test_publisher_pattern",
 	)
 	.await?;

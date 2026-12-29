@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client::{
-	BincodeSerializer, FromMqttMessage, MessageConversionError,
+	WincodeSerializer, FromMqttMessage, MessageConversionError,
 	MessageSerializer, MqttClient, MqttTopicSubscriber,
 	extract_topic_parameter, topic::topic_match::TopicMatch,
 };
@@ -49,7 +49,7 @@ impl SensorReading {
 }
 
 /* payload concrete type */
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct SensorData {
 	timestamp: u64,
 	measure_id: u32,
@@ -71,7 +71,7 @@ struct SensorReading {
 
 pub async fn test_main() -> Result<(), Box<dyn std::error::Error>> {
 	info!("Creating MQTT client");
-	let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+	let (client, connection) = MqttClient::<WincodeSerializer>::connect(
 		"mqtt://broker.mqtt.cool:1883?client_id=rumqtt-async",
 	)
 	.await?;

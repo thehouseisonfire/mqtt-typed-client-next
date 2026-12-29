@@ -9,18 +9,18 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, FromMqttMessage, MessageConversionError, MessageMeta,
-	MessageSerializer, MqttClient, MqttRpcResponder, PublishOptions,
-	ReceiveEvent,
+	FromMqttMessage, MessageConversionError, MessageMeta, MessageSerializer,
+	MqttClient, MqttRpcResponder, PublishOptions, ReceiveEvent,
+	WincodeSerializer,
 };
 use mqtt_typed_client_core::topic::topic_match::TopicMatch;
+use wincode::{SchemaRead, SchemaWrite};
 
 /// Request body. Param-less topic, so the message type IS the payload type and
 /// `from_mqtt_message` just forwards the decoded payload — the shape the macro
 /// would otherwise generate.
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone, PartialEq)]
 struct Double {
 	value: u64,
 }
@@ -35,7 +35,7 @@ impl<DE> FromMqttMessage<Double, DE> for Double {
 	}
 }
 
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone, PartialEq)]
 struct Doubled {
 	result: u64,
 }
@@ -47,7 +47,7 @@ async fn rpc_full_round_trip_caller_and_responder() {
 	let url = format!("{base}?client_id=test_rpc_round_trip&protocol=5");
 
 	let (client, connection) =
-		match MqttClient::<BincodeSerializer>::connect(&url).await {
+		match MqttClient::<WincodeSerializer>::connect(&url).await {
 			| Ok(pair) => pair,
 			| Err(e) => {
 				assert!(
@@ -66,7 +66,7 @@ async fn rpc_full_round_trip_caller_and_responder() {
 
 	// Responder side: subscribe, then serve exactly one request.
 	let mut responder =
-		MqttRpcResponder::<Double, Double, Doubled, BincodeSerializer>::new(
+		MqttRpcResponder::<Double, Double, Doubled, WincodeSerializer>::new(
 			client.clone(),
 			request_topic,
 		)
@@ -103,7 +103,7 @@ async fn rpc_full_round_trip_caller_and_responder() {
 		.await_reply(Duration::from_secs(3))
 		.await
 		.expect("reply routed back before timeout");
-	let reply: Doubled = BincodeSerializer::default()
+	let reply: Doubled = WincodeSerializer::default()
 		.deserialize(&payload)
 		.expect("reply decodes");
 	assert_eq!(reply.result, 42, "responder must double the request value");

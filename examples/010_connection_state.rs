@@ -14,7 +14,7 @@ mod shared;
 use std::time::Duration;
 
 use mqtt_typed_client::{
-	BincodeSerializer, ConnectionState, DisconnectReason, MqttClient,
+	ConnectionState, DisconnectReason, MqttClient, WincodeSerializer,
 };
 
 #[tokio::main]
@@ -25,7 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Connecting to MQTT broker: {connection_url}");
 
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&connection_url)
+		MqttClient::<WincodeSerializer>::connect(&connection_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&connection_url, e);

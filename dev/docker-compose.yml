@@ -39,9 +39,22 @@ services:
       timeout: 10s
       retries: 3
 
+  mosquitto:
+    image: eclipse-mosquitto:2
+    profiles: [mosquitto]
+    ports:
+      - "127.0.0.1:1884:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "127.0.0.1", "-t", "health", "-n"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
   # Optional: MQTT client tools for testing
   mosquitto-clients:
-    image: eclipse-mosquitto:latest
+    image: eclipse-mosquitto:2
     container_name: mqtt-typed-client-tools
     depends_on:
       - emqx

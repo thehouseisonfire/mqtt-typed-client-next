@@ -171,11 +171,11 @@ fn test_complex_subscriptions() {
 
 	let expected_matches = [
 		("home/kitchen/temperature", vec![1, 2, 3, 4, 5]), // Matches all patterns
-		("home/livingroom/temperature", vec![2, 4]),       // Matches patterns 2, 4
-		("home/kitchen/humidity", vec![3, 4, 5]),          // Matches patterns 3, 4, 5
+		("home/livingroom/temperature", vec![2, 4]), // Matches patterns 2, 4
+		("home/kitchen/humidity", vec![3, 4, 5]),    // Matches patterns 3, 4, 5
 		("home/kitchen/temperature/celsius", vec![4, 5]), // Matches only multi-level wildcards
-		("office/kitchen/temperature", vec![5]),          // Matches only pattern 5
-		("home", vec![4]),                                // Matches only pattern 4
+		("office/kitchen/temperature", vec![5]), // Matches only pattern 5
+		("home", vec![4]),                       // Matches only pattern 4
 	];
 
 	test_subscriptions(&subscriptions, &expected_matches);

@@ -35,15 +35,15 @@ One struct, one attribute, both sides. The request struct is a normal
 `#[mqtt_topic]` topic struct; `response = Type` adds the RPC surface:
 
 ```rust
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client_macros::mqtt_topic;
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct TempQuery {
 	unit: String,
 }
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct TempReply {
 	value: f64,
 }
@@ -68,7 +68,7 @@ serialization works exactly like every other topic struct, including
 ```rust
 // v5 connection required (see §5).
 let (client, connection) =
-	MqttClient::<BincodeSerializer>::connect("mqtt://localhost?client_id=app&protocol=5")
+	MqttClient::<WincodeSerializer>::connect("mqtt://localhost?client_id=app&protocol=5")
 		.await?;
 
 // Once per client: subscribes to this caller's unique response topic and
@@ -672,7 +672,7 @@ a serialization the other can decode:
   `messagepack`/`cbor` (compact, still language-neutral), with a matching
   schema. Topic parameters (`{device_id}`) are plain string segments, already
   neutral.
-- **Rust-to-Rust hot paths:** a binary serializer (`bincode` — the current
+- **Rust-to-Rust hot paths:** a binary serializer (`wincode` — the current
   default; `postcard` for `no_std`/compactness) via the per-topic `serializer =
   ...` override. Ergonomics are unchanged: the serializer is one type parameter, the
   `#[mqtt_topic]` surface is identical, and the typed facade works for
@@ -688,11 +688,8 @@ language-neutral error envelope declared as an ordinary struct. `Result<T, E>`
 stays the ergonomic choice for Rust-to-Rust. This is the interop cost referenced
 in §6.
 
-**Serializer strategy** (a possible bincode deprecation note and a "choosing a
-serializer" guide) is a library-wide decision deferred to the very end and
-tracked in `ROADMAP_v5.md` §4b, not an RPC concern; RPC just inherits whatever
-serializer the topic uses. (An earlier draft named `wincode` as a successor
-default; that was rejected — stay on bincode.)
+RPC inherits the topic serializer. Both peers need matching Wincode
+configurations when using the default binary format.
 
 ## 11. Security and reliability model (as shipped)
 

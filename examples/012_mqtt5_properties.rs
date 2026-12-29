@@ -27,13 +27,13 @@ mod shared;
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, MessageMeta, MqttClient, PublishOptions, ReceiveEvent,
+	MessageMeta, MqttClient, PublishOptions, ReceiveEvent, WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct Reading {
 	celsius: f64,
 }
@@ -59,7 +59,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Connecting (MQTT 5) to: {connection_url}");
 
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&connection_url)
+		MqttClient::<WincodeSerializer>::connect(&connection_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&connection_url, e);
@@ -99,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 				println!("    content type:   {:?}", v5.content_type);
 				println!("    message expiry: {:?}", v5.message_expiry);
 				// Unspecified: this example never sets a payload format (the
-				// bincode payload is not UTF-8).
+				// wincode payload is not UTF-8).
 				println!("    payload format: {:?}", v5.payload_format);
 				// Always empty in this release: the client does not yet send a
 				// subscription identifier (ROADMAP §3b).

@@ -3,12 +3,12 @@
 //! Demonstrates using different serializers for different topics
 //! within a single MQTT session.
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, JsonSerializer, MqttClient};
+use wincode::{SchemaRead, SchemaWrite};
+use mqtt_typed_client::{WincodeSerializer, JsonSerializer, MqttClient};
 use serde::{Deserialize, Serialize};
 
-/// Binary data using Bincode
-#[derive(Encode, Decode, Debug)]
+/// Binary data using Wincode
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct BinaryData {
 	value: u64,
 	timestamp: u64,
@@ -25,20 +25,20 @@ struct JsonData {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Testing multi-serializer support...\n");
 
-	// Connect with Bincode as default serializer
+	// Connect with Wincode as default serializer
 	let url = "mqtt://localhost:1883?client_id=multi_serializer_test";
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(url).await?;
+		MqttClient::<WincodeSerializer>::connect(url).await?;
 
-	println!("✓ Connected with BincodeSerializer as default");
+	println!("✓ Connected with WincodeSerializer as default");
 
 	// Clone client with JSON serializer for legacy topics
 	let json_client = client.clone_with_serializer::<JsonSerializer>();
 	println!("✓ Cloned client with JsonSerializer");
 
 	// Create subscribers with different serializers
-	let mut bincode_sub = client.subscribe::<BinaryData>("binary/data").await?;
-	println!("✓ Subscribed to 'binary/data' with BincodeSerializer");
+	let mut wincode_sub = client.subscribe::<BinaryData>("binary/data").await?;
+	println!("✓ Subscribed to 'binary/data' with WincodeSerializer");
 
 	let mut json_sub = json_client.subscribe::<JsonData>("json/data").await?;
 	println!("✓ Subscribed to 'json/data' with JsonSerializer");
@@ -46,14 +46,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// Small delay to ensure subscriptions are ready
 	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
-	// Publish binary data with Bincode
+	// Publish binary data with Wincode
 	let binary_pub = client.get_publisher::<BinaryData>("binary/data")?;
 	let binary_msg = BinaryData {
 		value: 42,
 		timestamp: 1234567890,
 	};
 	binary_pub.publish(&binary_msg).await?;
-	println!("✓ Published binary data with BincodeSerializer");
+	println!("✓ Published binary data with WincodeSerializer");
 
 	// Publish JSON data
 	let json_pub = json_client.get_publisher::<JsonData>("json/data")?;
@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("\nWaiting for messages...");
 
 	tokio::select! {
-		Some((topic, result)) = bincode_sub.receive() => {
+		Some((topic, result)) = wincode_sub.receive() => {
 			match result {
 				Ok(data) => {
 					println!("✓ Received binary data from {}: value={}, timestamp={}",
@@ -90,7 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Wait for second message
 	tokio::select! {
-		Some((topic, result)) = bincode_sub.receive() => {
+		Some((topic, result)) = wincode_sub.receive() => {
 			match result {
 				Ok(data) => {
 					println!("✓ Received binary data from {}: value={}, timestamp={}",

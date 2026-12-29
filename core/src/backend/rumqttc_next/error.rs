@@ -65,45 +65,6 @@ pub(super) fn connect_reason_v5(
 	}
 }
 
-// FINDING (commit G, CORRECTED by review): `Request(_)` is lossy — an invalid
-// topic and "the event loop is gone" arrive as the same variant, and the facade
-// has only `RequestChannelClosed` / `RequestChannelFull` to offer, so an invalid
-// topic is reported as a closed channel.
-//
-// My first version of this comment called that a fork divergence. It is not:
-// upstream rumqttc 0.25.1 does exactly the same (`client.rs:84-86`, `:154-156`).
-// This is a facade-wide gap, live on the DEFAULT backend today, which changes
-// who owns the fix. Not fixed inside G — a new `ClientOperationError` variant is
-// public API and both backends must agree on its meaning. Carried to commit I.
-// (Fork 0.34 splits it out as `InvalidRequest`, so the later bump makes the fork
-// half of it easy.)
-//
-// `TrackingUnavailable` cannot occur: it is raised only for clients built via
-// `from_senders`, and this backend always goes through the builder.
-fn client_op_error_v4(
-	err: ::rumqttc_v4_next::ClientError,
-) -> ClientOperationError {
-	use ::rumqttc_v4_next::ClientError as V4;
-	match err {
-		| V4::Request(_) | V4::TrackingUnavailable => {
-			ClientOperationError::RequestChannelClosed
-		}
-		| V4::TryRequest(_) => ClientOperationError::RequestChannelFull,
-	}
-}
-
-fn client_op_error_v5(
-	err: ::rumqttc_v5_next::ClientError,
-) -> ClientOperationError {
-	use ::rumqttc_v5_next::ClientError as V5;
-	match err {
-		| V5::Request(_) | V5::TrackingUnavailable => {
-			ClientOperationError::RequestChannelClosed
-		}
-		| V5::TryRequest(_) => ClientOperationError::RequestChannelFull,
-	}
-}
-
 // Broker rejection travels as `ConnectionError::ConnectionRefused` on some code
 // paths; normalize it so a rejection has exactly one representation.
 pub(super) fn establishment_error_v4(
@@ -142,18 +103,63 @@ pub(super) fn establishment_error_v5(
 pub(super) fn client_error_v4(
 	err: ::rumqttc_v4_next::ClientError,
 ) -> MqttClientError {
-	MqttClientError::ClientOperation(client_op_error_v4(err))
+	use ::rumqttc_v4_next::ClientError;
+	match err {
+		| ClientError::RequestChannelDisconnected(_) => {
+			ClientOperationError::RequestChannelClosed.into()
+		}
+		| ClientError::RequestChannelFull(_) => {
+			ClientOperationError::RequestChannelFull.into()
+		}
+		| ClientError::InvalidRequest(_) => {
+			ClientOperationError::InvalidRequest.into()
+		}
+		| other => MqttClientError::Backend(BackendError::new(other)),
+	}
 }
 
 pub(super) fn client_error_v5(
 	err: ::rumqttc_v5_next::ClientError,
 ) -> MqttClientError {
-	MqttClientError::ClientOperation(client_op_error_v5(err))
+	use ::rumqttc_v5_next::ClientError;
+	match err {
+		| ClientError::RequestChannelDisconnected(_) => {
+			ClientOperationError::RequestChannelClosed.into()
+		}
+		| ClientError::RequestChannelFull(_) => {
+			ClientOperationError::RequestChannelFull.into()
+		}
+		| ClientError::InvalidRequest(_) => {
+			ClientOperationError::InvalidRequest.into()
+		}
+		| other => MqttClientError::Backend(BackendError::new(other)),
+	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn invalid_requests_are_distinct_from_queue_errors() {
+		use rumqttc_v4_next as v4;
+		use rumqttc_v5_next as v5;
+		for error in [
+			client_error_v4(v4::ClientError::InvalidRequest(Box::new(
+				v4::Request::PingReq,
+			))),
+			client_error_v5(v5::ClientError::InvalidRequest(Box::new(
+				v5::Request::PingReq,
+			))),
+		] {
+			assert!(matches!(
+				error,
+				MqttClientError::ClientOperation(
+					ClientOperationError::InvalidRequest
+				)
+			));
+		}
+	}
 
 	#[test]
 	fn connect_reason_from_v5_maps_key_codes() {

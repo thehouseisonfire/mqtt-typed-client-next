@@ -1,6 +1,18 @@
 //! # MQTT Typed Client
 //!
-#![doc = include_str!("../README.md")]
+// The README examples use the default macros, binary serializer and TLS.
+// Always render the guide, and run its doctests with those features enabled.
+#![cfg_attr(
+	any(
+		not(doctest),
+		all(
+			feature = "macros",
+			feature = "wincode",
+			any(feature = "tls-rustls", feature = "tls-rustls-no-provider")
+		)
+	),
+	doc = include_str!("../README.md")
+)]
 //!
 //! ## API Reference
 //!
@@ -30,9 +42,9 @@ pub mod prelude {
 
 	// Gated, because core gates it: the root crate stopped inheriting core's
 	// default features when backend selection moved here, so a build without
-	// `bincode` no longer gets the serializer for free.
-	#[cfg(feature = "bincode")]
-	pub use mqtt_typed_client_core::BincodeSerializer;
+	// `wincode` no longer gets the serializer for free.
+	#[cfg(feature = "wincode")]
+	pub use mqtt_typed_client_core::WincodeSerializer;
 	pub use mqtt_typed_client_core::structured::*;
 	pub use mqtt_typed_client_core::{
 		ClientSettings, ConnectionOptions, MessageSerializer, MqttClient,
@@ -375,7 +387,7 @@ pub mod examples {
 		//! Talking to a non-Rust MQTT system means *bare* values on the wire — a
 		//! number `21.5`, a token `heating`, a compound like a Homie color
 		//! `255,0,0`, or opaque bytes. Neither JSON (which would quote) nor
-		//! bincode (which would length-prefix) round-trips those, so this builds
+		//! wincode (which would length-prefix) round-trips those, so this builds
 		//! the serializers that do.
 		//!
 		//! ## Usage
@@ -398,7 +410,7 @@ pub mod examples {
 		//!
 		//! ## Usage
 		//! ```bash
-		//! cargo run --example 100_all_serializers_demo --features bincode,json,messagepack,cbor,postcard,ron,flexbuffers,protobuf
+		//! cargo run --example 100_all_serializers_demo --features wincode,json,messagepack,cbor,postcard,ron,flexbuffers,protobuf
 		//! ```
 		//!
 		//! ## Source Code

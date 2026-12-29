@@ -6,25 +6,25 @@
 //! Requires an MQTT 5 broker on `localhost:1883`; degrades gracefully when none
 //! is reachable, except when `MQTT_REQUIRE_BROKER` is set.
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, JsonSerializer, MqttClient, MqttRpcCaller, ReceiveEvent,
-	ServeOptions,
+	JsonSerializer, MqttClient, MqttRpcCaller, ReceiveEvent, ServeOptions,
+	WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct TempQuery {
 	unit: String,
 }
 
-#[derive(Encode, Decode, Debug, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, PartialEq)]
 struct TempReply {
 	value: f64,
 }
 
-/// RPC endpoint on the client's default serializer (Bincode).
+/// RPC endpoint on the client's default serializer (Wincode).
 #[mqtt_topic("devices/{device_id}/rpc/get_temp", response = TempReply)]
 struct GetTemp {
 	device_id: String,
@@ -58,8 +58,8 @@ struct JsonRpc {
 /// compile for a custom serializer while the default path still builds).
 #[allow(dead_code)]
 async fn json_rpc_surface_compiles(
-	client: MqttClient<BincodeSerializer>,
-	rpc: MqttRpcCaller<BincodeSerializer>,
+	client: MqttClient<WincodeSerializer>,
+	rpc: MqttRpcCaller<WincodeSerializer>,
 ) {
 	let query = JsonQuery { n: 1 };
 	let _static = JsonRpc::call(&rpc, "dev", &query).await;
@@ -108,7 +108,7 @@ async fn rpc_macro_full_round_trip() {
 	let url = format!("{base}?client_id=test_rpc_macro&protocol=5");
 
 	let (client, connection) =
-		match MqttClient::<BincodeSerializer>::connect(&url).await {
+		match MqttClient::<WincodeSerializer>::connect(&url).await {
 			| Ok(pair) => pair,
 			| Err(e) => {
 				assert!(

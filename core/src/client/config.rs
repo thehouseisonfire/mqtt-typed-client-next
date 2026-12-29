@@ -227,9 +227,9 @@ impl<S> MqttClientConfig<S> {
 	///
 	/// # Example
 	/// ```rust
-	/// # use mqtt_typed_client_core::{MqttClientConfig, BincodeSerializer, TypedLastWill};
+	/// # use mqtt_typed_client_core::{MqttClientConfig, TextSerializer, TypedLastWill};
 	/// # use mqtt_typed_client_core::QoS;
-	/// let mut config = MqttClientConfig::<BincodeSerializer>::new("client", "broker", 1883);
+	/// let mut config = MqttClientConfig::<TextSerializer>::new("client", "broker", 1883);
 	///
 	/// // Create last will manually (in real code, use generated methods from #[mqtt_topic])
 	/// let last_will = TypedLastWill {

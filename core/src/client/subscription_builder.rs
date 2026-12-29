@@ -33,7 +33,8 @@ pub struct SubscriptionBuilder<MessageType, F: Clone> {
 }
 
 impl<MessageType, F> Clone for SubscriptionBuilder<MessageType, F>
-where F: Clone
+where
+	F: Clone,
 {
 	fn clone(&self) -> Self {
 		Self {
@@ -46,7 +47,8 @@ where F: Clone
 }
 
 impl<MessageType, F> SubscriptionBuilder<MessageType, F>
-where F: Clone
+where
+	F: Clone,
 {
 	/// Create new builder with default pattern
 	pub fn new(

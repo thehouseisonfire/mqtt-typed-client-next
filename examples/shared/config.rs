@@ -16,9 +16,9 @@ use uuid::Uuid;
 #[allow(dead_code)]
 pub fn broker_url() -> String {
 	// Load .env files with explicit paths (working dir is project root)
-	dotenv::from_filename("examples/.env").ok();
+	dotenvy::from_filename("examples/.env").ok();
 	if std::path::Path::new("examples/.env.local").exists() {
-		dotenv::from_filename("examples/.env.local").ok();
+		dotenvy::from_filename("examples/.env.local").ok();
 	}
 
 	env::var("MQTT_BROKER")
@@ -39,7 +39,7 @@ pub fn broker_url() -> String {
 #[allow(dead_code)]
 pub fn get_client_id(prefix: &str) -> String {
 	let uuid = Uuid::new_v4().to_string();
-	let short_uuid = &uuid[.. 8]; // Take first 8 characters
+	let short_uuid = &uuid[..8]; // Take first 8 characters
 	format!("{prefix}_{short_uuid}")
 }
 

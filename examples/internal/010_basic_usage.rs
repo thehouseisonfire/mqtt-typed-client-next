@@ -13,15 +13,15 @@
 //! cargo run --example 010_basic_usage
 //! ```
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient};
+use wincode::{SchemaRead, SchemaWrite};
+use mqtt_typed_client::{WincodeSerializer, MqttClient};
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
 use tracing::{error, info};
 
 // === Define your data types ===
 
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct SensorReading {
 	temperature: f64,
 	humidity: f64,
@@ -53,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	info!("🚀 Starting MQTT Typed Client - Basic Usage Example");
 
 	// === 1. Connect to MQTT broker ===
-	let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+	let (client, connection) = MqttClient::<WincodeSerializer>::connect(
 		"mqtt://broker.mqtt.cool:1883?client_id=some_client_1",
 	)
 	.await?;

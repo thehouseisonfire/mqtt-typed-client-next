@@ -257,7 +257,8 @@ fn send_reject<T>(
 }
 
 impl<T> SubscriptionManagerActor<T>
-where T: Send + Sync + 'static
+where
+	T: Send + Sync + 'static,
 {
 	pub fn spawn(
 		client: ActiveClient,
@@ -707,14 +708,14 @@ where T: Send + Sync + 'static
 	async fn handle_unsubscribe(&mut self, id: &SubscriptionId) {
 		// Drop any messages parked for this subscription regardless of the
 		// router outcome (keeps the `parked` invariant and prevents leaks).
-		if let Some(state) = self.parked.remove(id) {
-			if !state.queue.is_empty() {
-				debug!(
-					subscription_id = ?id,
-					dropped_messages = state.queue.len(),
-					"Dropping parked messages on unsubscribe"
-				);
-			}
+		if let Some(state) = self.parked.remove(id)
+			&& !state.queue.is_empty()
+		{
+			debug!(
+				subscription_id = ?id,
+				dropped_messages = state.queue.len(),
+				"Dropping parked messages on unsubscribe"
+			);
 		}
 		match self.topic_router.unsubscribe(id) {
 			| Ok((topic_empty, topic_pattern)) => {
@@ -884,7 +885,8 @@ pub struct SubscriptionManagerHandler<T> {
 }
 
 impl<T> SubscriptionManagerHandler<T>
-where T: Send + Sync + 'static
+where
+	T: Send + Sync + 'static,
 {
 	pub(crate) async fn create_subscription(
 		&self,

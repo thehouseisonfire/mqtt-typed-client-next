@@ -76,42 +76,11 @@ The one breaking change of the cycle was on the publish path: publish returns
   server-side execution timeout (`ServeOptions::handler_timeout`) — shipped in
   0.4.0.
 
-## 3. Serializer strategy (deferred; still on bincode)
+## 3. Serializer strategy
 
-Surfaced while designing RPC interop (`DESIGN_RPC.md` §10), investigated
-2026-07-11, then deferred: `bincode` stays the default and this is revisited as
-the last item. Ten serializers ship today — the eight feature-gated ones
-(`bincode`, `json`, `messagepack`, `cbor`, `postcard`, `protobuf`, `ron`,
-`flexbuffers`) plus `TextSerializer` and `RawBytesSerializer`, which are always
-available.
-
-**Trigger (real, not urgent):** `bincode` is unmaintained. Upstream development
-ceased after a doxxing/harassment incident; no further crates.io releases, repo
-moved off GitHub, marked unmaintained on lib.rs. It is in the default feature set
-at both levels (root `default = [.., "bincode", ..]`, core
-`default = [.., "bincode-serializer", ..]`). The `2.0.1` crate still compiles and
-works, so this is a slow-moving risk.
-
-**Why deferred — two findings that killed the original plan:**
-
-- **There is no zero-break replacement for the default.** `bincode`'s
-  `Encode`/`Decode` derives are unique to it, so any other serializer needs
-  different derives on user types (serde's, or wincode's). Changing the default
-  is always a breaking change.
-- **`wincode` is not the clean successor it looked like.** It needs its own
-  derives (`SchemaWrite`/`SchemaRead`, behind an opt-in `derive` feature), not
-  serde's and not bincode's. Its "bincode compatibility" is with bincode's
-  *serde* wire, not our native bincode 2.0 (`encode_to_vec` + default
-  `Configuration`). Its `DefaultConfig` also refuses large dynamic structures by
-  default (safe-preallocation), a real footgun for variable-size MQTT payloads.
-  It is fundamentally a niche zero-copy format for POD-heavy types, and
-  `postcard` already fills the maintained-compact-binary niche. **Rejected.**
-
-**Likely shape when revisited:** keep `bincode` as the default but add a note
-pointing users at `postcard` (maintained compact binary) and the serde-based
-options (`json`/`messagepack`/`cbor`) for interop; optionally move the default to
-a serde-based serializer as a deliberate, loudly-documented breaking change; plus
-a "choosing a serializer" guide. No `wincode`.
+Wincode replaces Bincode 2 as the default binary serializer. The
+[migration guide](../README.md#migrating-from-bincode-2) covers feature names,
+derives, configuration and the change in integer encoding.
 
 ## 4. The ack track — no longer blocked on a dependency, blocked on our own seam
 

@@ -11,16 +11,17 @@
 //! - **Graceful Shutdown**: Proper resource cleanup and connection termination
 //! - **Async/Await Support**: Built on top of `tokio` for async operations
 //! - **Error Handling**: Comprehensive error types with retry logic
-//! - **Message Serialization**: Pluggable serialization (Bincode included)
+//! - **Message Serialization**: Pluggable serialization (Wincode included)
 //!
 //! ## Quick Start
 //!
 //! ```rust,no_run
-//! use mqtt_typed_client_core::{MqttClient, MqttClientConfig, BincodeSerializer, ReceiveEvent};
-//! use serde::{Deserialize, Serialize};
-//! use bincode::{Encode, Decode};
+//! # #[cfg(feature = "wincode-serializer")]
+//! # mod example {
+//! use mqtt_typed_client_core::{MqttClient, MqttClientConfig, WincodeSerializer, ReceiveEvent};
+//! use wincode::{SchemaRead, SchemaWrite};
 //!
-//! #[derive(Serialize, Deserialize, Encode, Decode, Debug)]
+//! #[derive(SchemaWrite, SchemaRead, Debug)]
 //! struct SensorData {
 //!     temperature: f64,
 //!     humidity: f64,
@@ -29,7 +30,7 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     // Simple connection using URL
-//!     let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+//!     let (client, connection) = MqttClient::<WincodeSerializer>::connect(
 //!         "mqtt://broker.hivemq.com:1883?client_id=my_client"
 //!     ).await?;
 //!
@@ -40,7 +41,7 @@
 //!     config.connection.session = SessionPolicy::CleanPerConnection;
 //!     config.settings.topic_cache_size = 500;
 //!     
-//!     let (client, connection) = MqttClient::<BincodeSerializer>::connect_with_config(config).await?;
+//!     let (client, connection) = MqttClient::<WincodeSerializer>::connect_with_config(config).await?;
 //!
 //!     // Create a typed publisher
 //!     let publisher = client.get_publisher::<SensorData>("sensors/temperature")?;
@@ -73,6 +74,8 @@
 //!     connection.shutdown().await?;
 //!     Ok(())
 //! }
+//! # }
+//! # fn main() {}
 //! ```
 //!
 //! ## Pattern Matching
@@ -173,8 +176,6 @@ pub use connection_state::{
 // Per-message metadata
 pub use message_meta::{MessageMeta, Mqtt5Meta, PayloadFormat};
 // Message serialization
-#[cfg(feature = "bincode-serializer")]
-pub use message_serializer::BincodeSerializer;
 #[cfg(feature = "cbor")]
 pub use message_serializer::CborSerializer;
 #[cfg(feature = "flexbuffers")]
@@ -190,6 +191,8 @@ pub use message_serializer::PostcardSerializer;
 pub use message_serializer::ProtobufSerializer;
 #[cfg(feature = "ron")]
 pub use message_serializer::RonSerializer;
+#[cfg(feature = "wincode-serializer")]
+pub use message_serializer::{ConfiguredWincodeSerializer, WincodeSerializer};
 // Interop serializers for bare text/number/byte payloads. Always available —
 // pure std + already-present deps, so they carry no feature gate.
 pub use message_serializer::{
@@ -227,8 +230,6 @@ pub type Result<T> = std::result::Result<T, MqttClientError>;
 /// ```
 pub mod prelude {
 
-	#[cfg(feature = "bincode-serializer")]
-	pub use crate::BincodeSerializer;
 	#[cfg(feature = "cbor")]
 	pub use crate::CborSerializer;
 	#[cfg(feature = "flexbuffers")]
@@ -243,6 +244,8 @@ pub mod prelude {
 	pub use crate::ProtobufSerializer;
 	#[cfg(feature = "ron")]
 	pub use crate::RonSerializer;
+	#[cfg(feature = "wincode-serializer")]
+	pub use crate::WincodeSerializer;
 	pub use crate::{
 		ClientSettings, ConnectionOptions, ConnectionState, DisconnectReason,
 		MessageSerializer, MqttClient, MqttClientConfig, MqttClientError,

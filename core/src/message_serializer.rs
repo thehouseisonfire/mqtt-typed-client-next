@@ -2,8 +2,11 @@
 
 use std::fmt::Debug;
 
-#[cfg(feature = "bincode-serializer")]
-use bincode::{Decode, Encode};
+#[cfg(feature = "wincode-serializer")]
+use wincode::{
+	SchemaRead, SchemaWrite,
+	config::{Config, Configuration, DefaultConfig},
+};
 // Used by the serde-based serializers; unused under `--no-default-features`.
 #[cfg(any(
 	feature = "json",
@@ -32,43 +35,67 @@ pub trait MessageSerializer<T>:
 	fn deserialize(&self, bytes: &[u8]) -> Result<T, Self::DeserializeError>;
 }
 
-/// Default serializer using bincode format.
+/// Binary MQTT payloads using [Wincode](https://docs.rs/wincode).
 ///
-/// Requires types to implement `bincode::Encode` and `bincode::Decode`.
+/// Derive `wincode::SchemaWrite` and `wincode::SchemaRead` on owned payload
+/// types. The default configuration uses little-endian, fixed-width integers.
+/// Each MQTT payload must contain exactly one encoded value.
+#[cfg(feature = "wincode-serializer")]
+pub type WincodeSerializer = ConfiguredWincodeSerializer<DefaultConfig>;
+
+/// A Wincode serializer with configuration encoded in its type.
 ///
-/// Available when the `bincode-serializer` feature is enabled (default).
-#[cfg(feature = "bincode-serializer")]
-#[derive(Clone, Default)]
-pub struct BincodeSerializer {
-	config: bincode::config::Configuration,
+/// Construct one with [`WincodeSerializer::with_config`].
+#[cfg(feature = "wincode-serializer")]
+#[derive(Clone, Copy)]
+pub struct ConfiguredWincodeSerializer<C> {
+	config: C,
 }
 
-#[cfg(feature = "bincode-serializer")]
-impl BincodeSerializer {
-	/// Creates a new serializer with default configuration.
+#[cfg(feature = "wincode-serializer")]
+impl WincodeSerializer {
+	/// Use Wincode's default configuration.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	/// Creates a serializer with custom bincode configuration.
-	pub fn with_config(config: bincode::config::Configuration) -> Self {
-		Self { config }
+	/// Use the same Wincode configuration on both ends of a topic.
+	pub fn with_config<C: Config>(config: C) -> ConfiguredWincodeSerializer<C> {
+		ConfiguredWincodeSerializer { config }
 	}
 }
 
-#[cfg(feature = "bincode-serializer")]
-impl<T> MessageSerializer<T> for BincodeSerializer
-where T: Encode + Decode<()> + 'static
+// Wincode encodes every setting in the configuration type. Its safe
+// constructor is available only with zero-copy alignment checks enabled.
+#[cfg(feature = "wincode-serializer")]
+impl<const PREALLOC: usize, L, B, I, T, const LIMIT: usize> Default
+	for ConfiguredWincodeSerializer<
+		Configuration<true, PREALLOC, L, B, I, T, LIMIT>,
+	>
 {
-	type SerializeError = bincode::error::EncodeError;
-	type DeserializeError = bincode::error::DecodeError;
+	fn default() -> Self {
+		Self {
+			config: Configuration::new(),
+		}
+	}
+}
+
+#[cfg(feature = "wincode-serializer")]
+impl<T, C> MessageSerializer<T> for ConfiguredWincodeSerializer<C>
+where
+	C: Config + Copy + Send + Sync,
+	Self: Default,
+	T: SchemaWrite<C, Src = T> + for<'de> SchemaRead<'de, C, Dst = T> + 'static,
+{
+	type SerializeError = wincode::WriteError;
+	type DeserializeError = wincode::ReadError;
 
 	fn serialize(&self, data: &T) -> Result<Vec<u8>, Self::SerializeError> {
-		bincode::encode_to_vec(data, self.config)
+		wincode::config::serialize(data, self.config)
 	}
 
 	fn deserialize(&self, bytes: &[u8]) -> Result<T, Self::DeserializeError> {
-		bincode::decode_from_slice(bytes, self.config).map(|(value, _)| value)
+		wincode::config::deserialize_exact(bytes, self.config)
 	}
 }
 
@@ -91,7 +118,8 @@ impl JsonSerializer {
 
 #[cfg(feature = "json")]
 impl<T> MessageSerializer<T> for JsonSerializer
-where T: Serialize + DeserializeOwned + 'static
+where
+	T: Serialize + DeserializeOwned + 'static,
 {
 	type SerializeError = serde_json::Error;
 	type DeserializeError = serde_json::Error;
@@ -124,7 +152,8 @@ impl MessagePackSerializer {
 
 #[cfg(feature = "messagepack")]
 impl<T> MessageSerializer<T> for MessagePackSerializer
-where T: Serialize + DeserializeOwned + 'static
+where
+	T: Serialize + DeserializeOwned + 'static,
 {
 	type SerializeError = rmp_serde::encode::Error;
 	type DeserializeError = rmp_serde::decode::Error;
@@ -157,7 +186,8 @@ impl CborSerializer {
 
 #[cfg(feature = "cbor")]
 impl<T> MessageSerializer<T> for CborSerializer
-where T: Serialize + DeserializeOwned + 'static
+where
+	T: Serialize + DeserializeOwned + 'static,
 {
 	type SerializeError = ciborium::ser::Error<std::io::Error>;
 	type DeserializeError = ciborium::de::Error<std::io::Error>;
@@ -193,7 +223,8 @@ impl PostcardSerializer {
 
 #[cfg(feature = "postcard")]
 impl<T> MessageSerializer<T> for PostcardSerializer
-where T: Serialize + DeserializeOwned + 'static
+where
+	T: Serialize + DeserializeOwned + 'static,
 {
 	type SerializeError = postcard::Error;
 	type DeserializeError = postcard::Error;
@@ -209,7 +240,7 @@ where T: Serialize + DeserializeOwned + 'static
 
 /// Protocol Buffers serializer using prost crate.
 ///
-/// Requires types to implement `prost::Message` trait.
+/// Requires types that implement `prost::Message` (prost 0.14) and `Default`.
 /// Industry standard for high-performance data interchange.
 ///
 /// Available when the `protobuf` feature is enabled.
@@ -227,7 +258,8 @@ impl ProtobufSerializer {
 
 #[cfg(feature = "protobuf")]
 impl<T> MessageSerializer<T> for ProtobufSerializer
-where T: prost::Message + Default + 'static
+where
+	T: prost::Message + Default + 'static,
 {
 	type SerializeError = prost::EncodeError;
 	type DeserializeError = prost::DecodeError;
@@ -263,7 +295,8 @@ impl RonSerializer {
 
 #[cfg(feature = "ron")]
 impl<T> MessageSerializer<T> for RonSerializer
-where T: Serialize + DeserializeOwned + 'static
+where
+	T: Serialize + DeserializeOwned + 'static,
 {
 	type SerializeError = Box<dyn std::error::Error + Send + Sync>;
 	type DeserializeError = Box<dyn std::error::Error + Send + Sync>;
@@ -299,7 +332,8 @@ impl FlexbuffersSerializer {
 
 #[cfg(feature = "flexbuffers")]
 impl<T> MessageSerializer<T> for FlexbuffersSerializer
-where T: Serialize + DeserializeOwned + 'static
+where
+	T: Serialize + DeserializeOwned + 'static,
 {
 	type SerializeError = flexbuffers::SerializationError;
 	type DeserializeError = flexbuffers::DeserializationError;
@@ -319,7 +353,7 @@ where T: Serialize + DeserializeOwned + 'static
 /// `FromStr`, carrying the bare value on the wire (`21.5`, `ON`, `255,0,0`)
 /// rather than a framed struct. This is the shape most non-Rust MQTT systems
 /// (Home Assistant, Tasmota, Homie, Zigbee2MQTT) speak — where `JsonSerializer`
-/// would quote strings (`"21.5"`) and `BincodeSerializer` would length-prefix.
+/// would quote strings (`"21.5"`) and `WincodeSerializer` would length-prefix.
 ///
 /// It reuses the exact `Display`/`FromStr` pair that topic parameters already
 /// use, so `String`, all numbers, `bool`, and any user type that formats as a
@@ -432,9 +466,7 @@ impl MessageSerializer<bytes::Bytes> for RawBytesSerializer {
 mod tests {
 	//! Round-trip tests (`serialize` → `deserialize` → equality) for the
 	//! built-in serializers. Each test is gated by the same feature that gates
-	//! the serializer it exercises. `protobuf` is intentionally not covered
-	//! here — `ProtobufSerializer` requires a `prost::Message` type, which would
-	//! need a generated/hand-written protobuf type beyond a minimal unit test.
+	//! the serializer it exercises.
 
 	// Generic over any serializer (not serde-specific). Always compiled: the
 	// always-on Text/RawBytes round-trip tests use it, so it is never dead.
@@ -452,8 +484,7 @@ mod tests {
 		assert_eq!(&restored, value, "round-trip must preserve the value");
 	}
 
-	// Shared message for the serde-based serializers. `serde` (with `derive`) is
-	// a non-optional dependency of this crate, so this type always compiles.
+	// Shared message for the serde-based serializers.
 	#[cfg(any(
 		feature = "json",
 		feature = "messagepack",
@@ -483,19 +514,64 @@ mod tests {
 		}
 	}
 
-	#[cfg(feature = "bincode-serializer")]
+	#[cfg(feature = "wincode-serializer")]
 	#[test]
-	fn bincode_round_trip() {
-		#[derive(bincode::Encode, bincode::Decode, Debug, PartialEq)]
-		struct BincodeMsg {
+	fn wincode_round_trip() {
+		#[derive(
+			wincode::SchemaWrite, wincode::SchemaRead, Debug, PartialEq,
+		)]
+		struct WincodeMsg {
 			text: String,
 			id: u32,
 		}
-		let msg = BincodeMsg {
+		let msg = WincodeMsg {
 			text: "round-trip".to_string(),
 			id: 42,
 		};
-		round_trip(&super::BincodeSerializer::new(), &msg);
+		round_trip(&super::WincodeSerializer::new(), &msg);
+	}
+
+	#[cfg(feature = "wincode-serializer")]
+	#[test]
+	fn wincode_uses_native_wire_format_and_requires_one_complete_value() {
+		use super::{MessageSerializer, WincodeSerializer};
+		let serializer = WincodeSerializer::default();
+		let value = (300_u32, String::from("hi"));
+		let mut bytes = wincode::serialize(&value).unwrap();
+		assert_eq!(serializer.serialize(&value).unwrap(), bytes);
+		let decode = |bytes: &[u8]| -> Result<(u32, String), _> {
+			serializer.deserialize(bytes)
+		};
+		assert_eq!(decode(&bytes).unwrap(), value);
+		assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+		bytes.push(0);
+		assert!(decode(&bytes).is_err());
+	}
+
+	#[cfg(feature = "wincode-serializer")]
+	#[test]
+	fn wincode_varints_match_previous_integer_and_string_encoding() {
+		use super::{MessageSerializer, WincodeSerializer};
+		let config =
+			wincode::config::DefaultConfig::default().with_varint_encoding();
+		let serializer = WincodeSerializer::with_config(config);
+		let value = (300_u32, String::from("hi"));
+		// Captured with the previous default serializer.
+		let bytes = [251, 44, 1, 2, b'h', b'i'];
+		assert_eq!(serializer.serialize(&value).unwrap(), bytes);
+		let decoded: (u32, String) = serializer.deserialize(&bytes).unwrap();
+		assert_eq!(decoded, value);
+	}
+
+	#[cfg(feature = "protobuf")]
+	#[test]
+	fn protobuf_round_trip() {
+		#[derive(Clone, PartialEq, prost::Message)]
+		struct Reading {
+			#[prost(uint32, tag = "1")]
+			id: u32,
+		}
+		round_trip(&super::ProtobufSerializer::new(), &Reading { id: 42 });
 	}
 
 	#[cfg(feature = "json")]

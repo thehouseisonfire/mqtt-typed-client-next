@@ -1,3 +1,6 @@
-update all deps, correctly and idiomatically.
-Figure out why it is on nightly and if it can be brough to stable.
-Also add mosquitto for testing
+- [x] update all deps, correctly and idiomatically.
+- [x] Figure out why it is on nightly and if it can be brought to stable (fine if not).
+- [x] Also add mosquitto for testing
+
+- [ ] Recheck RUSTSEC-2026-0382 when upstream rumqttc releases a version
+      that allows a patched rustls-webpki. Version 0.25.1 requires 0.102.x.

@@ -21,19 +21,19 @@
 
 mod shared;
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, MqttClientError};
+use mqtt_typed_client::{MqttClient, MqttClientError, WincodeSerializer};
 use mqtt_typed_client_macros::mqtt_topic;
 use tokio::task::JoinHandle;
+use wincode::{SchemaRead, SchemaWrite};
 
 // ---- GetTemp: parameterized request, plain reply -------------------------
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct TempQuery {
 	unit: String,
 }
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct TempReply {
 	value: f64,
 	unit: String,
@@ -47,13 +47,13 @@ struct GetTemp {
 
 // ---- Divide: parameterless request, Result reply (typed remote errors) ---
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct DivRequest {
 	numerator: f64,
 	denominator: f64,
 }
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct DivError {
 	message: String,
 }
@@ -73,7 +73,7 @@ struct Divide {
 /// returns the reply; the library drives the loop, publishes the reply, and
 /// echoes correlation. The `serve` future is `'static`, so each spawns directly.
 fn spawn_services(
-	client: MqttClient<BincodeSerializer>,
+	client: MqttClient<WincodeSerializer>,
 ) -> [JoinHandle<Result<(), MqttClientError>>; 2] {
 	let temps =
 		tokio::spawn(client.get_temp().serve(|request: GetTemp| async move {
@@ -119,7 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Connecting (MQTT 5) to: {connection_url}");
 
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&connection_url)
+		MqttClient::<WincodeSerializer>::connect(&connection_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&connection_url, e);

@@ -13,15 +13,15 @@ mod shared;
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientConfig, QoS, ReceiveEvent,
-	SessionPolicy,
+	MqttClient, MqttClientConfig, QoS, ReceiveEvent, SessionPolicy,
+	WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
 /// Sensor data payload containing temperature measurement
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct TemperatureReading {
 	temperature: f32,
 }
@@ -54,7 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Configuring MQTT client for {host}:{port}");
 
 	let mut config =
-		MqttClientConfig::<BincodeSerializer>::new(&client_id, &host, port);
+		MqttClientConfig::<WincodeSerializer>::new(&client_id, &host, port);
 
 	// Configure connection parameters
 	config.connection.keep_alive = Duration::from_secs(30); // Send ping every 30 seconds

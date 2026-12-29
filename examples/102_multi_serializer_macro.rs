@@ -11,21 +11,21 @@
 
 mod shared;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, JsonSerializer, MqttClient, ReceiveEvent,
+	JsonSerializer, MqttClient, ReceiveEvent, WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
+use wincode::{SchemaRead, SchemaWrite};
 
-/// Modern binary data using Bincode (default from client)
-#[derive(Encode, Decode, Debug)]
+/// Modern binary data using Wincode (default from client)
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct BinaryData {
 	value: u64,
 	timestamp: u64,
 }
 
-/// Modern topic using default serializer (Bincode from client)
+/// Modern topic using default serializer (Wincode from client)
 #[mqtt_topic("modern/sensors/{sensor_id}/data")]
 struct ModernSensor {
 	sensor_id: u32,
@@ -52,20 +52,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("Testing multi-serializer with macro support...\n");
 
-	// Connect with Bincode as default serializer
+	// Connect with Wincode as default serializer
 	let connection_url = shared::config::build_url("multi_serializer_macro");
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&connection_url)
+		MqttClient::<WincodeSerializer>::connect(&connection_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&connection_url, e);
 			})?;
 
-	println!("✓ Connected with BincodeSerializer as default");
+	println!("✓ Connected with WincodeSerializer as default");
 
-	// Subscribe to modern sensor via the facade (uses default Bincode).
+	// Subscribe to modern sensor via the facade (uses default Wincode).
 	let mut modern_sub = client.modern_sensor().subscribe().await?;
-	println!("✓ Subscribed to 'modern/sensors/+/data' with BincodeSerializer");
+	println!("✓ Subscribed to 'modern/sensors/+/data' with WincodeSerializer");
 
 	// Subscribe to legacy device via the facade too -- the topic overrides the
 	// serializer with JSON, and the facade is generated for it all the same.
@@ -78,13 +78,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	// Small delay to ensure subscriptions are ready
 	tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
-	// Publish modern sensor data (Bincode)
+	// Publish modern sensor data (Wincode)
 	let modern_data = BinaryData {
 		value: 42,
 		timestamp: 1234567890,
 	};
 	let _ = client.modern_sensor().publish(101, &modern_data).await?;
-	println!("✓ Published modern sensor data with BincodeSerializer");
+	println!("✓ Published modern sensor data with WincodeSerializer");
 
 	// Publish legacy device data (JSON via macro)
 	let legacy_data = LegacyData {

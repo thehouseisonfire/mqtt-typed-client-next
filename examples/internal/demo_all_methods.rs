@@ -2,12 +2,12 @@
 //!
 //! This shows how to use the new builder pattern with mqtt_topic macro
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, QoS};
+use wincode::{SchemaRead, SchemaWrite};
+use mqtt_typed_client::{WincodeSerializer, MqttClient, QoS};
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct SensorReading {
 	temperature: f64,
 	humidity: f64,
@@ -28,7 +28,7 @@ async fn demonstrate_builder_api() -> Result<(), Box<dyn std::error::Error>> {
 	println!("🧪 Demonstrating new builder-based subscription API");
 
 	// This would work with a real MQTT broker:
-	let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+	let (client, connection) = MqttClient::<WincodeSerializer>::connect(
 		"mqtt://localhost:1883?client_id=test_builder",
 	)
 	.await?;

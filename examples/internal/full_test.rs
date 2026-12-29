@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mqtt_typed_client::client::async_client::MqttClient;
-use mqtt_typed_client::message_serializer::BincodeSerializer;
+use mqtt_typed_client::message_serializer::WincodeSerializer;
 use mqtt_typed_client_macros::mqtt_topic;
 
 #[allow(dead_code)]
@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("🔌 Attempting MQTT connection...");
 
-	match MqttClient::<BincodeSerializer>::connect(
+	match MqttClient::<WincodeSerializer>::connect(
 		"mqtt://broker.mqtt.cool:1883?client_id=test_client",
 	)
 	.await

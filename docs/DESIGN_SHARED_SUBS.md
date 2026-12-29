@@ -125,7 +125,7 @@ let mut jobs = client
 ### 2.2 The recommended API, in full
 
 ```rust
-use mqtt_typed_client::{MqttClient, BincodeSerializer, ShareGroup, QoS};
+use mqtt_typed_client::{MqttClient, WincodeSerializer, ShareGroup, QoS};
 
 #[mqtt_topic("jobs/{job_kind}/queue")]
 struct JobTopic {

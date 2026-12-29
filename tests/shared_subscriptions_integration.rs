@@ -15,15 +15,15 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::errors::{CapabilityError, SubscriptionError};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientError, MqttConnection,
-	ReceiveEvent,
+	MqttClient, MqttClientError, MqttConnection, ReceiveEvent,
+	WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone, PartialEq)]
 struct Job {
 	seq: u64,
 }
@@ -64,7 +64,7 @@ struct V4Topic {
 	payload: Job,
 }
 
-type Client = MqttClient<BincodeSerializer>;
+type Client = MqttClient<WincodeSerializer>;
 
 /// Connect at the given protocol, or return `None` (graceful skip) when no
 /// broker is reachable and `MQTT_REQUIRE_BROKER` is unset.
@@ -75,7 +75,7 @@ async fn connect(
 	let base = std::env::var("MQTT_BROKER_URL")
 		.unwrap_or_else(|_| "mqtt://localhost:1883".to_string());
 	let url = format!("{base}?client_id={client_id}&protocol={protocol}");
-	match MqttClient::<BincodeSerializer>::connect(&url).await {
+	match MqttClient::<WincodeSerializer>::connect(&url).await {
 		| Ok(pair) => Some(pair),
 		| Err(e) => {
 			assert!(
@@ -135,7 +135,7 @@ async fn shared_group_splits_delivery() {
 	tokio::time::sleep(Duration::from_millis(400)).await;
 
 	const N: u64 = 12;
-	for seq in 0 .. N {
+	for seq in 0..N {
 		let _ = pubc
 			.split_topic()
 			.publish(&Job { seq })
@@ -210,7 +210,7 @@ async fn plain_observer_sees_everything_shared_members_split() {
 	tokio::time::sleep(Duration::from_millis(400)).await;
 
 	const N: u64 = 10;
-	for seq in 0 .. N {
+	for seq in 0..N {
 		let _ = pubc
 			.observer_topic()
 			.publish(&Job { seq })
@@ -440,7 +440,7 @@ async fn unsubscribe_uses_prefixed_filter() {
 	tokio::time::sleep(Duration::from_millis(1500)).await;
 
 	const N: u64 = 10;
-	for seq in 0 .. N {
+	for seq in 0..N {
 		let _ = pubc
 			.unsub_topic()
 			.publish(&Job { seq })

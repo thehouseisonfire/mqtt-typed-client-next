@@ -60,7 +60,8 @@ pub struct MqttRpcResponder<MessageT, PayloadT, ReplyT, F> {
 
 impl<MessageT, PayloadT, ReplyT, F>
 	MqttRpcResponder<MessageT, PayloadT, ReplyT, F>
-where F: Clone
+where
+	F: Clone,
 {
 	/// Subscribe to the request topic (its `MQTT_PATTERN`, wildcards for unbound
 	/// params) and build the responder. The low-level constructor behind the
@@ -399,7 +400,8 @@ impl<MessageT, ReplyT, F> RpcRequest<MessageT, ReplyT, F> {
 }
 
 impl<MessageT, ReplyT, F> RpcRequest<MessageT, ReplyT, F>
-where F: Default + Clone + Send + Sync + 'static + MessageSerializer<ReplyT>
+where
+	F: Default + Clone + Send + Sync + 'static + MessageSerializer<ReplyT>,
 {
 	/// Publish the reply to the requester's response topic, echoing its
 	/// correlation token. Takes `self`: one reply per request, enforced by move.

@@ -13,15 +13,15 @@ mod shared;
 
 use std::fs;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientConfig, PemTls, ReceiveEvent,
-	TlsConfig, Transport,
+	MqttClient, MqttClientConfig, PemTls, ReceiveEvent, TlsConfig, Transport,
+	WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-/// Message payload - automatically serialized/deserialized with bincode
-#[derive(Encode, Decode, Debug)]
+/// Message payload - automatically serialized/deserialized with wincode
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct Message {
 	text: String,
 }
@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	let client_id = shared::config::get_client_id("hello_world_tls");
 
 	// Configure MQTT client with TLS - explicitly using localhost:8883 for TLS demo
-	let mut config = MqttClientConfig::<BincodeSerializer>::new(
+	let mut config = MqttClientConfig::<WincodeSerializer>::new(
 		&client_id,
 		"localhost",
 		8883,

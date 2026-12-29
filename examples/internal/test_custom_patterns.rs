@@ -3,11 +3,11 @@
 //! This example demonstrates how to use custom topic patterns with
 //! the mqtt_topic macro while maintaining structural compatibility.
 
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct SensorReading {
 	temperature: f64,
 	humidity: f64,

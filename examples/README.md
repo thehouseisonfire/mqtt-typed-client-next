@@ -71,7 +71,7 @@ Jump directly to any example:
 
 **Key concepts:**
 - Topic pattern: `greetings/{language}/{sender}`
-- BincodeSerializer for efficient binary serialization
+- WincodeSerializer for efficient binary serialization
 - Wildcard subscriptions: `greetings/+/+`
 
 ### <a id="001_ping_pongrs---multi-client-communication"></a>**[001_ping_pong.rs]** - Multi-Client Communication  
@@ -137,7 +137,7 @@ cargo run --example 003_hello_world_lwt -- --publisher
 
 ### <a id="🔧-005_hello_world_serializersrs---custom-message-serializers"></a>🔧 **[005_hello_world_serializers.rs]** - Custom Message Serializers
 **What it demonstrates:**
-- Using different serializers (MessagePack vs built-in Bincode)
+- Using different serializers (MessagePack vs built-in Wincode)
 - Creating custom MessageSerializer trait implementation
 - Easy serializer switching with minimal code changes
 - Same MQTT logic with different data formats
@@ -330,7 +330,7 @@ cargo run --example 010_connection_state
 
 **Key concepts:**
 - Interop with existing (non-Rust) MQTT systems that speak *bare* values, where
-  JSON would quote strings (`"21.5"`) and bincode would length-prefix
+  JSON would quote strings (`"21.5"`) and wincode would length-prefix
 - Both serializers are always available (no feature flag)
 
 **Topic patterns:** `homie/{device}/rgb/color/set`, `home/{room}/temperature`,
@@ -345,7 +345,7 @@ cargo run --example 010_connection_state
 
 **Available serializers tested:**
 - **Serde-compatible:** JSON, MessagePack, CBOR, Postcard, RON, Flexbuffers
-- **Bincode:** Native Rust binary format
+- **Wincode:** Native Rust binary format
 - **Schema-based:** Protobuf (connection-only, requires generated types)
 
 **Key concepts:**
@@ -357,7 +357,7 @@ cargo run --example 010_connection_state
 **Usage:**
 ```bash
 # Requires all serializer features to be enabled
-cargo run --example 100_all_serializers_demo --features bincode,json,messagepack,cbor,postcard,ron,flexbuffers,protobuf
+cargo run --example 100_all_serializers_demo --features wincode,json,messagepack,cbor,postcard,ron,flexbuffers,protobuf
 ```
 
 ### <a id="102_multi_serializer_macrors---per-topic-custom-serializers"></a>**[102_multi_serializer_macro.rs]** - Per-Topic Custom Serializers
@@ -365,7 +365,7 @@ cargo run --example 100_all_serializers_demo --features bincode,json,messagepack
 - Using different serializers for different topics in the same MQTT session
 - Custom serializer specification via `#[mqtt_topic]` macro attribute
 - Integration with legacy systems requiring specific formats (JSON)
-- Modern topics using efficient binary formats (Bincode)
+- Modern topics using efficient binary formats (Wincode)
 - Shared MQTT connection with multiple serialization strategies
 
 **Key concepts:**
@@ -392,8 +392,8 @@ struct ModernSensor { id: u32, payload: SensorData }
 struct LegacyDevice { id: String, payload: Status }
 
 // Same client, different formats
-let (client, conn) = MqttClient::<BincodeSerializer>::connect(url).await?;
-let modern_sub = ModernSensor::subscribe(&client).await?;  // Uses Bincode
+let (client, conn) = MqttClient::<WincodeSerializer>::connect(url).await?;
+let modern_sub = ModernSensor::subscribe(&client).await?;  // Uses Wincode
 let legacy_sub = LegacyDevice::subscribe(&client).await?;  // Uses JSON
 ```
 
@@ -493,7 +493,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     
     // Connect with automatic URL and client_id generation
     let connection_url = shared::config::build_url("example_name");
-    let (client, connection) = MqttClient::<BincodeSerializer>::connect(&connection_url)
+    let (client, connection) = MqttClient::<WincodeSerializer>::connect(&connection_url)
         .await
         .inspect_err(|e| {
             shared::config::print_connection_error(&connection_url, e);

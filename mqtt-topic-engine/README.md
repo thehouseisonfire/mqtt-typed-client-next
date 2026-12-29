@@ -46,6 +46,9 @@ Zero-dependency (by default) topic pattern parser, matcher, and router for MQTT 
 
 ## Installation
 
+The engine requires Rust 1.89.0 or newer. The optional `ntex-mqtt` feature
+requires Rust 1.97.
+
 Add to your `Cargo.toml`:
 
 ```toml
@@ -83,8 +86,8 @@ mqtt-topic-engine = { version = "0.2", features = ["ntex-mqtt"] }
 | `router` | Topic routing with `TopicRouter` and `TopicMatcher` | Yes |
 | `lru-cache` | LRU caching for pattern matching results | Yes |
 | `rumqttc` | Integration with rumqttc MQTT client (QoS conversion) | No |
-| `paho-mqtt` | Integration with paho-mqtt client (QoS conversion) | No |
-| `ntex-mqtt` | Integration with ntex-mqtt client (QoS conversion) | No |
+| `paho-mqtt` | QoS conversion for paho-mqtt 0.14 | No |
+| `ntex-mqtt` | QoS conversion for ntex-mqtt 10 | No |
 
 ## Quick Start
 

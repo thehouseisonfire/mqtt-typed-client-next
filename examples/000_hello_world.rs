@@ -10,12 +10,12 @@
 
 mod shared;
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, ReceiveEvent};
+use mqtt_typed_client::{MqttClient, ReceiveEvent, WincodeSerializer};
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-/// Message payload - automatically serialized/deserialized with bincode
-#[derive(Encode, Decode, Debug)]
+/// Message payload - automatically serialized/deserialized with wincode
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct Message {
 	text: String,
 }
@@ -41,13 +41,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Starting MQTT Hello World example...\n");
 
 	// === 1. CONNECTION ===
-	// Connect to MQTT broker using BincodeSerializer for efficient binary serialization
+	// Connect to MQTT broker using WincodeSerializer for efficient binary serialization
 	// URL and client_id are automatically configured from environment or defaults
 	let connection_url = shared::config::build_url("hello_world");
 	println!("Connecting to MQTT broker: {connection_url}");
 
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&connection_url)
+		MqttClient::<WincodeSerializer>::connect(&connection_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&connection_url, e);

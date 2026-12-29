@@ -11,15 +11,15 @@
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::errors::{CapabilityError, SubscriptionError};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientError, MqttConnection,
-	PublishOptions, ReceiveEvent, RetainHandling,
+	MqttClient, MqttClientError, MqttConnection, PublishOptions, ReceiveEvent,
+	RetainHandling, WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone, PartialEq)]
 struct Ping {
 	seq: u64,
 }
@@ -42,7 +42,7 @@ struct RetainTopic {
 	payload: Ping,
 }
 
-type Client = MqttClient<BincodeSerializer>;
+type Client = MqttClient<WincodeSerializer>;
 
 /// Connect at the given protocol, or return `None` (graceful skip) when no
 /// broker is reachable and `MQTT_REQUIRE_BROKER` is unset.
@@ -53,7 +53,7 @@ async fn connect(
 	let base = std::env::var("MQTT_BROKER_URL")
 		.unwrap_or_else(|_| "mqtt://localhost:1883".to_string());
 	let url = format!("{base}?client_id={client_id}&protocol={protocol}");
-	match MqttClient::<BincodeSerializer>::connect(&url).await {
+	match MqttClient::<WincodeSerializer>::connect(&url).await {
 		| Ok(pair) => Some(pair),
 		| Err(e) => {
 			assert!(

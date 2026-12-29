@@ -7,9 +7,9 @@
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client::{
-	BincodeSerializer, ClientSettings, MqttClient, MqttClientConfig,
+	WincodeSerializer, ClientSettings, MqttClient, MqttClientConfig,
 	SessionPolicy,
 };
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use tokio::time;
 use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct SensorData {
 	sensor_id: u32,
 	temperature: f64,
@@ -46,19 +46,19 @@ pub async fn run_example() -> Result<(), Box<dyn std::error::Error>> {
 
 	info!("Creating MQTT client with advanced configuration");
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect_with_config(config).await?;
+		MqttClient::<WincodeSerializer>::connect_with_config(config).await?;
 
 	// Example 2: Localhost development configuration
 	let _dev_config =
-		MqttClientConfig::<BincodeSerializer>::localhost("dev_client");
+		MqttClientConfig::<WincodeSerializer>::localhost("dev_client");
 
 	// Example 3: URL-based configuration with query parameters
-	let _url_config = MqttClientConfig::<BincodeSerializer>::from_url(
+	let _url_config = MqttClientConfig::<WincodeSerializer>::from_url(
 		"mqtt://broker.mqtt.cool:1883?client_id=url_client&keep_alive_secs=60",
 	)?;
 
 	// Example 4: Configuration for high-throughput applications
-	let mut high_perf_config = MqttClientConfig::<BincodeSerializer>::new(
+	let mut high_perf_config = MqttClientConfig::<WincodeSerializer>::new(
 		"high_perf",
 		"broker.mqtt.cool",
 		1883,

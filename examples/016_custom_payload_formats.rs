@@ -3,7 +3,7 @@
 //! Talking to an existing (non-Rust) MQTT system usually means *bare* values on
 //! the wire — a number `21.5`, a token `heating`, a comma-separated compound
 //! like a Homie color `255,0,0`, or opaque bytes — not a framed serde struct.
-//! `JsonSerializer` would quote strings (`"21.5"`) and `BincodeSerializer` would
+//! `JsonSerializer` would quote strings (`"21.5"`) and `WincodeSerializer` would
 //! length-prefix, so neither round-trips against such a system.
 //!
 //! Two built-in serializers cover this:
@@ -142,7 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("✓ Published color, temperature, mode, and a raw frame\n");
 
 	// Receive all four (order is not guaranteed).
-	for _ in 0 .. 4 {
+	for _ in 0..4 {
 		tokio::select! {
 			Some(ev) = color_sub.receive() => report("color", ev, |m| {
 				format!("{} -> {:?} (wire was b\"{}\")", m.device, m.payload, m.payload)

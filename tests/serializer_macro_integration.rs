@@ -13,7 +13,7 @@
 //! client can be constructed.
 
 use mqtt_typed_client::{
-	BincodeSerializer, JsonSerializer, MqttClient, ReceiveEvent,
+	JsonSerializer, MqttClient, ReceiveEvent, WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ struct DeviceStatus {
 	count: i32,
 }
 
-/// Topic that explicitly overrides the client's default serializer (Bincode)
+/// Topic that explicitly overrides the client's default serializer (Wincode)
 /// with JSON via the macro attribute.
 #[mqtt_topic("test/macro/devices/{device_id}/status", serializer = JsonSerializer)]
 struct DeviceStatusTopic {
@@ -42,7 +42,7 @@ struct DeviceStatusTopic {
 /// the concrete `JsonSerializer` rather than the client's `F`.
 #[allow(dead_code)]
 async fn facade_available_for_custom_serializer(
-	client: MqttClient<BincodeSerializer>,
+	client: MqttClient<WincodeSerializer>,
 ) {
 	let facade = client.device_status_topic();
 	let _publisher = facade.get_publisher("dev");
@@ -66,7 +66,7 @@ async fn test_macro_per_topic_serializer_round_trip() {
 	let url = format!("{base}?client_id=test_macro_serializer");
 
 	let (client, connection) =
-		match MqttClient::<BincodeSerializer>::connect(&url).await {
+		match MqttClient::<WincodeSerializer>::connect(&url).await {
 			| Ok(pair) => pair,
 			| Err(e) => {
 				// When MQTT_REQUIRE_BROKER is set (CI with a live broker), a

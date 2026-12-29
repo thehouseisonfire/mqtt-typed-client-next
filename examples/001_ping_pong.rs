@@ -26,18 +26,17 @@ mod shared;
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientError, ReceiveEvent,
+	MqttClient, MqttClientError, ReceiveEvent, WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
-use rand::{Rng, rng};
+use wincode::{SchemaRead, SchemaWrite};
 
 /// Message types for the ping pong game
 ///
 /// The game alternates between Ping and Pong messages with incrementing counters.
 /// GameOver signals the end of the game.
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 enum PingPongMessage {
 	Ping(usize), // Ping with move counter
 	Pong(usize), // Pong with move counter
@@ -47,7 +46,7 @@ enum PingPongMessage {
 impl PingPongMessage {
 	fn next_move(&self) -> PingPongMessage {
 		// Generate next move with 95% chance to continue, 5% chance to end game
-		if rng().random_bool(0.05) {
+		if rand::random_bool(0.05) {
 			return PingPongMessage::GameOver;
 		}
 		match self {
@@ -73,7 +72,7 @@ pub struct PingPongTopic {
 
 /// Handle player's game session
 async fn run_player(
-	client: MqttClient<BincodeSerializer>,
+	client: MqttClient<WincodeSerializer>,
 	player: &str,
 	other_player: &str,
 	is_starter: bool,
@@ -141,13 +140,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Starting MQTT Ping Pong example...\n");
 
 	// === 1. CONNECTION ===
-	// Connect to MQTT broker using BincodeSerializer for efficient binary serialization
+	// Connect to MQTT broker using WincodeSerializer for efficient binary serialization
 	// URL and client_id are automatically configured from environment or defaults
 	let connection_url = shared::config::build_url("ping_pong");
 	println!("Connecting to MQTT broker: {connection_url}");
 
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&connection_url)
+		MqttClient::<WincodeSerializer>::connect(&connection_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&connection_url, e);

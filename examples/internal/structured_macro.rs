@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientConfig,
+	WincodeSerializer, MqttClient, MqttClientConfig,
 	topic::topic_match::TopicMatch,
 };
 //extern crate mqtt_typed_client_macros;
@@ -15,7 +15,7 @@ use tracing::{debug, error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 /* payload concrete type */
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct SensorData {
 	timestamp: u64,
 	measure_id: u32,
@@ -51,7 +51,7 @@ async fn run_publisher() -> Result<(), Box<dyn std::error::Error>> {
 
 	info!("Creating MQTT client");
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect_with_config(config).await?;
+		MqttClient::<WincodeSerializer>::connect_with_config(config).await?;
 	info!("MQTT client created successfully");
 
 	info!("Setting up publisher and subscriber");
@@ -94,7 +94,7 @@ async fn run_subscriber() -> Result<(), Box<dyn std::error::Error>> {
 
 	info!("Creating MQTT client");
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect_with_config(config).await?;
+		MqttClient::<WincodeSerializer>::connect_with_config(config).await?;
 
 	info!("MQTT client created successfully");
 
@@ -151,7 +151,7 @@ pub async fn test_main() -> Result<(), Box<dyn std::error::Error>> {
 
 	info!("Creating MQTT client");
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect_with_config(config).await?;
+		MqttClient::<WincodeSerializer>::connect_with_config(config).await?;
 	info!("MQTT client created successfully");
 
 	info!("Setting up publisher and subscriber");

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client::{
-	BincodeSerializer, CacheStrategy, MqttClient, MqttClientConfig,
+	WincodeSerializer, CacheStrategy, MqttClient, MqttClientConfig,
 	SubscriptionConfig, TopicPatternPath,
 };
 //use mqtt_async_client::MqttAsyncClient;
@@ -11,7 +11,7 @@ use tokio::time;
 use tracing::{debug, error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct MyData {
 	id: u32,
 }
@@ -20,7 +20,7 @@ pub async fn test_main() -> Result<(), Box<dyn std::error::Error>> {
 	info!("Creating MQTT client with custom configuration");
 
 	// Example 1: Simple connection
-	let (_client, _connection) = MqttClient::<BincodeSerializer>::connect(
+	let (_client, _connection) = MqttClient::<WincodeSerializer>::connect(
 		"mqtt://broker.mqtt.cool:1883?client_id=rumqtt-async",
 	)
 	.await?;
@@ -36,7 +36,7 @@ pub async fn test_main() -> Result<(), Box<dyn std::error::Error>> {
 	config.settings.topic_cache_size = 500;
 
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect_with_config(config).await?;
+		MqttClient::<WincodeSerializer>::connect_with_config(config).await?;
 
 	info!("Setting up publisher and subscriber");
 	let publisher = client

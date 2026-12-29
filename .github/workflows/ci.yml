@@ -23,51 +23,24 @@ env:
   # steps below, which are also the only thing that compiles the examples.
   #
   # Deprecated aliases are omitted: they only forward to names already listed.
-  FULL_FEATURES: "backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-
-  # The MSRV job builds a subset. Still identical to FULL_FEATURES, because
-  # every feature IN that set is MSRV-clean; it stays a strict subset because
-  # Cargo has no per-feature MSRV, so a backend whose own MSRV exceeds our
-  # declared 1.85.1 can never appear here. `backend-rumqttc-next` (MSRV 1.89) is
-  # exactly that case, which is why it appears in neither list and gets its own
-  # steps below - the guard asserts its absence rather than leaving it to
-  # whoever next edits these lines.
-  MSRV_FEATURES: "backend-rumqttc,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  FULL_FEATURES: "backend-rumqttc,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
   # Core's own feature names (the root crate's are passthroughs, so they differ).
   # Needed because `cargo test --lib` only runs the *selected* package's tests:
   # core's feature-gated unit tests never ran under the old root-level
   # `--all-features`, they ran at core's defaults via `--workspace --lib`.
-  CORE_FEATURES: "backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  CORE_FEATURES: "backend-rumqttc,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
-  # Core's MSRV twin of the pair above. Identical today; it exists so that
-  # `backend-rumqttc-next` (MSRV 1.89) can join CORE_FEATURES alone. The backend
-  # features live on core, so without this twin the MSRV job has no way to
-  # decline the fork.
-  MSRV_CORE_FEATURES: "backend-rumqttc,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-
-  # The fork backend. A SEPARATE set, never a variant of the ones above, for two
-  # independent reasons: `backend-rumqttc` is a default feature, so the fork can
-  # only be reached with `--no-default-features`; and the fork's MSRV is 1.89.
-  # Its steps are skipped on the 1.85.1 matrix leg, and it is deliberately absent
-  # from both docs.rs lists - docs.rs builds one configuration, and that
-  # configuration is the default backend.
-  #
-  # A `--workspace` invocation CAN reach this backend, as long as
-  # `--no-default-features` comes with it: that flag applies to the whole
-  # selection, and `--features` binds to the workspace root package
-  # (mqtt-typed-client), which forwards to core. An earlier version of this
-  # comment claimed the opposite; it was asserted without running the command and
-  # review refuted it. The steps below are per-package for a different and real
-  # reason: `--workspace` would also drag the engine and macros through a build
-  # that has nothing to do with the backend, and per-package is what lets the
-  # 1.85.1 leg skip the fork cleanly.
-  FORK_FEATURES: "backend-rumqttc-next,macros,bincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
-  FORK_CORE_FEATURES: "backend-rumqttc-next,bincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  # Test both mutually exclusive backends on every toolchain.
+  FORK_FEATURES: "backend-rumqttc-next,macros,wincode,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
+  FORK_CORE_FEATURES: "backend-rumqttc-next,wincode-serializer,json,messagepack,cbor,postcard,protobuf,ron,flexbuffers,websocket,tls-rustls,tls-rustls-no-provider,tls-native,proxy,unstable-backend-api"
 
 jobs:
   test:
     name: Test
+    env:
+      # Override the repository's stable toolchain on the compatibility legs.
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -76,10 +49,10 @@ jobs:
           - stable
           - beta
           - nightly
-          - 1.85.1  # MSRV
+          - 1.89.0  # MSRV
     
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@master
@@ -97,33 +70,19 @@ jobs:
         key: ${{ matrix.rust }}
     
     - name: Check formatting
-      run: |
-        rustup toolchain install nightly --component rustfmt
-        cargo +nightly fmt --all -- --check
+      if: matrix.rust == 'stable'
+      run: cargo fmt --all -- --check
     
-    # The MSRV job gets the subset; everything else gets the full set.
-    - name: Select feature set
-      run: |
-        if [ "${{ matrix.rust }}" = "1.85.1" ]; then
-          echo "FEATURES=$MSRV_FEATURES" >> "$GITHUB_ENV"
-          echo "CORE_SELECTED=$MSRV_CORE_FEATURES" >> "$GITHUB_ENV"
-        else
-          echo "FEATURES=$FULL_FEATURES" >> "$GITHUB_ENV"
-          echo "CORE_SELECTED=$CORE_FEATURES" >> "$GITHUB_ENV"
-        fi
-
     - name: Check the feature matrix still covers every target
       run: |
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client \
           --features "$FULL_FEATURES" \
-          --msrv-features "$MSRV_FEATURES" \
           --exclusive backend-rumqttc-next \
           --forwards-to mqtt-typed-client-core="$CORE_FEATURES"
         python3 scripts/check-feature-coverage.py \
           --package mqtt-typed-client-core \
           --features "$CORE_FEATURES" \
-          --msrv-features "$MSRV_CORE_FEATURES" \
           --exclusive backend-rumqttc-next
         # The fork set. Not the documented configuration, so the docs.rs
         # comparison is skipped - but it must still name real features, still
@@ -158,12 +117,12 @@ jobs:
       run: cargo clippy --workspace --all-targets -- -D warnings
 
     - name: Run clippy (root, full feature set)
-      run: cargo clippy -p mqtt-typed-client --all-targets --features "$FEATURES" -- -D warnings
+      run: cargo clippy -p mqtt-typed-client --all-targets --features "$FULL_FEATURES" -- -D warnings
 
     # Core's feature-gated test modules. Linted nowhere else: the workspace pass
     # selects them only at core's defaults, the root pass not at all.
     - name: Run clippy (core, full feature set)
-      run: cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE_SELECTED" -- -D warnings
+      run: cargo clippy -p mqtt-typed-client-core --all-targets --features "$CORE_FEATURES" -- -D warnings
 
     # The backend-selection guard itself. A build with no backend must fail with
     # our instruction and NOTHING ELSE. rustc's suppression of resolution errors
@@ -201,11 +160,7 @@ jobs:
         done
         rm -f no-backend.log
 
-    # Both backends compile, lint and test - the point of the whole extraction.
-    # Skipped on MSRV: the fork declares rust-version 1.89 and cargo refuses to
-    # build it on 1.85.1, which is the documented trade-off (PLAN 2.8).
     - name: Run clippy (fork backend)
-      if: matrix.rust != '1.85.1'
       run: |
         cargo clippy -p mqtt-typed-client --all-targets \
           --no-default-features --features "$FORK_FEATURES" -- -D warnings
@@ -213,7 +168,6 @@ jobs:
           --no-default-features --features "$FORK_CORE_FEATURES" -- -D warnings
 
     - name: Run unit tests (fork backend)
-      if: matrix.rust != '1.85.1'
       run: |
         cargo test -p mqtt-typed-client-core --no-default-features \
           --features "$FORK_CORE_FEATURES" --lib
@@ -235,7 +189,6 @@ jobs:
     # Without it in this list the first version of the guard passed while the
     # real answer was 4 errors, two of them E0308.
     - name: Check the both-backends build fails with the guiding error
-      if: matrix.rust != '1.85.1'
       run: |
         for pkg in mqtt-typed-client-core mqtt-typed-client; do
           if cargo check -p "$pkg" --color never \
@@ -264,7 +217,7 @@ jobs:
         rm -f both.log
 
     - name: Build
-      run: cargo build --verbose -p mqtt-typed-client --features "$FEATURES"
+      run: cargo build --verbose -p mqtt-typed-client --features "$FULL_FEATURES"
 
     # Unit + doctests only. Integration tests (tests/) run in the
     # integration-test job, which has a live broker and enforces it.
@@ -274,31 +227,49 @@ jobs:
 
     - name: Run root unit tests and doctests (full feature set)
       run: |
-        cargo test -p mqtt-typed-client --features "$FEATURES" --lib
-        cargo test -p mqtt-typed-client --features "$FEATURES" --doc
+        cargo test -p mqtt-typed-client --features "$FULL_FEATURES" --lib
+        cargo test -p mqtt-typed-client --features "$FULL_FEATURES" --doc
 
-    # Runs on MSRV too. The root build forwards these features to core's *lib*,
-    # but never compiles core's `#[cfg(test)]` code, so skipping this on 1.85.1
-    # would let an edition-2024-ism inside a feature-gated test module break
-    # `cargo test` for MSRV users while CI stayed green.
-    - name: Run core unit tests (full feature set)
-      run: cargo test -p mqtt-typed-client-core --features "$CORE_SELECTED" --lib
+    - name: Check targets with Wincode disabled
+      run: |
+        cargo check --all-targets --no-default-features \
+          --features backend-rumqttc,macros,json
+
+    - name: Run core unit tests and doctests (full feature set)
+      run: |
+        cargo test -p mqtt-typed-client-core --features "$CORE_FEATURES" --lib
+        cargo test -p mqtt-typed-client-core --features "$CORE_FEATURES" --doc
 
     # Engine coverage. paho-mqtt is deliberately excluded — it links a native C
     # library not present in CI; rumqttc/ntex-mqtt are pure Rust.
     - name: Run engine doctests and interop features (no paho)
       run: |
         cargo test -p mqtt-topic-engine --doc
-        cargo test -p mqtt-topic-engine --features rumqttc,ntex-mqtt --lib
         cargo test -p mqtt-topic-engine --no-default-features --lib
+        cargo test -p mqtt-topic-engine --features rumqttc --lib
+
+    - name: Test ntex-mqtt 10 interop (Rust 1.97+)
+      if: matrix.rust != '1.89.0'
+      run: cargo test -p mqtt-topic-engine --features rumqttc,ntex-mqtt --lib
 
   integration-test:
-    name: Integration Tests
+    name: Integration Tests (${{ matrix.broker }})
     runs-on: ubuntu-latest
-    
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - broker: emqx
+            port: 1883
+          - broker: mosquitto
+            port: 1884
+    env:
+      MQTT_REQUIRE_BROKER: "1"
+      MQTT_BROKER_URL: mqtt://127.0.0.1:${{ matrix.port }}
+
     services:
       emqx:
-        image: emqx/emqx:latest
+        image: ${{ matrix.broker == 'emqx' && 'emqx/emqx:latest' || '' }}
         ports:
           - 1883:1883
           - 8883:8883
@@ -312,7 +283,7 @@ jobs:
           --health-retries 5
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     
     - name: Install Rust
       uses: dtolnay/rust-toolchain@stable
@@ -320,9 +291,14 @@ jobs:
     - name: Cache cargo and target
       uses: Swatinem/rust-cache@v2
     
+    - name: Start Mosquitto and wait for a successful MQTT publish
+      if: matrix.broker == 'mosquitto'
+      run: docker compose -f dev/docker-compose.yml up -d --wait mosquitto
+
     # `emqx ping` (service healthcheck) reports the node is up before the MQTT
     # listener actually accepts connections, so wait for the TCP port directly.
-    - name: Wait for broker
+    - name: Wait for EMQX
+      if: matrix.broker == 'emqx'
       run: |
         for i in $(seq 1 30); do
           if (exec 3<>/dev/tcp/localhost/1883) 2>/dev/null; then
@@ -332,37 +308,20 @@ jobs:
         done
         echo "broker did not become ready in time"; exit 1
 
-    # MQTT_REQUIRE_BROKER turns the tests' graceful no-broker degradation into a
-    # hard failure, so a missing/broken broker can no longer pass silently.
-    # `--tests`, not two named files. Of the nine suites in tests/, this job used
-    # to run TWO; the other seven — every RPC suite, $share, subscribe options —
-    # compiled here and executed nowhere, which the plan flagged (§4) and G made
-    # untenable: the two-backend gate is "the full suite against a broker under
-    # EACH backend", and it cannot be that while CI runs a fifth of it.
-    #
-    # The fork leg is the other half of that gate. It is what would have caught
-    # the WebSocket-broker bug G shipped and unit tests could not: no unit test
-    # opens a socket. All nine suites were run locally against the dev broker on
-    # both backends before this was turned on.
     - name: Run integration tests (default backend)
       run: cargo test --features "$FULL_FEATURES" --tests -- --test-threads=1
-      env:
-        MQTT_REQUIRE_BROKER: "1"
-        MQTT_BROKER_URL: mqtt://localhost:1883
 
     - name: Run integration tests (fork backend)
       run: |
-        cargo test --no-default-features --features "$FORK_FEATURES"           --tests -- --test-threads=1
-      env:
-        MQTT_REQUIRE_BROKER: "1"
-        MQTT_BROKER_URL: mqtt://localhost:1883
+        cargo test --no-default-features --features "$FORK_FEATURES" \
+          --tests -- --test-threads=1
 
   docs:
     name: Documentation
     runs-on: ubuntu-latest
     
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     
     - name: Install Rust
       uses: dtolnay/rust-toolchain@stable
@@ -392,7 +351,7 @@ jobs:
     runs-on: ubuntu-latest
     
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     # Prebuilt binaries — avoids compiling cargo-audit/cargo-deny from source
     # (the old `cargo install` step was ~3 min of the job). Neither tool builds
@@ -427,7 +386,7 @@ jobs:
           --health-retries 5
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     
     - name: Install Rust
       uses: dtolnay/rust-toolchain@stable

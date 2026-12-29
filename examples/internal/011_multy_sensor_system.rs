@@ -2,14 +2,14 @@
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
+use wincode::{SchemaRead, SchemaWrite};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientConfig, MqttClientError,
+	WincodeSerializer, MqttClient, MqttClientConfig, MqttClientError,
 };
 use mqtt_typed_client_macros::mqtt_topic;
 use uuid::Uuid;
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct SensorData {
 	temperature: f32,
 }
@@ -23,7 +23,7 @@ pub struct SensorTopic {
 }
 
 async fn run_sensor_emulator(
-	client: MqttClient<BincodeSerializer>,
+	client: MqttClient<WincodeSerializer>,
 	location: &str,
 ) -> Result<(), MqttClientError> {
 	let sensor_guid = Uuid::new_v4(); // Generate a unique sensor GUID
@@ -54,7 +54,7 @@ async fn run_sensor_emulator(
 }
 
 async fn run_all_sensor_monitor(
-	client: MqttClient<BincodeSerializer>,
+	client: MqttClient<WincodeSerializer>,
 ) -> Result<(), MqttClientError> {
 	let sensor_client = client.sensor_topic();
 
@@ -83,7 +83,7 @@ async fn run_all_sensor_monitor(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-	let mut config = MqttClientConfig::<BincodeSerializer>::new(
+	let mut config = MqttClientConfig::<WincodeSerializer>::new(
 		"test_client",
 		"broker.mqtt.cool",
 		1883,

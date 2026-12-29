@@ -148,19 +148,8 @@
   Decision pending; revisit after the 0.3 receive-API shape (lag/deserialize
   surfacing) settles.
 
-- [ ] **Migrate to edition 2024** (housekeeping, a future release)
-  `core`, `macros`, and the workspace root are on edition 2021 but already
-  carry MSRV 1.85.1 — which is exactly what edition 2024 requires — so the
-  usual "stay on 2021 for a lower MSRV" reason no longer applies to them and
-  the migration cost is near zero. No 2024 feature is needed today, so this is
-  pure housekeeping (`cargo fix --edition` + review the temporary-scope / RPIT
-  capture semantic changes), deferred to a future release. Note: the 0.4 upstream-v5
-  backend does **not** force this — `rumqttc` 0.25.1 is edition 2021 / MSRV 1.64, so the
-  v5 work is decoupled from the edition migration (unlike the `-next` fork, which is
-  edition 2024 / MSRV 1.89). Keep
-  `mqtt-topic-engine` on edition 2021 deliberately: it publishes standalone
-  with MSRV 1.82, and a low MSRV has value for embedded/standalone consumers
-  (2024 would force it up to 1.85).
+- [x] **Rust baseline** — the workspace requires Rust 1.89.0. The root,
+  core and macros use edition 2024. The topic engine uses edition 2021.
 
 - [ ] **`with_pattern`: allow parameter reordering** (easy win, [#4](https://github.com/holovskyi/mqtt-typed-client/issues/4))
   Runtime pattern override (`with_pattern` / `get_publisher_to` / `last_will_to`)
@@ -178,7 +167,7 @@
   is closed.
   A survey of real rumqttc consumers shows the dominant payload shape when talking
   to an existing (non-Rust) MQTT system is a **bare** value — `21.5`, `ON`, a
-  comma-separated `255,0,0`, or opaque bytes — which JSON (quotes) and bincode
+  comma-separated `255,0,0`, or opaque bytes — which JSON (quotes) and Wincode
   (length-prefix) do not match. Ship `TextSerializer` (blanket over `Display +
   FromStr`, reusing the topic-param machinery) and `RawBytesSerializer` (identity
   over `Vec<u8>`/`Bytes`), plus an example demonstrating custom formats (incl. a

@@ -39,7 +39,7 @@
 compile_error!(
 	"no MQTT backend selected. Enable exactly one `backend-*` feature: \
 	 `backend-rumqttc` (default, upstream rumqttc) or `backend-rumqttc-next` \
-	 (experimental fork, needs Rust 1.89+). Seeing this means a \
+	 (experimental fork). Seeing this means a \
 	 `--no-default-features` build that did not name one. Add `--features \
 	 backend-rumqttc`, or `features = [\"backend-rumqttc\"]` in Cargo.toml."
 );

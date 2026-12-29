@@ -21,11 +21,11 @@ mod shared;
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, ReceiveEvent};
+use mqtt_typed_client::{MqttClient, ReceiveEvent, WincodeSerializer};
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct ChatLine {
 	text: String,
 }
@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Connecting (MQTT 5) to: {publisher_url}");
 
 	let (publisher, publisher_conn) =
-		MqttClient::<BincodeSerializer>::connect(&publisher_url)
+		MqttClient::<WincodeSerializer>::connect(&publisher_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&publisher_url, e);
@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		shared::config::build_url("subopts_observer")
 	);
 	let (observer, observer_conn) =
-		MqttClient::<BincodeSerializer>::connect(&observer_url).await?;
+		MqttClient::<WincodeSerializer>::connect(&observer_url).await?;
 	println!("- Connected\n");
 
 	// The publisher subscribes to its OWN topic with no_local: it will not be

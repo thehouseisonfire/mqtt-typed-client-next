@@ -41,15 +41,19 @@ mod shared;
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, MqttClient, MqttClientError, MqttConnection,
-	ReceiveEvent,
+	MqttClient, MqttClientError, MqttConnection, ReceiveEvent,
+	WincodeSerializer,
 };
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
+
+fn utc_time() -> String {
+	jiff::Timestamp::now().strftime("%H:%M:%S%.3f").to_string()
+}
 
 /// Demo message payload with embedded information for simplicity
-#[derive(Encode, Decode, Debug, Clone)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone)]
 struct DemoMessage {
 	content: String, // All demo information embedded in human-readable text
 }
@@ -68,9 +72,9 @@ pub struct RetainDemoTopic {
 /// Helper function to create MQTT client connection with consistent error handling
 async fn create_client(
 	client_id: &str,
-) -> Result<(MqttClient<BincodeSerializer>, MqttConnection), MqttClientError> {
+) -> Result<(MqttClient<WincodeSerializer>, MqttConnection), MqttClientError> {
 	let connection_url = shared::config::build_url(client_id);
-	MqttClient::<BincodeSerializer>::connect(&connection_url)
+	MqttClient::<WincodeSerializer>::connect(&connection_url)
 		.await
 		.inspect_err(|e| {
 			shared::config::print_connection_error(&connection_url, e)
@@ -219,7 +223,7 @@ async fn run_supervisor() -> Result<(), Box<dyn std::error::Error>> {
 			let Some(msg) = event.message() else {
 				continue;
 			};
-			let now = chrono::Utc::now().format("%H:%M:%S%.3f").to_string();
+			let now = utc_time();
 			println!(
 				"[SUPERVISOR] {}: Received: '{}'",
 				now, msg.payload.content
@@ -259,7 +263,7 @@ async fn run_delayed_subscriber(
 	// If broker has a retained message for this topic, it will be delivered immediately
 	let mut subscriber = topic_client.subscribe().await?;
 
-	let now = chrono::Utc::now().format("%H:%M:%S%.3f").to_string();
+	let now = utc_time();
 	println!(
 		"[{}] {}: Connected at t={}s, checking for retained messages...",
 		client_id.to_uppercase(),
@@ -277,7 +281,7 @@ async fn run_delayed_subscriber(
 	match timeout_result {
 		// Successfully received a message
 		| Ok(Some(ReceiveEvent::Message(msg))) => {
-			let now = chrono::Utc::now().format("%H:%M:%S%.3f").to_string();
+			let now = utc_time();
 			println!(
 				"[{}] {}: ✓ Received retained message: '{}'",
 				client_id.to_uppercase(),
@@ -297,7 +301,7 @@ async fn run_delayed_subscriber(
 		| Ok(Some(_)) => {}
 		// No message received within timeout (broker has no retained message)
 		| Ok(None) | Err(_) => {
-			let now = chrono::Utc::now().format("%H:%M:%S%.3f").to_string();
+			let now = utc_time();
 			println!(
 				"[{}] {}: ✗ No retained message received (broker storage \
 				 empty)",

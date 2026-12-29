@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mosquitto is available on `127.0.0.1:1884` for local tests. CI runs the
+  integration suites against both Mosquitto and EMQX.
+- The experimental rumqttc fork reports invalid requests as
+  `ClientOperationError::InvalidRequest`.
+
 - **`TlsConfig::Pem(PemTls)`** — configure TLS from PEM bytes instead of a
   rustls `ClientConfig`:
 
@@ -31,6 +36,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   Example `004_hello_world_tls` now uses this and no longer needs
   `rustls-pemfile`, a `RootCertStore` or twenty lines of certificate parsing.
+
+### Changed
+
+- **Breaking** — all workspace crates now require Rust 1.89.0.
+- **Breaking** — Wincode 0.6 replaces Bincode 2. Use the `wincode` feature
+  (`wincode-serializer` in core), `WincodeSerializer`, and Wincode's
+  `SchemaWrite` and `SchemaRead` derives. The default encoding now uses
+  fixed-width integers and rejects trailing bytes. Coordinate upgrades
+  across clients and migrate retained messages. See the
+  [migration guide](README.md#migrating-from-bincode-2).
+
+- Formatting now uses stable rustfmt. Run `cargo fmt --all -- --check`.
+- Updated the experimental backends to rumqttc-next 0.35 and mqtt5 0.56.
+- Updated RON to 0.12, FlexBuffers to 26 and prost to 0.14. Protobuf users
+  must build their message types with prost 0.14.
+- The topic engine uses lru 0.19. Optional QoS conversions now target
+  paho-mqtt 0.14 and ntex-mqtt 10 (Rust 1.97+).
 
 ### Removed
 

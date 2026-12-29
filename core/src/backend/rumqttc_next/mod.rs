@@ -1,5 +1,5 @@
 //! The `thehouseisonfire/rumqtt` fork backend (`rumqttc-v4-next` /
-//! `rumqttc-v5-next` 0.33.3), behind `backend-rumqttc-next`.
+//! `rumqttc-v5-next` 0.35), behind `backend-rumqttc-next`.
 //!
 //! Sibling of [`super::rumqttc`] and deliberately allowed to duplicate it
 //! (PLAN §2.1): the premise of the two-backend exercise is that the backends

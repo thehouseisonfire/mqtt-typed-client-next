@@ -1,6 +1,6 @@
 //! Example showing generated typed client API
 
-use mqtt_typed_client::{BincodeSerializer, MqttClient, QoS};
+use mqtt_typed_client::{WincodeSerializer, MqttClient, QoS};
 use mqtt_typed_client_macros::mqtt_topic;
 
 #[derive(Debug)]
@@ -19,7 +19,7 @@ async fn main() {
 	println!("MQTT pattern:  {}", SensorReading::MQTT_PATTERN);
 
 	let mut config =
-		mqtt_typed_client::MqttClientConfig::<BincodeSerializer>::new(
+		mqtt_typed_client::MqttClientConfig::<WincodeSerializer>::new(
 			"test_client",
 			"broker.mqtt.cool",
 			1883,

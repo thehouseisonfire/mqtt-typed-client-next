@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use mqtt_topic_engine::QoS;
-use rumqttc_v5_next::{Filter, PublishProperties, RetainForwardRule};
+use rumqttc_v5_next::{PublishProperties, RetainForwardRule, SubscribeFilter};
 use tracing::warn;
 
 use super::disconnect::disconnect_reason_v5;
@@ -138,27 +138,27 @@ impl MqttBackend for BackendClient {
 					}
 					.into());
 				}
+				let options =
+					rumqttc_v4_next::PublishOptions::new(qos::to_backend(qos))
+						.retain(retain);
 				client
-					.publish_bytes(topic, qos::to_backend(qos), retain, payload)
+					.publish(topic, payload, options)
 					.await
 					.map_err(client_error_v4)
 			}
-			| BackendClient::V5(client) => match v5 {
-				| Some(props) => client
-					.publish_bytes_with_properties(
-						topic,
-						qos::to_backend(qos),
-						retain,
-						payload,
-						build_publish_properties(props),
-					)
+			| BackendClient::V5(client) => {
+				let mut options =
+					rumqttc_v5_next::PublishOptions::new(qos::to_backend(qos))
+						.retain(retain);
+				if let Some(props) = v5 {
+					options =
+						options.properties(build_publish_properties(props));
+				}
+				client
+					.publish(topic, payload, options)
 					.await
-					.map_err(client_error_v5),
-				| None => client
-					.publish_bytes(topic, qos::to_backend(qos), retain, payload)
-					.await
-					.map_err(client_error_v5),
-			},
+					.map_err(client_error_v5)
+			}
 		}
 	}
 
@@ -396,13 +396,12 @@ fn retain_forward_rule(handling: RetainHandling) -> RetainForwardRule {
 	}
 }
 
-/// Build the v5 [`Filter`] for `topic` at `qos`. With all-default options this
-/// equals `Filter::new(topic, qos)`.
+/// Build the v5 [`SubscribeFilter`] for the requested subscription options.
 fn build_v5_filter(
 	topic: &str,
 	qos: QoS,
 	options: &SubscribeOptions,
-) -> Filter {
+) -> SubscribeFilter {
 	// `no_local` on a shared subscription is an MQTT 5 protocol error
 	// [MQTT-3.8.3-4], rejected at the actor guard (DESIGN §5.2). This is a free
 	// backstop catching any future path that skirts the actor.
@@ -410,7 +409,7 @@ fn build_v5_filter(
 		!(options.no_local && options.share_group.is_some()),
 		"no_local combined with a share group is a protocol error"
 	);
-	Filter {
+	SubscribeFilter {
 		path: options.wire_filter(topic).into_owned(),
 		qos: qos::to_backend(qos),
 		nolocal: options.no_local,
@@ -458,7 +457,10 @@ impl MqttBackendFactory for Factory {
 						options,
 					)?)
 					.capacity(capacity)
-					.build();
+					.try_build()
+					.map_err(|e| {
+						MqttClientError::ConfigurationValue(e.to_string())
+					})?;
 				(BackendClient::V4(client), BackendEventLoop::V4(event_loop))
 			}
 			| ProtocolVersion::V5 => {
@@ -467,7 +469,10 @@ impl MqttBackendFactory for Factory {
 						options,
 					)?)
 					.capacity(capacity)
-					.build();
+					.try_build()
+					.map_err(|e| {
+						MqttClientError::ConfigurationValue(e.to_string())
+					})?;
 				(BackendClient::V5(client), BackendEventLoop::V5(event_loop))
 			}
 		})
@@ -482,9 +487,10 @@ mod tests {
 	use mqtt_topic_engine::QoS;
 
 	use super::{
-		BackendClient, BackendEvent, BackendPollError, Filter, MqttBackend,
-		RetainForwardRule, build_publish_properties, build_v5_filter,
-		event_from_v4, event_from_v5, qos, retain_forward_rule,
+		BackendClient, BackendEvent, BackendPollError, MqttBackend,
+		RetainForwardRule, SubscribeFilter, build_publish_properties,
+		build_v5_filter, event_from_v4, event_from_v5, qos,
+		retain_forward_rule,
 	};
 	use crate::client::error::{
 		CapabilityError, ConnectReasonCode, ConnectionEstablishmentError,
@@ -727,8 +733,10 @@ mod tests {
 			QoS::AtLeastOnce,
 			&SubscribeOptions::default(),
 		);
-		let plain =
-			Filter::new("sensors/+/temp", qos::to_backend(QoS::AtLeastOnce));
+		let plain = SubscribeFilter::new(
+			"sensors/+/temp",
+			qos::to_backend(QoS::AtLeastOnce),
+		);
 		assert_eq!(built, plain);
 	}
 
@@ -744,15 +752,15 @@ mod tests {
 		};
 		let filter =
 			build_v5_filter("sensors/+/temp", QoS::AtLeastOnce, &options);
-		assert!(filter.nolocal, "no_local -> Filter.nolocal");
+		assert!(filter.nolocal, "no_local -> SubscribeFilter.nolocal");
 		assert!(
 			!filter.preserve_retain,
-			"retain_as_published -> Filter.preserve_retain"
+			"retain_as_published -> SubscribeFilter.preserve_retain"
 		);
 		assert_eq!(
 			filter.retain_forward_rule,
 			RetainForwardRule::OnNewSubscribe,
-			"retain_handling -> Filter.retain_forward_rule"
+			"retain_handling -> SubscribeFilter.retain_forward_rule"
 		);
 	}
 

@@ -13,21 +13,23 @@
 	feature = "protobuf"
 ))]
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, CborSerializer, FlexbuffersSerializer, JsonSerializer,
+	CborSerializer, FlexbuffersSerializer, JsonSerializer,
 	MessagePackSerializer, MessageSerializer, MqttClient, PostcardSerializer,
-	ProtobufSerializer, ReceiveEvent, RonSerializer,
+	ProtobufSerializer, ReceiveEvent, RonSerializer, WincodeSerializer,
 };
 use serde::{Deserialize, Serialize};
+use wincode::{SchemaRead, SchemaWrite};
 
 // Unified test message that works with all serializers
 // Different serializers require different derive macros:
 // - Serde-compatible: Serialize, Deserialize (JSON, MessagePack, CBOR, Postcard, RON, Flexbuffers)
-// - Bincode: Encode, Decode
+// - Wincode: SchemaWrite, SchemaRead
 // - Protobuf: requires generated types from .proto files
 // - Cap'n Proto: requires generated types from .capnp files
-#[derive(Serialize, Deserialize, Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(
+	Serialize, Deserialize, SchemaWrite, SchemaRead, Debug, Clone, PartialEq,
+)]
 struct TestMessage {
 	text: String,
 	id: u32,
@@ -37,10 +39,10 @@ struct TestMessage {
 mod serializer_tests {
 	use super::*;
 
-	// Test all serde-compatible + bincode serializers with unified approach
+	// Test all serde-compatible + wincode serializers with unified approach
 	#[tokio::test]
-	async fn test_bincode_serializer() {
-		test_serializer_integration::<BincodeSerializer>("Bincode").await;
+	async fn test_wincode_serializer() {
+		test_serializer_integration::<WincodeSerializer>("Wincode").await;
 	}
 
 	#[tokio::test]
@@ -259,7 +261,9 @@ where
 
 /// Test connection-only for serializers that require generated types
 async fn test_connection_only<S>(name: &str)
-where S: Default + Clone + Send + Sync + 'static {
+where
+	S: Default + Clone + Send + Sync + 'static,
+{
 	let url = broker_url(&format!(
 		"{}_connection",
 		name.to_lowercase().replace(' ', "_")
@@ -322,12 +326,14 @@ mod compilation_tests {
 		}
 
 		fn assert_connection_serializer<S>()
-		where S: Default + Clone + Send + Sync + 'static {
+		where
+			S: Default + Clone + Send + Sync + 'static,
+		{
 			// Just a compilation test - no runtime logic needed
 		}
 
 		// Test all messaging serializers
-		assert_messaging_serializer::<BincodeSerializer, TestMessage>();
+		assert_messaging_serializer::<WincodeSerializer, TestMessage>();
 		assert_messaging_serializer::<JsonSerializer, TestMessage>();
 		assert_messaging_serializer::<MessagePackSerializer, TestMessage>();
 		assert_messaging_serializer::<CborSerializer, TestMessage>();

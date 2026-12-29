@@ -8,12 +8,7 @@ use crate::{
 	DecodeFailure, IncomingMessage, MessageMeta, MessageSerializer,
 	MqttSubscriber, ReceiveEvent, topic::topic_match::TopicMatch,
 };
-// use {
-// 	BincodeSerializer, MessageSerializer, MqttClient, TypedSubscriber,
-// 	topic::topic_match::TopicMatch,
-// };
 
-// enum for error message during recieving and conversion of incoming messages
 /// Errors that occur during message conversion from MQTT topics.
 #[derive(Error, Debug)]
 pub enum MessageConversionError<DE> {

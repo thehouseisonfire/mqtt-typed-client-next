@@ -582,7 +582,7 @@ impl TopicPatternPath {
 					if topic_index >= topic.segments.len() {
 						return Err(TopicMatchError::UnexpectedEndOfTopic);
 					}
-					let param_range = topic_index .. topic_index + 1;
+					let param_range = topic_index..topic_index + 1;
 					params.push(param_range.clone());
 					topic_index += 1;
 					if let Some(name) = opt_name {
@@ -590,7 +590,7 @@ impl TopicPatternPath {
 					}
 				}
 				| TopicPatternItem::Hash(opt_name) => {
-					let param_range = topic_index .. topic.segments.len();
+					let param_range = topic_index..topic.segments.len();
 					params.push(param_range.clone());
 					if let Some(name) = opt_name {
 						named_params.push((name.clone(), param_range));

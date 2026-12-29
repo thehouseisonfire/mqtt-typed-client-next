@@ -51,7 +51,7 @@ tokio::spawn(async move {
 use mqtt_typed_client::prelude::*;
 
 // Single line connection with automatic event loop handling
-let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+let (client, connection) = MqttClient::<WincodeSerializer>::connect(
     "mqtt://localhost:1883?client_id=my_client"
 ).await?;
 
@@ -195,7 +195,7 @@ let mut mqttoptions = MqttOptions::new("client", "localhost", 1883);
 let (client, eventloop) = AsyncClient::new(mqttoptions, 10);
 
 // After (mqtt-typed-client)
-let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+let (client, connection) = MqttClient::<WincodeSerializer>::connect(
     "mqtt://localhost:1883?client_id=client"
 ).await?;
 ```

@@ -22,12 +22,12 @@ mod shared;
 
 use std::env;
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, MqttClientConfig, QoS};
+use mqtt_typed_client::{MqttClient, MqttClientConfig, QoS, WincodeSerializer};
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-/// Message payload - automatically serialized/deserialized with bincode
-#[derive(Encode, Decode, Debug)]
+/// Message payload - automatically serialized/deserialized with wincode
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct Message {
 	text: String,
 }
@@ -76,7 +76,7 @@ async fn run_subscriber() -> Result<(), Box<dyn std::error::Error>> {
 	println!("Connecting subscriber to MQTT broker: {connection_url}");
 
 	let (client, connection) =
-		MqttClient::<BincodeSerializer>::connect(&connection_url)
+		MqttClient::<WincodeSerializer>::connect(&connection_url)
 			.await
 			.inspect_err(|e| {
 				shared::config::print_connection_error(&connection_url, e);
@@ -145,7 +145,7 @@ async fn run_publisher() -> Result<(), Box<dyn std::error::Error>> {
 
 	// Create configuration with Last Will & Testament
 	let mut config =
-		MqttClientConfig::<BincodeSerializer>::from_url(&connection_url)?;
+		MqttClientConfig::<WincodeSerializer>::from_url(&connection_url)?;
 
 	// Create LWT message that will be sent if we disconnect unexpectedly
 	let lwt_message = Message {

@@ -28,16 +28,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, MqttConnection};
+use mqtt_typed_client::{MqttClient, MqttConnection, WincodeSerializer};
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct ReadReq {
 	unit: String,
 }
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct TempReading {
 	device_id: String,
 	celsius: f64,
@@ -56,9 +56,9 @@ type Registry = Arc<std::sync::Mutex<HashMap<String, f64>>>;
 
 async fn connect(
 	role: &str,
-) -> (MqttClient<BincodeSerializer>, MqttConnection) {
+) -> (MqttClient<WincodeSerializer>, MqttConnection) {
 	let url = format!("{}&protocol=5", shared::config::build_url(role));
-	MqttClient::<BincodeSerializer>::connect(&url)
+	MqttClient::<WincodeSerializer>::connect(&url)
 		.await
 		.inspect_err(|e| shared::config::print_connection_error(&url, e))
 		.expect("connect")

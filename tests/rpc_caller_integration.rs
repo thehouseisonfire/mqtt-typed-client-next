@@ -14,12 +14,12 @@
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, MessageSerializer, MqttClient, PublishOptions,
+	MessageSerializer, MqttClient, PublishOptions, WincodeSerializer,
 };
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone, PartialEq)]
 struct Ping {
 	seq: u64,
 	note: String,
@@ -33,7 +33,7 @@ async fn rpc_caller_round_trips_reply_via_correlation_token() {
 	let url = format!("{base}?client_id=test_rpc_caller&protocol=5");
 
 	let (client, connection) =
-		match MqttClient::<BincodeSerializer>::connect(&url).await {
+		match MqttClient::<WincodeSerializer>::connect(&url).await {
 			| Ok(pair) => pair,
 			| Err(e) => {
 				assert!(
@@ -74,7 +74,7 @@ async fn rpc_caller_round_trips_reply_via_correlation_token() {
 		.await
 		.expect("dispatch routed the reply back before timeout");
 
-	let decoded: Ping = BincodeSerializer::default()
+	let decoded: Ping = WincodeSerializer::default()
 		.deserialize(&payload)
 		.expect("reply payload decodes as the sent type");
 	assert_eq!(decoded, sent, "correlation-routed payload must round-trip");

@@ -23,7 +23,8 @@ pub struct MqttPublisher<T, F> {
 }
 
 impl<T, F> MqttPublisher<T, F>
-where F: MessageSerializer<T>
+where
+	F: MessageSerializer<T>,
 {
 	/// Internal constructor. Use MqttClient::get_publisher() instead.
 	pub(crate) fn new(

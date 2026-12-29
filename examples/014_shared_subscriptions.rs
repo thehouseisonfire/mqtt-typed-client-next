@@ -31,11 +31,11 @@ mod shared;
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient, ReceiveEvent};
+use mqtt_typed_client::{MqttClient, ReceiveEvent, WincodeSerializer};
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct Job {
 	id: u64,
 }
@@ -50,13 +50,13 @@ async fn connect_v5(
 	role: &str,
 ) -> Result<
 	(
-		MqttClient<BincodeSerializer>,
+		MqttClient<WincodeSerializer>,
 		mqtt_typed_client::MqttConnection,
 	),
 	Box<dyn std::error::Error>,
 > {
 	let url = format!("{}&protocol=5", shared::config::build_url(role));
-	Ok(MqttClient::<BincodeSerializer>::connect(&url)
+	Ok(MqttClient::<WincodeSerializer>::connect(&url)
 		.await
 		.inspect_err(|e| shared::config::print_connection_error(&url, e))?)
 }
@@ -98,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	const JOBS: u64 = 6;
 	println!("[producer] publishing {JOBS} jobs\n");
-	for id in 1 ..= JOBS {
+	for id in 1..=JOBS {
 		let _ = producer.job_queue().publish(&Job { id }).await?;
 	}
 

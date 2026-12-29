@@ -13,11 +13,11 @@
 //! - `client.light_state().subscribe()` — every light, pattern `home/+/light/+/state`
 //! - `client.light_state().subscription().for_device_id(1).subscribe()` — one light
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client_macros::mqtt_topic;
+use wincode::{SchemaRead, SchemaWrite};
 
 /// A command addressed to a light. The payload of the `set` topic.
-#[derive(Debug, Clone, Encode, Decode)]
+#[derive(Debug, Clone, SchemaWrite, SchemaRead)]
 pub enum LightCommand {
 	On,
 	Off,
@@ -27,7 +27,7 @@ pub enum LightCommand {
 
 /// The state a light reports after applying a command. The payload of the
 /// `state` topic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, SchemaWrite, SchemaRead)]
 pub struct LightStatus {
 	pub on: bool,
 	pub brightness: u8,

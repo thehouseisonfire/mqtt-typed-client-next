@@ -197,7 +197,7 @@ impl TopicMatch {
 
 	fn get_param_range(&self, range: &Range<usize>) -> Substr {
 		if range.is_empty() {
-			self.topic.path.substr(0 .. 0)
+			self.topic.path.substr(0..0)
 		} else if range.len() == 1 {
 			self.topic.segments[range.start].clone()
 		} else {
@@ -210,7 +210,7 @@ impl TopicMatch {
 				- self.topic.path.as_ptr() as usize
 				+ end_segment.len();
 
-			self.topic.path.substr(start_pos .. end_pos)
+			self.topic.path.substr(start_pos..end_pos)
 		}
 	}
 

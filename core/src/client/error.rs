@@ -122,6 +122,9 @@ pub enum ClientOperationError {
 	/// The request channel to the event loop is full (backpressure)
 	#[error("MQTT request channel full")]
 	RequestChannelFull,
+	/// The backend rejected an invalid request before queueing it.
+	#[error("Invalid MQTT request")]
+	InvalidRequest,
 }
 
 /// Errors when parsing an MQTT connection URL.
@@ -260,13 +263,6 @@ pub enum MqttClientError {
 	ConnectionEstablishment(#[from] ConnectionEstablishmentError),
 
 	/// The backend rejected an operation for a reason the facade does not model.
-	///
-	/// Not every backend fails the way rumqttc does. `ClientOperation` describes
-	/// a request queue that is closed or full, which is the whole of upstream
-	/// rumqttc's operation-error vocabulary; a backend that reports timeouts,
-	/// protocol errors or "not connected" has nowhere honest to go in that
-	/// variant, and forcing it there would report a wrong cause rather than an
-	/// opaque one.
 	#[error("Backend operation failed: {0}")]
 	Backend(#[source] BackendError),
 }

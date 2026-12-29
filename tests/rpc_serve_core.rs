@@ -10,18 +10,18 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
 use mqtt_typed_client::{
-	BincodeSerializer, FromMqttMessage, MessageConversionError, MessageMeta,
-	MessageSerializer, MqttClient, MqttConnection, MqttRpcCaller,
-	MqttRpcResponder, PendingReply, PublishOptions, ServeOptions,
+	FromMqttMessage, MessageConversionError, MessageMeta, MessageSerializer,
+	MqttClient, MqttConnection, MqttRpcCaller, MqttRpcResponder, PendingReply,
+	PublishOptions, ServeOptions, WincodeSerializer,
 };
 use mqtt_typed_client_core::topic::topic_match::TopicMatch;
+use wincode::{SchemaRead, SchemaWrite};
 
 /// Param-less request body: the message type IS the payload type, so
 /// `from_mqtt_message` just forwards the decoded payload (the shape the macro
 /// generates for a param-less topic).
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone, PartialEq)]
 struct Job {
 	value: u64,
 }
@@ -36,17 +36,17 @@ impl<DE> FromMqttMessage<Job, DE> for Job {
 	}
 }
 
-#[derive(Encode, Decode, Debug, Clone, PartialEq)]
+#[derive(SchemaWrite, SchemaRead, Debug, Clone, PartialEq)]
 struct JobDone {
 	result: u64,
 }
 
 /// Fieldless payload → encodes to zero bytes, which decodes-as-`Job` fails:
 /// a deterministic decode failure for the resilience test.
-#[derive(Encode, Decode, Debug)]
+#[derive(SchemaWrite, SchemaRead, Debug)]
 struct Empty;
 
-type Client = MqttClient<BincodeSerializer>;
+type Client = MqttClient<WincodeSerializer>;
 
 /// Connect an MQTT 5 client, or return `None` to skip (no broker) — honoring
 /// `MQTT_REQUIRE_BROKER`.
@@ -54,7 +54,7 @@ async fn connect(client_id: &str) -> Option<(Client, MqttConnection)> {
 	let base = std::env::var("MQTT_BROKER_URL")
 		.unwrap_or_else(|_| "mqtt://localhost:1883".to_string());
 	let url = format!("{base}?client_id={client_id}&protocol=5");
-	match MqttClient::<BincodeSerializer>::connect(&url).await {
+	match MqttClient::<WincodeSerializer>::connect(&url).await {
 		| Ok(pair) => Some(pair),
 		| Err(e) => {
 			assert!(
@@ -70,14 +70,14 @@ async fn connect(client_id: &str) -> Option<(Client, MqttConnection)> {
 /// Publish one request carrying a fresh correlation token, returning the pending
 /// handle whose `await_reply` resolves when the responder replies.
 async fn call<P>(
-	caller: &MqttRpcCaller<BincodeSerializer>,
+	caller: &MqttRpcCaller<WincodeSerializer>,
 	client: &Client,
 	topic: &str,
 	payload: &P,
-) -> PendingReply<BincodeSerializer>
+) -> PendingReply<WincodeSerializer>
 where
 	P: Send + Sync + 'static,
-	BincodeSerializer: MessageSerializer<P>,
+	WincodeSerializer: MessageSerializer<P>,
 {
 	let pending = caller.register();
 	let options = PublishOptions::builder()
@@ -94,7 +94,7 @@ where
 }
 
 fn decode_reply(payload: &[u8]) -> JobDone {
-	BincodeSerializer::default()
+	WincodeSerializer::default()
 		.deserialize(payload)
 		.expect("reply decodes")
 }
@@ -108,7 +108,7 @@ async fn serve_replies_end_to_end() {
 	let caller = client.rpc().await.expect("caller");
 
 	let responder =
-		MqttRpcResponder::<Job, Job, JobDone, BincodeSerializer>::new(
+		MqttRpcResponder::<Job, Job, JobDone, WincodeSerializer>::new(
 			client.clone(),
 			topic,
 		)
@@ -140,7 +140,7 @@ async fn handler_panic_isolated() {
 	let caller = client.rpc().await.expect("caller");
 
 	let responder =
-		MqttRpcResponder::<Job, Job, JobDone, BincodeSerializer>::new(
+		MqttRpcResponder::<Job, Job, JobDone, WincodeSerializer>::new(
 			client.clone(),
 			topic,
 		)
@@ -186,7 +186,7 @@ async fn ordering_at_limit_1() {
 
 	let completions: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
 	let responder =
-		MqttRpcResponder::<Job, Job, JobDone, BincodeSerializer>::new(
+		MqttRpcResponder::<Job, Job, JobDone, WincodeSerializer>::new(
 			client.clone(),
 			topic,
 		)
@@ -210,7 +210,7 @@ async fn ordering_at_limit_1() {
 	));
 
 	let mut pendings = Vec::new();
-	for value in 1u64 ..= 3 {
+	for value in 1u64..=3 {
 		pendings.push(call(&caller, &client, topic, &Job { value }).await);
 	}
 	for pending in pendings {
@@ -239,7 +239,7 @@ async fn decode_failure_continues() {
 	let caller = client.rpc().await.expect("caller");
 
 	let responder =
-		MqttRpcResponder::<Job, Job, JobDone, BincodeSerializer>::new(
+		MqttRpcResponder::<Job, Job, JobDone, WincodeSerializer>::new(
 			client.clone(),
 			topic,
 		)

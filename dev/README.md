@@ -1,38 +1,43 @@
-# Development MQTT Broker
+# Development MQTT brokers
 
-Local EMQ X broker setup for testing mqtt-typed-client examples and development.
+Run these commands from the repository root. Mosquitto and EMQX use different
+host ports so they can run together. CI runs the integration suites against
+both brokers with both rumqttc backends.
 
-## Quick Start
+## Mosquitto
 
-1. **Start MQTT broker:**
-   ```bash
-   cd dev
-   docker-compose up -d
-   ```
+For plaintext MQTT 3.1.1 and MQTT 5 tests, start the Mosquitto service by
+name. Compose activates its profile automatically. The health check publishes
+a message before the command returns.
 
-2. **Verify broker is running:**
-   ```bash
-   docker-compose ps
-   # Should show emqx container as "Up"
-   ```
+```bash
+docker compose -f dev/docker-compose.yml up -d --wait mosquitto
+MQTT_BROKER_URL=mqtt://127.0.0.1:1884 MQTT_REQUIRE_BROKER=1 \
+  cargo test --tests -- --test-threads=1
+MQTT_BROKER=mqtt://127.0.0.1:1884 cargo run --example 000_hello_world
+docker compose -f dev/docker-compose.yml stop mosquitto
+```
 
-3. **Run examples:**
-   ```bash
-   # From project root
-   cargo run --example 000_hello_world
-   cargo run --example 004_hello_world_tls  # Requires TLS setup
-   ```
+This broker allows anonymous clients. Compose binds its host port to loopback.
+No certificates are needed. The optional `mosquitto-clients` service below
+provides command-line tools separately.
 
-4. **Stop broker:**
-   ```bash
-   cd dev
-   docker-compose down
-   ```
+## EMQX
 
-## MQTT Broker Access
+Generate the local certificates once after cloning, then start EMQX.
+
+```bash
+bash dev/certs/generate-certs.sh
+docker compose -f dev/docker-compose.yml up -d --wait emqx
+MQTT_REQUIRE_BROKER=1 cargo test --tests -- --test-threads=1
+cargo run --example 004_hello_world_tls
+docker compose -f dev/docker-compose.yml stop emqx
+```
+
+### EMQX endpoints
 
 - **MQTT (plain):** `localhost:1883`
-- **MQTTS (TLS):** `localhost:8883` 
+- **MQTTS (TLS):** `localhost:8883`
 - **WebSocket:** `localhost:8083`
 - **WebSocket Secure:** `localhost:8084`
 - **Management Dashboard:** http://localhost:18083
@@ -46,7 +51,7 @@ material for the localhost broker and are gitignored. Generate them once after
 cloning (and any time you want fresh ones):
 
 ```bash
-./dev/certs/generate-certs.sh
+bash dev/certs/generate-certs.sh
 ```
 
 This creates, in `dev/certs/`:
@@ -62,7 +67,7 @@ regenerate locally with this script rather than checking them in.
 
 Optional mosquitto clients for manual testing:
 ```bash
-docker-compose --profile tools up -d
+docker compose -f dev/docker-compose.yml up -d mosquitto-clients
 docker exec -it mqtt-typed-client-tools mosquitto_pub -h emqx -t test/topic -m "Hello World"
 docker exec -it mqtt-typed-client-tools mosquitto_sub -h emqx -t test/topic
 ```
@@ -71,4 +76,4 @@ docker exec -it mqtt-typed-client-tools mosquitto_sub -h emqx -t test/topic
 
 - **Port conflicts:** If ports 1883/8883 are in use, modify `docker-compose.yml`
 - **TLS issues:** Ensure examples use the correct CA certificate path
-- **Connection failures:** Check that broker is running with `docker-compose ps`
+- **Connection failures:** Check that broker is running with `docker compose -f dev/docker-compose.yml ps`

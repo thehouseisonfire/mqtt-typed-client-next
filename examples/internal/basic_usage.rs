@@ -7,14 +7,14 @@
 
 use std::time::Duration;
 
-use bincode::{Decode, Encode};
-use mqtt_typed_client::{BincodeSerializer, MqttClient};
+use wincode::{SchemaRead, SchemaWrite};
+use mqtt_typed_client::{WincodeSerializer, MqttClient};
 use serde::{Deserialize, Serialize};
 use tokio::time;
 use tracing::{debug, error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-#[derive(Serialize, Deserialize, Debug, Encode, Decode, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct MyData {
 	id: u32,
 }
@@ -23,7 +23,7 @@ pub async fn run_example() -> Result<(), Box<dyn std::error::Error>> {
 	info!("Creating MQTT client");
 
 	// Simple connection using URL
-	let (client, connection) = MqttClient::<BincodeSerializer>::connect(
+	let (client, connection) = MqttClient::<WincodeSerializer>::connect(
 		"mqtt://broker.mqtt.cool:1883?client_id=rumqtt-async-example",
 	)
 	.await?;

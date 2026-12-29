@@ -172,7 +172,7 @@ impl<T: Default + Len> TopicMatcherNode<T> {
 			return Ok(self.is_empty());
 		}
 		let current_segment = &topic_path[0];
-		let rest_segments = &topic_path[1 ..];
+		let rest_segments = &topic_path[1..];
 
 		match current_segment {
 			| TopicPatternItem::Str(s) => {
