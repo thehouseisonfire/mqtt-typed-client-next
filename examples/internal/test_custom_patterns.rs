@@ -66,7 +66,7 @@ async fn test_custom_patterns() -> Result<(), Box<dyn std::error::Error>> {
 	// This would return PatternStructureMismatch error:
 	// let invalid = TemperatureSensor::subscribe_pattern(
 	//     &client,
-	//     "data/{floor}/{building}/temp/{sensor_id}"  // Wrong parameter order
+	//     "data/{floor}/{site}/temp/{sensor_id}"  // Unknown parameter
 	// ).await; // Should fail
 
 	println!("✅ All pattern methods are available and correctly typed");

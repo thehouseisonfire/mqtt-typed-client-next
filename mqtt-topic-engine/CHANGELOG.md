@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `check_pattern_compatibility` accepts reordered named wildcards of the
+  same kind. `format_topic_for` formats overrides using the original argument
+  order. `format_topic` still uses the receiver's own wildcard order.
+
 ## [0.3.0-rc.1] - 2026-12-29
 
 - `TopicRouter::unsubscribe` now reports when the last subscriber leaves a

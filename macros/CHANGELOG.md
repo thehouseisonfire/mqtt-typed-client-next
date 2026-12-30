@@ -12,6 +12,9 @@ user-facing changelog see the
 
 ## [Unreleased]
 
+- Generated subscribers extract fields by name. Custom publishers and
+  Last Wills map arguments from declaration order to the runtime pattern.
+
 ## [0.5.0-rc.1] - 2026-12-29
 
 - Generated RPC calls share one deadline across publishing and reply waiting.

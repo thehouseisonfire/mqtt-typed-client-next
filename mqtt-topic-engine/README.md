@@ -304,8 +304,13 @@ let topic = pattern.format_topic(&[&"sensor", &42])?;
 println!("{}", topic);
 // Output: devices/sensor/42/command
 
-// Type-safe: compile error if wrong number of parameters
-// let invalid = pattern.format_topic(&[&"sensor"])?; // Runtime error!
+// Override the layout while supplying values in the original order.
+let custom = pattern.format_topic_for(
+    "v2/{device_id}/{device_type}/command",
+    &[&"sensor", &42],
+)?;
+assert_eq!(custom, "v2/42/sensor/command");
+assert!(pattern.format_topic(&[&"sensor"]).is_err());
 # Ok(())
 # }
 ```

@@ -11,6 +11,9 @@ For the full, user-facing changelog see the
 
 ## [Unreleased]
 
+- `SubscriptionBuilder::with_pattern` supports reordered named wildcards
+  and preserves existing parameter bindings across overrides.
+
 ## [0.5.0-rc.1] - 2026-12-29
 
 - Queued subscription setup survives a session reset. Late grants update
