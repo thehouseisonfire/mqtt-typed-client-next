@@ -183,7 +183,7 @@ cargo run --example 003_hello_world_lwt -- --publisher
 - `.with_pattern()` for custom subscription patterns
 - `.get_publisher_to()` for custom publishing patterns
 - `.last_will_to()` for custom Last Will patterns
-- Pattern compatibility rules (same parameters, names, order)
+- Reordering named wildcards while preserving argument order
 - Multi-tenant and environment isolation patterns
 
 **API comparison:**
@@ -194,9 +194,9 @@ topic_client.publish("rust", "alice", &msg).await?
 GreetingTopic::last_will("rust", "client", msg)
 
 // Custom patterns:
-topic_client.subscription().with_pattern("dev/greetings/{language}/{sender}")?.subscribe().await?
-topic_client.get_publisher_to("dev/greetings/{language}/{sender}", "rust", "alice")?.publish(&msg).await?
-GreetingTopic::last_will_to("dev/greetings/{language}/{sender}", "rust", "client", msg)?
+topic_client.subscription().with_pattern("dev/greetings/{sender}/{language}")?.subscribe().await?
+topic_client.get_publisher_to("dev/greetings/{sender}/{language}", "rust", "alice")?.publish(&msg).await?
+GreetingTopic::last_will_to("dev/greetings/{sender}/{language}", "rust", "client", msg)?
 ```
 
 ### <a id="008_modular_examplers---modular-project-architecture"></a>**[008_modular_example.rs]** - Modular Project Architecture

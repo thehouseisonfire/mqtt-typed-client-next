@@ -38,8 +38,8 @@ pub enum TopicPatternError {
 	/// Topic pattern structure mismatch when trying to use compatible pattern
 	#[error(
 		"Topic pattern structure mismatch.\nOriginal: '{original}'\nCustom:   \
-		 '{custom}'\nHint: Both patterns must have the same parameter \
-		 structure (same wildcards in same positions)"
+		 '{custom}'\nHint: Keep wildcard names and kinds, and preserve the \
+		 ordinal positions of anonymous wildcards"
 	)]
 	PatternStructureMismatch {
 		/// Original pattern from the struct

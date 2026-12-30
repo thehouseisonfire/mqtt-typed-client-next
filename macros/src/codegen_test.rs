@@ -145,7 +145,8 @@ fn verify_generated_code(code: &str, checks: Vec<CodeCheck>, test_name: &str) {
 	for check in checks {
 		match check {
 			| CodeCheck::ParamExtraction { param_name, index } => {
-				let has_extract_call = code.contains("extract_topic_parameter");
+				let has_extract_call =
+					code.contains("extract_topic_parameter_by_name");
 				let has_param_name =
 					code.contains(&format!("\"{param_name}\""));
 				let has_index = code.contains(&format!("&topic, {index}, "))

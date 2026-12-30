@@ -2,10 +2,12 @@
 //!
 //! This shows how to use the new builder pattern with mqtt_topic macro
 
-use wincode::{SchemaRead, SchemaWrite};
-use mqtt_typed_client::{WincodeSerializer, MqttClient, QoS};
+use mqtt_typed_client::{
+	MqttClient, MqttClientError, QoS, TopicPatternError, WincodeSerializer,
+};
 use mqtt_typed_client_macros::mqtt_topic;
 use serde::{Deserialize, Serialize};
+use wincode::{SchemaRead, SchemaWrite};
 
 #[derive(Serialize, Deserialize, Debug, SchemaWrite, SchemaRead, PartialEq)]
 struct SensorReading {
@@ -108,20 +110,17 @@ async fn demonstrate_builder_api() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("    ✅ Template reused for multiple patterns");
 
-	// Method 8: Testing validation (should fail)
-	println!("8️⃣  Testing pattern validation (should fail):");
-	let invalid_result = match TemperatureSensor::subscription(&client)
-		.with_pattern("wrong/{floor}/{building}/temp/{sensor_id}")
-	{
-		| Ok(builder) => builder.subscribe().await,
-		| Err(e) => Err(e),
-	};
-	match invalid_result {
-		| Err(e) => {
-			println!("    ✅ Correctly rejected invalid pattern: {e}")
-		}
-		| Ok(_) => panic!("Should have failed!"),
-	}
+	// Method 8: Reordering is valid, but renaming building to site is not.
+	println!("8️⃣  Testing pattern validation");
+	let invalid = TemperatureSensor::subscription(&client)
+		.with_pattern("wrong/{floor}/{site}/temp/{sensor_id}");
+	assert!(matches!(
+		invalid,
+		Err(MqttClientError::TopicPattern(
+			TopicPatternError::PatternStructureMismatch { .. }
+		))
+	));
+	println!("    ✅ Rejected the renamed wildcard before subscribing");
 
 	connection.shutdown().await?;
 

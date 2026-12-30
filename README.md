@@ -420,40 +420,38 @@ struct LogPattern {
 
 ## Runtime Pattern Override
 
-The pattern in `#[mqtt_topic("...")]` is the *default*, but you can override it at
-runtime — as long as the parameter set (same names and types) stays the same. Only the
-literal segments and prefix may differ. Handy when the topic layout is decided at deploy
-time rather than compile time: environment prefixes, multi-tenant tenancy, or legacy
-formats. The override is validated when you call it (fast-fail on a parameter mismatch).
+A runtime pattern can change literal levels and reorder named wildcards.
+The client checks the names, wildcard kinds and count when you supply the
+override. Anonymous wildcards keep their positions among the wildcards.
+For example, the `+` in `{a}/+/{b}` must stay second.
+
+**Named reordering is unreleased.** The `v0.5.0-rc.1` tag requires the
+original wildcard order. On this branch, arguments to `get_publisher_to` and
+`last_will_to` always follow the order declared in `#[mqtt_topic]`. The
+subscriber reads each field by name. Filters such as `.for_language("en")`
+work before or after `.with_pattern(...)`.
 
 ```rust,ignore
-// declared once: #[mqtt_topic("greetings/{language}/{sender}")]
-
-// Subscribe with an environment prefix from config:
+// Declared as #[mqtt_topic("greetings/{language}/{sender}")]
+let layout = "dev/greetings/{sender}/{language}";
 let mut subscriber = client.greeting_topic()
     .subscription()
-    .with_pattern("dev/greetings/{language}/{sender}")?   // ✅ same {language}, {sender}
+    .for_language("en")
+    .with_pattern(layout)?
     .subscribe()
     .await?;
 
-// Publish to a multi-tenant layout:
 let publisher = client.greeting_topic()
-    .get_publisher_to("tenant_42/greetings/{language}/{sender}", "rust", "alice")?;
+    .get_publisher_to(layout, "en", "alice")?;
+assert_eq!(publisher.topic().as_str(), "dev/greetings/alice/en");
 publisher.publish(&message).await?;
 
-// Last Will with a custom pattern:
-let lwt = GreetingTopic::last_will_to(
-    "dev/greetings/{language}/{sender}", "rust", "client", lwt_message,
-)?;
-
-// ❌ Rejected — different parameter names:
-// .with_pattern("greetings/{room}/{device_id}")
+let lwt = GreetingTopic::last_will_to(layout, "en", "client", lwt_message)?;
+assert_eq!(lwt.topic, "dev/greetings/client/en");
 ```
 
-Parameter *reordering* (same set, different order) is not accepted yet — tracked in
-[#4](https://github.com/holovskyi/mqtt-typed-client/issues/4). See
-[`examples/007_custom_patterns.rs`](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/examples/007_custom_patterns.rs)
-for a full runnable example.
+Changing `{sender}` to `{device_id}` or `{language}` to `{language:#}`
+fails validation. See [the runnable example](examples/007_custom_patterns.rs).
 
 ## TLS and Transport
 

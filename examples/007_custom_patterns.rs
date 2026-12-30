@@ -13,15 +13,8 @@
 //! - **Custom publishing**: `.get_publisher_to()` instead of `.publish()`
 //! - **Custom Last Will**: `.last_will_to()` instead of `.last_will()`
 //!
-//! ## Pattern Compatibility Rules:
-//!
-//! Custom patterns must have identical wildcard structure:
-//! - Same number of parameters: `{language}`, `{sender}`
-//! - Same parameter names and order
-//! - Same wildcard types (`+` vs `#`)
-//!
-//! Compatible: "greetings/{language}/{sender}" → "dev/greetings/{language}/{sender}"
-//! Incompatible: "greetings/{language}/{sender}" → "greetings/{sender}/{language}"
+//! Keep each wildcard's name and kind. The runtime layout places sender
+//! first, while method arguments stay in the original language, sender order.
 
 mod shared;
 
@@ -40,13 +33,11 @@ struct Message {
 /// **Default pattern**: "greetings/{language}/{sender}"
 /// **Default MQTT pattern**: "greetings/+/+" (for broker subscription)
 ///
-/// We'll demonstrate using custom patterns like:
-/// - "dev/greetings/{language}/{sender}" (environment prefix)
-/// - "tenant_123/greetings/{language}/{sender}" (multi-tenant)
+/// The custom layout adds a prefix and swaps the named wildcards.
 #[mqtt_topic("greetings/{language}/{sender}")]
 pub struct GreetingTopic {
-	language: String, // Extracted from first topic parameter {language}
-	sender: String,   // Extracted from second topic parameter {sender}
+	language: String,
+	sender: String,
 	payload: Message, // Automatically deserialized message payload
 }
 
@@ -82,13 +73,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("Setting up custom subscription with environment prefix...");
 
+	let layout = "dev/greetings/{sender}/{language}";
+	// Keep retained greetings and other runs out of this subscription.
+	let sender = shared::config::get_client_id("dev_user");
+	let language = "rust";
 	let mut custom_subscriber = topic_client
 		.subscription()
-		.with_pattern("dev/greetings/{language}/{sender}")? // Compatible: same {language}, {sender}
+		.with_pattern(layout)?
+		.for_language(language)
+		.for_sender(&sender)
 		.subscribe()
 		.await?;
 
-	println!("Subscribed to: dev/greetings/+/+");
+	println!("Subscribed to dev/greetings/{sender}/{language}");
 
 	// === 3. CUSTOM PUBLISHING WITH .get_publisher_to() ===
 	// Instead of: topic_client.publish("rust", "alice", &message).await?
@@ -100,14 +97,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 	println!("Publishing to custom pattern...");
 
-	let custom_publisher = topic_client.get_publisher_to(
-		"dev/greetings/{language}/{sender}", // Compatible custom pattern
-		"rust",                              // {language} parameter
-		"dev_user",                          // {sender} parameter
-	)?;
-
+	// Arguments follow the declaration even though sender appears first.
+	let custom_publisher =
+		topic_client.get_publisher_to(layout, language, &sender)?;
+	assert_eq!(
+		custom_publisher.topic().as_str(),
+		format!("dev/greetings/{sender}/{language}")
+	);
 	let _ = custom_publisher.publish(&message).await?;
-	println!("Published to: dev/greetings/rust/dev_user");
+	println!("Published to {}", custom_publisher.topic());
 
 	// === 4. CUSTOM LAST WILL WITH .last_will_to() ===
 	// Instead of: GreetingTopic::last_will("rust", "client", lwt_message)
@@ -117,14 +115,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		text: "Client disconnected unexpectedly!".to_string(),
 	};
 
-	let custom_lwt = GreetingTopic::last_will_to(
-		"dev/greetings/{language}/{sender}", // Compatible custom pattern
-		"rust",
-		"dev_client",
-		lwt_message,
-	)?
-	.qos(QoS::AtLeastOnce);
+	let custom_lwt =
+		GreetingTopic::last_will_to(layout, "rust", "dev_client", lwt_message)?
+			.qos(QoS::AtLeastOnce);
 
+	assert_eq!(custom_lwt.topic, "dev/greetings/dev_client/rust");
 	println!("Custom LWT topic: {}", custom_lwt.topic);
 
 	// === 5. RECEIVING MESSAGES ===
@@ -133,6 +128,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 	if let Some(ReceiveEvent::Message(greeting)) =
 		custom_subscriber.receive().await
 	{
+		assert_eq!(greeting.language, language);
+		assert_eq!(greeting.sender, sender);
 		println!("Received custom greeting:");
 		println!("   Language: {}", greeting.language);
 		println!("   Sender: {}", greeting.sender);

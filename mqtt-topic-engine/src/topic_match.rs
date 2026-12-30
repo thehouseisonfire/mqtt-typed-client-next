@@ -224,14 +224,17 @@ impl TopicMatch {
 			.map(|range| self.get_param_range(range))
 	}
 
+	/// Whether the matching pattern gave any of its wildcards a name.
+	pub fn has_named_params(&self) -> bool {
+		!self.named_params.is_empty()
+	}
+
 	/// Returns the value of the named parameter `name`, if the pattern bound one.
 	pub fn get_named_param(&self, name: &str) -> Option<Substr> {
 		self.named_params
 			.iter()
 			.find(|(n, _)| n.as_str() == name)
 			.map(|(_, range)| self.get_param_range(range))
-
-		//self.named_params.get(name).map(|range| self.get_param_range(range))
 	}
 
 	/// Returns a cheap (refcounted) clone of the matched topic string.

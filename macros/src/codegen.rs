@@ -363,6 +363,8 @@ impl CodeGenerator {
 				#client_expr.get_publisher::<#payload_type>(&topic)
 			}
 
+			/// Create a publisher for a compatible pattern. Arguments stay
+			/// in the declared order even when named wildcards move.
 			pub fn get_publisher_to<F>(
 				client: &::mqtt_typed_client_core::MqttClient<F>,
 				custom_pattern: impl TryInto <
@@ -376,14 +378,10 @@ impl CodeGenerator {
 			>
 			#where_clause
 			{
-				let custom_pattern = custom_pattern.try_into()?;
-				let default_pattern = Self::default_pattern();
-
-				let validated_pattern = default_pattern
-					.check_pattern_compatibility(custom_pattern)?;
-
-				let topic =
-					validated_pattern.format_topic(&[#(&#format_args as &dyn ::std::fmt::Display),*])?;
+				let topic = Self::default_pattern().format_topic_for(
+					custom_pattern,
+					&[#(&#format_args as &dyn ::std::fmt::Display),*],
+				)?;
 
 				#client_expr.get_publisher::<#payload_type>(&topic)
 			}
@@ -410,7 +408,8 @@ impl CodeGenerator {
 				::mqtt_typed_client_core::TypedLastWill::new(topic, payload)
 			}
 
-			/// Create Last Will message for custom topic pattern
+			/// Create a Last Will for a compatible pattern using arguments
+			/// in the declared order.
 			pub fn last_will_to(
 				custom_pattern: impl TryInto <
 					::mqtt_typed_client_core::TopicPatternPath,
@@ -422,14 +421,10 @@ impl CodeGenerator {
 				::mqtt_typed_client_core::TypedLastWill<#payload_type>,
 				::mqtt_typed_client_core::TopicError,
 			> {
-				let custom_pattern = custom_pattern.try_into()?;
-				let default_pattern = Self::default_pattern();
-
-				let validated_pattern = default_pattern
-					.check_pattern_compatibility(custom_pattern)?;
-
-				let topic = validated_pattern
-					.format_topic(&[#(&#format_args as &dyn ::std::fmt::Display),*])?;
+				let topic = Self::default_pattern().format_topic_for(
+					custom_pattern,
+					&[#(&#format_args as &dyn ::std::fmt::Display),*],
+				)?;
 
 				Ok(::mqtt_typed_client_core::TypedLastWill::new(topic, payload))
 			}
@@ -589,7 +584,7 @@ impl CodeGenerator {
 			{
 				::mqtt_typed_client_core::MqttRpcResponder::new(
 					#responder_client_expr,
-					Self::MQTT_PATTERN,
+					Self::default_pattern().clone(),
 				).await
 			}
 
@@ -607,7 +602,7 @@ impl CodeGenerator {
 			{
 				::mqtt_typed_client_core::MqttRpcResponder::new_shared(
 					#responder_client_expr,
-					Self::MQTT_PATTERN,
+					Self::default_pattern().clone(),
 					group,
 				).await
 			}
@@ -741,22 +736,8 @@ impl CodeGenerator {
 
 	/// Generate code to extract topic parameters from the matched topic
 	///
-	/// For each topic parameter in the struct, generates a call to
-	/// `extract_topic_parameter` with the correct wildcard index.
-	///
-	/// # Example output
-	/// ```rust,ignore
-	/// let sensor_id = ::mqtt_typed_client_core::extract_topic_parameter(
-	///     &topic,
-	///     0,
-	///     "sensor_id"
-	/// )?;
-	/// let room = ::mqtt_typed_client_core::extract_topic_parameter(
-	///     &topic,
-	///     1,
-	///     "room"
-	/// )?;
-	/// ```
+	/// Runtime overrides can reorder captures. Look up fields by name
+	/// and keep the declared wildcard index for error reporting.
 	fn generate_subscriber_param_extractions(
 		&self,
 	) -> Vec<proc_macro2::TokenStream> {
@@ -778,7 +759,7 @@ impl CodeGenerator {
 		let param_name = &param.name;
 
 		quote! {
-			let #param_ident = ::mqtt_typed_client_core::extract_topic_parameter(
+			let #param_ident = ::mqtt_typed_client_core::structured::extract_topic_parameter_by_name(
 				&topic,
 				#param_index,
 				#param_name

@@ -103,15 +103,9 @@
 - [x] **Rust baseline** — the workspace requires Rust 1.89.0. The root,
   core and macros use edition 2024. The topic engine uses edition 2021.
 
-- [ ] **`with_pattern`: allow parameter reordering** (easy win, [#4](https://github.com/holovskyi/mqtt-typed-client/issues/4))
-  Runtime pattern override (`with_pattern` / `get_publisher_to` / `last_will_to`)
-  currently requires the wildcard parameters in the **same order** as the macro
-  declaration (`check_pattern_compatibility` compares the wildcard sequence with
-  ordered `.eq`). Relax to a **set/multiset** comparison of parameter name+type so
-  a deployment can reorder a fixed variable set (common in config-driven topic
-  templates). Safe for the typed API — binding is by name, so positional
-  `publish(..)` is unaffected. Low effort, no public API change; not tied to the
-  v5+RPC launch.
+- [x] **Reorder named wildcards in runtime patterns** ([upstream #4](https://github.com/holovskyi/mqtt-typed-client/issues/4)).
+  `with_pattern`, `get_publisher_to` and `last_will_to` preserve the meaning
+  of named parameters across layouts. Anonymous wildcards remain positional.
 
 - [x] **Built-in `TextSerializer` + `RawBytesSerializer` for interop** — **DONE
   (shipped 0.4.0)**, with `examples/016_custom_payload_formats.rs` as the

@@ -134,8 +134,38 @@ where
 	T: std::str::FromStr,
 	T::Err: std::error::Error + Send + Sync + 'static,
 {
-	topic
-		.get_param(index)
+	parse_parameter(topic.get_param(index), index, param_name)
+}
+
+/// Extract a generated field by name. Callers that pass a raw MQTT filter
+/// with only anonymous wildcards retain positional decoding.
+#[doc(hidden)]
+pub fn extract_topic_parameter_by_name<T, DE>(
+	topic: &TopicMatch,
+	index: usize,
+	param_name: &str,
+) -> Result<T, MessageConversionError<DE>>
+where
+	T: std::str::FromStr,
+	T::Err: std::error::Error + Send + Sync + 'static,
+{
+	if topic.has_named_params() {
+		parse_parameter(topic.get_named_param(param_name), index, param_name)
+	} else {
+		extract_topic_parameter(topic, index, param_name)
+	}
+}
+
+fn parse_parameter<T, DE>(
+	value: Option<arcstr::Substr>,
+	index: usize,
+	param_name: &str,
+) -> Result<T, MessageConversionError<DE>>
+where
+	T: std::str::FromStr,
+	T::Err: std::error::Error + Send + Sync + 'static,
+{
+	value
 		.ok_or_else(|| MessageConversionError::TopicParameterMissing {
 			param: param_name.to_string(),
 			position: index,

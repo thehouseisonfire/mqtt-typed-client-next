@@ -33,24 +33,11 @@ fn test_pattern_validation() -> Result<(), TopicPatternError> {
 
 	println!("✅ Legacy pattern works: {}", legacy.topic_pattern());
 
-	// ❌ Test 3: Invalid pattern (wrong parameter order)
-	let invalid_order = original.check_pattern_compatibility(
+	// Test 3: Reorder named parameters.
+	let reordered = original.check_pattern_compatibility(
 		"data/{floor}/{building}/temp/{sensor_id}",
-	);
-
-	match invalid_order {
-		| Err(TopicPatternError::PatternStructureMismatch {
-			original: orig,
-			custom,
-		}) => {
-			println!(
-				"✅ Correctly rejected pattern with wrong parameter order:"
-			);
-			println!("   Original: {orig}");
-			println!("   Custom:   {custom}");
-		}
-		| _ => panic!("Expected PatternStructureMismatch error"),
-	}
+	)?;
+	assert_eq!(reordered.mqtt_pattern(), "data/+/+/temp/+");
 
 	// ❌ Test 4: Invalid pattern (wrong parameter names)
 	let invalid_names = original.check_pattern_compatibility(

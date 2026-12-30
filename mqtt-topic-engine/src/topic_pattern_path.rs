@@ -4,7 +4,7 @@
 //! segments (literals, `+` single-level and `#` multi-level wildcards) together
 //! with bound parameter values, and renders back to the wire MQTT pattern.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::TryFrom;
 use std::fmt::{self, Display, Write};
 use std::slice::Iter;
@@ -330,10 +330,34 @@ impl TopicPatternPath {
 		&self.segments
 	}
 
-	/// Formats topic by substituting wildcards with provided parameters
+	/// Formats a topic with values in this pattern's wildcard order.
 	pub fn format_topic(
 		&self,
 		params: &[&dyn Display],
+	) -> Result<String, TopicFormatError> {
+		self.format_in_order(params, None)
+	}
+
+	/// Formats a compatible override using values in the original pattern's
+	/// wildcard order. Named values follow their names in the override.
+	///
+	/// See [`Self::check_pattern_compatibility`] for the compatibility rules.
+	/// As with [`Self::format_topic`], a multi-level wildcard cannot be
+	/// formatted for publishing.
+	pub fn format_topic_for(
+		&self,
+		custom_topic: impl TryInto<Self, Error: Into<TopicPatternError>>,
+		params: &[&dyn Display],
+	) -> crate::TopicResult<String> {
+		let candidate = custom_topic.try_into().map_err(Into::into)?;
+		let order = self.wildcard_order(&candidate)?;
+		Ok(candidate.format_in_order(params, order.as_deref())?)
+	}
+
+	fn format_in_order(
+		&self,
+		params: &[&dyn Display],
+		order: Option<&[usize]>,
 	) -> Result<String, TopicFormatError> {
 		let wildcard_count =
 			self.segments.iter().filter(|s| s.is_wildcard()).count();
@@ -356,7 +380,9 @@ impl TopicPatternPath {
 			match segment {
 				| TopicPatternItem::Str(s) => result.push_str(s),
 				| TopicPatternItem::Plus(_) => {
-					write!(result, "{}", params[param_index])?;
+					let index =
+						order.map_or(param_index, |map| map[param_index]);
+					write!(result, "{}", params[index])?;
 					param_index += 1;
 				}
 				| TopicPatternItem::Hash(_) => {
@@ -401,27 +427,66 @@ impl TopicPatternPath {
 
 	/// Checks if the provided topic pattern is compatible with this one.
 	///
-	/// Static segments can differ, but wildcards must be identical in type,
-	/// order, and names (if named).
+	/// Literal levels may differ. Named wildcards may move but must keep
+	/// their names and kinds. Anonymous wildcards must retain their ordinal
+	/// positions among wildcards. A multi-level wildcard must remain last.
+	///
+	/// The returned pattern uses its own order for positional operations.
+	/// Use [`Self::format_topic_for`] to supply values in the original order.
 	pub fn check_pattern_compatibility(
 		&self,
 		custom_topic: impl TryInto<TopicPatternPath, Error: Into<TopicPatternError>>,
 	) -> Result<Self, TopicPatternError> {
 		let candidate = custom_topic.try_into().map_err(Into::into)?;
-		// Validate wildcard structure compatibility
-		let self_wildcards =
-			self.segments.iter().filter(|item| item.is_wildcard());
-		let candidate_wildcards =
-			candidate.segments.iter().filter(|item| item.is_wildcard());
+		self.wildcard_order(&candidate)?;
+		Ok(candidate)
+	}
 
-		if !self_wildcards.eq(candidate_wildcards) {
-			return Err(TopicPatternError::pattern_mismatch(
+	// Named wildcards are unique at parse time. Give each anonymous
+	// wildcard a positional identity so repeated '+' levels stay distinct.
+	fn wildcard_keys(
+		&self,
+	) -> impl Iterator<Item = (&TopicPatternItem, Option<usize>)> {
+		self.iter()
+			.filter(|item| item.is_wildcard())
+			.enumerate()
+			.map(|(i, item)| {
+				let anonymous = matches!(
+					item,
+					TopicPatternItem::Plus(None) | TopicPatternItem::Hash(None)
+				);
+				(item, anonymous.then_some(i))
+			})
+	}
+
+	// Map each override wildcard to its declared argument. Literal-only
+	// changes keep the same order and need no allocation.
+	fn wildcard_order(
+		&self,
+		candidate: &Self,
+	) -> Result<Option<Vec<usize>>, TopicPatternError> {
+		if self.wildcard_keys().eq(candidate.wildcard_keys()) {
+			return Ok(None);
+		}
+		let mismatch = || {
+			TopicPatternError::pattern_mismatch(
 				self.template_pattern.as_str(),
 				candidate.template_pattern.as_str(),
-			));
+			)
+		};
+		let mut positions: HashMap<_, _> = self
+			.wildcard_keys()
+			.enumerate()
+			.map(|(index, key)| (key, index))
+			.collect();
+		let mut order = Vec::with_capacity(positions.len());
+		for key in candidate.wildcard_keys() {
+			order.push(positions.remove(&key).ok_or_else(mismatch)?);
 		}
-
-		Ok(candidate)
+		if !positions.is_empty() {
+			return Err(mismatch());
+		}
+		Ok(Some(order))
 	}
 
 	/// Create new pattern with different cache strategy

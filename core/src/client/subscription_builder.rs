@@ -253,17 +253,10 @@ where
 
 	/// Override the default topic pattern with a custom one.
 	///
-	/// This allows using a different MQTT topic pattern than the one defined in the
-	/// `#[mqtt_topic]` macro, while ensuring the parameter structure remains compatible.
-	/// The new pattern must have the same parameter names and types as the original.
-	///
-	/// # Parameters
-	/// * `custom_pattern` - New topic pattern string (e.g., "sensors/{location}/data/{sensor_id}")
-	///
-	/// # Compatibility Requirements
-	/// - Same parameter names: `{location}`, `{sensor_id}`, etc.
-	/// - Same parameter order and count
-	/// - Parameter types must match the struct fields
+	/// Named wildcards may move but must keep their names and kinds.
+	/// Anonymous wildcards keep their positions among wildcards. Literal
+	/// levels may change freely. Existing bindings follow their names
+	/// unless the new pattern already binds the same name.
 	///
 	/// # Use Cases
 	/// - **Environment-specific patterns**: Different topic structures for dev/prod
@@ -277,7 +270,7 @@ where
 	/// // Override with environment-specific pattern:
 	/// let subscriber = client.sensor_topic()
 	///     .subscription()
-	///     .with_pattern("prod/sensors/{location}/device/{sensor_id}")?  // ✅ Compatible
+	///     .with_pattern("prod/sensors/{sensor_id}/at/{location}")?
 	///     .subscribe().await?;
 	///
 	/// // Multi-tenant pattern:
@@ -291,17 +284,23 @@ where
 	/// ```
 	///
 	/// # Errors
-	/// Returns `MqttClientError` if:
-	/// - Pattern syntax is invalid
-	/// - Parameter names don't match the original pattern
-	/// - Parameter count differs from the original pattern
+	/// Returns an error for invalid syntax or incompatible wildcards.
+	/// See [`TopicPatternPath::check_pattern_compatibility`].
 	pub fn with_pattern(
 		self,
 		custom_pattern: impl TryInto<TopicPatternPath, Error: Into<MqttClientError>>,
 	) -> Result<Self, MqttClientError> {
 		let new_pattern = custom_pattern.try_into().map_err(Into::into)?;
-		let validated_pattern =
+		let mut validated_pattern =
 			self.pattern.check_pattern_compatibility(new_pattern)?;
+		if let Some(bindings) = self.pattern.parameter_bindings() {
+			for (name, value) in bindings {
+				if validated_pattern.get_bound_value(Some(name)).is_none() {
+					validated_pattern = validated_pattern
+						.bind_parameter(name.clone(), value.clone())?;
+				}
+			}
+		}
 
 		Ok(Self {
 			pattern: validated_pattern,

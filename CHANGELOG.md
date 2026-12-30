@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Runtime patterns may reorder named wildcards for subscriptions, publishers
+  and Last Wills. Arguments keep their declared order and subscription
+  filters follow their names across overrides. Anonymous wildcards remain
+  positional. See [the example](examples/007_custom_patterns.rs).
+
 ## [0.5.0-rc.1] - 2026-12-29
 
 ### Fixed

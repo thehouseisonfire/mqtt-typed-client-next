@@ -11,6 +11,96 @@ fn create_pattern(pattern: &str) -> TopicPatternPath {
 	pattern.parse().expect("Pattern should be valid")
 }
 
+#[test]
+fn overrides_map_values_from_declaration_order_to_wire_order() {
+	let pattern = create_pattern("s/{site}/{device}/{metric}");
+	let layout = "prod/{metric}/at/{site}/{device}";
+	let custom = pattern.check_pattern_compatibility(layout).unwrap();
+	assert_eq!(custom.mqtt_pattern(), "prod/+/at/+/+");
+	let topic = pattern
+		.format_topic_for(layout, &[&"lab", &42, &"rpm"])
+		.unwrap();
+	assert_eq!(topic, "prod/rpm/at/lab/42");
+	// Standalone positional operations still follow the receiver's order.
+	assert_eq!(custom.format_topic(&[&"rpm", &"lab", &42]).unwrap(), topic);
+	let matched = custom.try_match_str(topic).unwrap();
+	assert_eq!(matched.get_param(0).unwrap(), "rpm");
+	assert_eq!(matched.get_named_param("device").unwrap(), "42");
+	assert!(matches!(
+		pattern.format_topic_for(layout, &[&42]),
+		Err(crate::TopicError::Format(
+			crate::TopicFormatError::ParameterCountMismatch { .. }
+		))
+	));
+}
+
+#[test]
+fn overrides_reject_missing_extra_renamed_and_changed_wildcards() {
+	let pattern = create_pattern("s/{site}/{device}");
+	for layout in [
+		"s/{site}",
+		"s/{device}/{site}/{extra}",
+		"s/{device}/{room}",
+		"s/{device}/{site:#}",
+		"s/+/{site}",
+	] {
+		assert!(
+			matches!(
+				pattern.check_pattern_compatibility(layout),
+				Err(TopicPatternError::PatternStructureMismatch { .. })
+			),
+			"{layout}"
+		);
+	}
+	assert!(matches!(
+		pattern.check_pattern_compatibility("{site}/{site}"),
+		Err(TopicPatternError::WildcardUsage { .. })
+	));
+}
+
+#[test]
+fn anonymous_wildcards_keep_their_slots_even_when_names_move() {
+	let pattern = create_pattern("{site}/+/+/{device}");
+	assert_eq!(
+		pattern
+			.format_topic_for(
+				"prod/{device}/+/+/{site}",
+				&[&"lab", &1, &2, &42]
+			)
+			.unwrap(),
+		"prod/42/1/2/lab"
+	);
+	for invalid in [
+		"+/{device}/+/{site}",
+		"{device}/+/{site}",
+		"{device}/+/+/{site}/+",
+	] {
+		assert!(
+			pattern.check_pattern_compatibility(invalid).is_err(),
+			"{invalid}"
+		);
+	}
+}
+
+#[test]
+fn reordered_subscriptions_preserve_the_terminal_hash() {
+	let pattern = create_pattern("{site}/{device}/{tail:#}");
+	let layout = "{device}/{site}/{tail:#}";
+	let custom = pattern.check_pattern_compatibility(layout).unwrap();
+	let matched = custom.try_match_str("42/lab/path/to/value").unwrap();
+	assert_eq!(matched.get_named_param("tail").unwrap(), "path/to/value");
+	assert!(matches!(
+		pattern.check_pattern_compatibility("{device}/{tail:#}/{site}"),
+		Err(TopicPatternError::HashPosition { .. })
+	));
+	assert!(matches!(
+		pattern.format_topic_for(layout, &[&"lab", &42, &"value"]),
+		Err(crate::TopicError::Format(
+			crate::TopicFormatError::HashWildcardNotSupported
+		))
+	));
+}
+
 trait TopicPatternPathTestExt {
 	fn with_parameters<I, K, V>(
 		self,

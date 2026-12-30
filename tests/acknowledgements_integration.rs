@@ -1484,3 +1484,109 @@ async fn concurrent_subscriptions_survive_two_clean_reconnects() {
 		broker.shutdown(connection).await;
 	}
 }
+
+#[cfg(feature = "macros")]
+mod custom_patterns {
+	use mqtt_typed_client::{
+		FromMqttMessage, MessageMeta, TopicPatternPath, extract_topic_parameter,
+	};
+	use mqtt_typed_client_macros::mqtt_topic;
+
+	use super::*;
+
+	#[mqtt_topic("sensors/{location}/{sensor_id}")]
+	struct Reading {
+		location: String,
+		sensor_id: u32,
+		payload: Vec<u8>,
+	}
+
+	#[tokio::test]
+	async fn reordered_patterns_bind_publish_and_decode_by_name() {
+		let layout = "prod/{sensor_id}/at/{location}";
+		for version in [4, 5] {
+			let (client, connection, mut broker) =
+				Broker::connect(version).await;
+			let readings = client.reading();
+			let builder = readings.subscription();
+			let subscription = if version == 4 {
+				builder.for_location("lab").with_pattern(layout).unwrap()
+			} else {
+				builder.with_pattern(layout).unwrap().for_location("lab")
+			};
+			let (sub, ()) = tokio::join!(subscription.subscribe(), async {
+				let request = broker.packet(0x82).await;
+				assert_eq!(broker.filter(&request), "prod/+/at/lab");
+				broker.suback(&request, 1).await;
+			});
+			let mut sub = sub.unwrap();
+			let publisher = readings
+				.get_publisher_to(layout, "lab", 42)
+				.unwrap()
+				.with_qos(QoS::AtMostOnce);
+			let _receipt = publisher.publish(&vec![7]).await.unwrap();
+			let body = broker.packet(0x30).await;
+			// Verify the wire topic independently before echoing the packet.
+			let len = u16::from_be_bytes([body[0], body[1]]) as usize;
+			assert_eq!(&body[2..2 + len], b"prod/42/at/lab");
+			let mut packet = vec![0x30, body.len() as u8];
+			packet.extend(body);
+			broker.socket.write_all(&packet).await.unwrap();
+			let event = timeout(LIMIT, sub.receive()).await.unwrap().unwrap();
+			let reading = event.message().unwrap();
+			assert_eq!(reading.location, "lab");
+			assert_eq!(reading.sensor_id, 42);
+			assert_eq!(reading.payload, [7]);
+
+			let wrong = "prod/{sensor_id}/at/{room}";
+			assert!(readings.subscription().with_pattern(wrong).is_err());
+			assert!(readings.get_publisher_to(wrong, "lab", 42).is_err());
+			assert!(Reading::last_will_to(wrong, "lab", 42, vec![7]).is_err());
+			broker.shutdown(connection).await;
+		}
+	}
+
+	#[mqtt_topic("greetings/{language}/{sender}")]
+	struct Greeting {
+		language: String,
+		sender: String,
+		payload: Vec<u8>,
+	}
+
+	#[test]
+	fn raw_mqtt_filters_still_decode_positionally() {
+		let pattern: TopicPatternPath = Greeting::MQTT_PATTERN.parse().unwrap();
+		let matched = pattern.try_match_str("greetings/en/alice").unwrap();
+		let greeting = <Greeting as FromMqttMessage<_, ()>>::from_mqtt_message(
+			matched,
+			MessageMeta::new(QoS::AtMostOnce, false, false).into(),
+			vec![1],
+		)
+		.unwrap();
+		assert_eq!(greeting.language, "en");
+		assert_eq!(greeting.sender, "alice");
+	}
+
+	#[test]
+	fn reordered_string_fields_and_last_will_keep_their_meaning() {
+		let layout = "dev/{sender}/speaks/{language}";
+		let will =
+			Greeting::last_will_to(layout, "en", "alice", vec![3]).unwrap();
+		assert_eq!(will.topic, "dev/alice/speaks/en");
+		let pattern: TopicPatternPath = layout.parse().unwrap();
+		let matched = pattern.try_match_str("dev/bob/speaks/fr").unwrap();
+		let first =
+			extract_topic_parameter::<String, ()>(&matched, 0, "language")
+				.unwrap();
+		assert_eq!(first, "bob");
+		let greeting = <Greeting as FromMqttMessage<_, ()>>::from_mqtt_message(
+			matched,
+			MessageMeta::new(QoS::AtMostOnce, false, false).into(),
+			vec![9],
+		)
+		.unwrap();
+		assert_eq!(greeting.language, "fr");
+		assert_eq!(greeting.sender, "bob");
+		assert_eq!(greeting.payload, [9]);
+	}
+}
