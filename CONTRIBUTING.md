@@ -51,8 +51,8 @@ nightly and the minimum supported Rust version. For live tests, follow the
 
 ```bash
 # Clone the repository
-git clone https://github.com/holovskyi/mqtt-typed-client.git
-cd mqtt-typed-client
+git clone https://github.com/thehouseisonfire/mqtt-typed-client-next.git
+cd mqtt-typed-client-next
 
 # Run tests
 cargo test --all
@@ -116,9 +116,22 @@ cargo check --all-targets --no-default-features --features macros,json
 - Ensure all existing tests pass
 - Include integration tests for complex features
 - Test with different MQTT brokers if possible
-- Reconnect / fault-injection tests (deterministic network faults via
-  `turmoil`) are planned — see [issue #3](https://github.com/holovskyi/mqtt-typed-client/issues/3).
-  Run instructions will land here once the harness exists.
+
+#### Reconnect and acknowledgement tests
+
+Run the loopback suite from the repository root. It needs no external broker
+or Docker.
+
+```bash
+cargo test --test acknowledgements_integration
+```
+
+The [broker fixture](tests/acknowledgements_integration.rs) listens on an
+ephemeral local TCP port. Use `lose_session` to interrupt the connection,
+then `reconnect` for a fresh session or `resume` for a persistent session.
+Control SUBACK grants and rejections with `suback`. Synchronize assertions
+on packets or connection state. The retry exhaustion test pauses Tokio's
+clock after setup so the backoff runs without real-time delays.
 
 ### Documentation
 

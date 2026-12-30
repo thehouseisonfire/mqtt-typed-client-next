@@ -18,6 +18,7 @@ use tokio::{
 };
 
 type Client = MqttClient<RawBytesSerializer>;
+type Subscriber = MqttSubscriber<Vec<u8>, RawBytesSerializer>;
 const LIMIT: Duration = Duration::from_secs(3);
 
 struct Broker {
@@ -118,16 +119,37 @@ impl Broker {
 		)
 	}
 
-	async fn subscribe(
-		&mut self,
-		client: &Client,
-		topic: &str,
-	) -> MqttSubscriber<Vec<u8>, RawBytesSerializer> {
+	async fn subscribe(&mut self, client: &Client, topic: &str) -> Subscriber {
 		let (result, ()) = tokio::join!(client.subscribe(topic), async {
 			let request = self.packet(0x82).await;
+			assert_eq!(self.filter(&request), topic);
+			assert_eq!(request.last(), Some(&1));
 			self.suback(&request, 1).await;
 		});
 		result.unwrap()
+	}
+
+	async fn assert_delivery(
+		&mut self,
+		sub: &mut Subscriber,
+		topic: u8,
+		data: u8,
+	) {
+		// QoS 0 PUBLISH with a one-byte topic and payload. MQTT 5 adds
+		// an empty property list before the payload.
+		if self.version == 4 {
+			self.socket
+				.write_all(&[0x30, 4, 0, 1, topic, data])
+				.await
+				.unwrap();
+		} else {
+			self.socket
+				.write_all(&[0x30, 5, 0, 1, topic, 0, data])
+				.await
+				.unwrap();
+		}
+		let event = timeout(LIMIT, sub.receive()).await.unwrap().unwrap();
+		assert_eq!(event.message().unwrap().payload, [data]);
 	}
 
 	async fn lose_session(&mut self, client: &Client) {
@@ -175,6 +197,12 @@ impl Broker {
 		body
 	}
 
+	// The fixture sends one filter and no MQTT 5 properties.
+	fn filter<'a>(&self, request: &'a [u8]) -> &'a str {
+		let start = if self.version == 4 { 4 } else { 5 };
+		std::str::from_utf8(&request[start..request.len() - 1]).unwrap()
+	}
+
 	// A setup interrupted on the old session may also need cleanup.
 	async fn accept_subscription(&mut self) -> String {
 		loop {
@@ -184,11 +212,8 @@ impl Broker {
 				continue;
 			}
 			assert_eq!(kind, 0x82);
-			// The fixture sends one filter and no MQTT 5 properties.
-			let start = if self.version == 4 { 4 } else { 5 };
-			let filter = &request[start..request.len() - 1];
 			self.suback(&request, 1).await;
-			return std::str::from_utf8(filter).unwrap().to_owned();
+			return self.filter(&request).to_owned();
 		}
 	}
 
@@ -429,6 +454,140 @@ async fn withheld_puback_terminates_shutdown_and_closes_socket() {
 			0
 		);
 		assert!(p.publish(&vec![2]).await.is_err());
+	}
+}
+
+#[tokio::test]
+async fn fresh_session_restores_delivery_and_tracks_lower_grants() {
+	for version in [4, 5] {
+		let (client, connection, mut broker) = Broker::connect(version).await;
+		let mut a = broker.subscribe(&client, "a").await;
+		let mut b = broker.subscribe(&client, "b").await;
+		broker.assert_delivery(&mut a, b'a', 1).await;
+		broker.assert_delivery(&mut b, b'b', 2).await;
+
+		broker.lose_session(&client).await;
+		broker.reconnect().await;
+		let mut expected = std::collections::HashSet::from(["a", "b"]);
+		for _ in 0..2 {
+			let request = broker.packet(0x82).await;
+			assert!(expected.remove(broker.filter(&request)));
+			assert_eq!(request.last(), Some(&1));
+			broker.suback(&request, 0).await;
+		}
+		timeout(
+			LIMIT,
+			client.connection_state().wait_for(|s| {
+				matches!(
+					s,
+					ConnectionState::Connected {
+						session_present: false,
+						..
+					}
+				)
+			}),
+		)
+		.await
+		.unwrap()
+		.unwrap();
+		broker.assert_delivery(&mut a, b'a', 3).await;
+		broker.assert_delivery(&mut b, b'b', 4).await;
+
+		// A QoS 1 follower now needs another wire SUBSCRIBE.
+		let _follower = broker.subscribe(&client, "a").await;
+		broker.shutdown(connection).await;
+	}
+}
+
+#[tokio::test]
+async fn initial_and_resumed_sessions_do_not_duplicate_subscriptions() {
+	for version in [4, 5] {
+		let (client, connection, mut broker) =
+			Broker::open(version, 10, SessionPolicy::Resume).await;
+		let mut sub = broker.subscribe(&client, "a").await;
+		let publisher = client
+			.get_publisher::<Vec<u8>>("check")
+			.unwrap()
+			.with_qos(QoS::AtMostOnce);
+		for (resumed, value) in [(false, 1), (true, 2)] {
+			if resumed {
+				broker.lose_session(&client).await;
+				broker.resume().await;
+			}
+			// Use a PUBLISH as a wire barrier instead of sleeping to check
+			// for an unwanted SUBSCRIBE.
+			let _receipt = timeout(LIMIT, publisher.publish(&vec![value]))
+				.await
+				.unwrap()
+				.unwrap();
+			broker.packet(0x30).await;
+			assert!(matches!(
+				*client.connection_state().borrow(),
+				ConnectionState::Connected { session_present, .. }
+					if session_present == resumed
+			));
+			broker.assert_delivery(&mut sub, b'a', value).await;
+		}
+		broker.shutdown(connection).await;
+	}
+}
+
+#[tokio::test]
+async fn rejected_restoration_closes_every_subscriber() {
+	for version in [4, 5] {
+		let (client, _connection, mut broker) = Broker::connect(version).await;
+		let a = broker.subscribe(&client, "a").await;
+		let b = broker.subscribe(&client, "b").await;
+		broker.lose_session(&client).await;
+		broker.reconnect().await;
+		let first = broker.packet(0x82).await;
+		broker.suback(&first, 1).await;
+		let second = broker.packet(0x82).await;
+		broker.suback(&second, 0x80).await;
+
+		for mut sub in [a, b] {
+			assert!(timeout(LIMIT, sub.receive()).await.unwrap().is_none());
+		}
+		assert!(matches!(
+			*client.connection_state().borrow(),
+			ConnectionState::Disconnected {
+				reason: DisconnectReason::ResubscribeFailed,
+				..
+			}
+		));
+	}
+}
+
+#[tokio::test]
+async fn retry_exhaustion_closes_every_subscriber() {
+	for version in [4, 5] {
+		let (client, _connection, mut broker) = Broker::connect(version).await;
+		let a = broker.subscribe(&client, "a").await;
+		let b = broker.subscribe(&client, "b").await;
+		let follower = client.subscribe::<Vec<u8>>("a").await.unwrap();
+		let mut state = client.connection_state();
+
+		// Wait for the socket failure before pausing time. With the
+		// listener gone, all nine retries fail during virtual backoff.
+		broker.lose_session(&client).await;
+		drop(broker);
+		tokio::time::pause();
+		let terminal = state
+			.wait_for(|s| matches!(s, ConnectionState::Disconnected { .. }));
+		assert!(matches!(
+			*timeout(Duration::from_secs(120), terminal)
+				.await
+				.unwrap()
+				.unwrap(),
+			ConnectionState::Disconnected {
+				reason: DisconnectReason::MaxErrorsExceeded { errors: 10, .. },
+				..
+			}
+		));
+		for mut sub in [a, b, follower] {
+			assert!(timeout(LIMIT, sub.receive()).await.unwrap().is_none());
+		}
+		tokio::time::resume();
 	}
 }
 
