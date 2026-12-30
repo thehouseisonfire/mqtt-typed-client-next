@@ -63,9 +63,9 @@ impl<MessageT, PayloadT, ReplyT, F>
 where
 	F: Clone,
 {
-	/// Subscribe to the request topic (its `MQTT_PATTERN`, wildcards for unbound
-	/// params) and build the responder. The low-level constructor behind the
-	/// generated `Foo::responder(client)` / `client.foo().responder()`.
+	/// Subscribe to the request topic and build the responder. Generated
+	/// responders pass the named pattern so request fields can be decoded
+	/// by name. Raw MQTT filters use positional decoding.
 	///
 	/// The `serializer` is cloned from the client, so a `serializer = S` topic
 	/// passes a client whose `F` is already `S` (via `clone_with_serializer`),
