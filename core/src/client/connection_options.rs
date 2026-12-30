@@ -525,7 +525,7 @@ pub(crate) struct LastWillMessage {
 /// Covers the settings most applications need. Backend-specific knobs that
 /// are intentionally not mirrored here (inflight window, request channel
 /// sizes, pending throttle, packet-size caps, proxies, …) are reachable via
-/// [`ConnectionOptions::backend_tweak`] behind the `unstable-backend-api`
+/// `ConnectionOptions::backend_tweak` behind the `unstable-backend-api`
 /// feature.
 #[derive(Clone)]
 pub struct ConnectionOptions {
