@@ -1,11 +1,11 @@
 [package]
 name = "mqtt-typed-client-core"
-version = "0.4.0"
+version = "0.5.0-rc.1"
 edition = "2024"
 rust-version.workspace = true
 description = "Type-safe async MQTT client core with automatic topic routing"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/holovskyi/mqtt-typed-client"
+repository = "https://github.com/thehouseisonfire/mqtt-typed-client-next"
 keywords = ["mqtt", "iot", "async", "typed", "client"]
 categories = ["network-programming", "asynchronous"]
 authors = ["Artem Holovskyi <artem.holovskyi@gmail.com>"]
@@ -83,7 +83,7 @@ postcard = { version = "1.2", optional = true, default-features = false, feature
 prost = { version = "0.14.6", optional = true }
 ron = { version = "0.12", optional = true }
 flexbuffers = { version = "26", optional = true }
-mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.1", features = ["rumqttc-next"] }
+mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.3.0-rc.1", features = ["rumqttc-next"] }
 
 # Dev-only: used by tests to exercise the `mqtt_topic` macro against core types.
 # Path-only (NO version) on purpose: cargo strips path-only dev-deps from the

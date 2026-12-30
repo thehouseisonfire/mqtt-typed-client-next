@@ -6,10 +6,8 @@ A **type-safe async MQTT client** built on [rumqttc-next](https://github.com/the
 
 **Automatic topic routing and subscription management** with **compile-time guarantees**
 
-[![CI](https://github.com/holovskyi/mqtt-typed-client/workflows/CI/badge.svg)](https://github.com/holovskyi/mqtt-typed-client/actions)
-[![Crates.io](https://img.shields.io/crates/v/mqtt-typed-client.svg)](https://crates.io/crates/mqtt-typed-client)
-[![Documentation](https://docs.rs/mqtt-typed-client/badge.svg)](https://docs.rs/mqtt-typed-client)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/holovskyi/mqtt-typed-client/blob/main/LICENSE-MIT)
+[![CI](https://github.com/thehouseisonfire/mqtt-typed-client-next/workflows/CI/badge.svg)](https://github.com/thehouseisonfire/mqtt-typed-client-next/actions)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/LICENSE-MIT)
 [![MSRV](https://img.shields.io/badge/MSRV-1.89.0-blue.svg)](https://blog.rust-lang.org/2025/08/07/Rust-1.89.0.html)
 
 </div>
@@ -79,11 +77,11 @@ The workspace requires Rust 1.89.0 or newer.
 
 ## Quick Start
 
-For this unreleased version, point Cargo at your local checkout.
+Pin the release candidate to its Git tag in your Cargo manifest.
 
 ```toml
 [dependencies]
-mqtt-typed-client = { path = "../mqtt-typed-client" }
+mqtt-typed-client = { git = "https://github.com/thehouseisonfire/mqtt-typed-client-next.git", tag = "v0.5.0-rc.1" }
 tokio = { version = "1", features = ["full"] }
 wincode = { version = "0.6.3", features = ["derive"] }
 ```
@@ -262,11 +260,11 @@ transport / decode). Scale a service across N instances by running each with
 `serve_shared("group", handler)` — MQTT 5 shared subscriptions load-balance
 requests across the group (requires a v5 connection). See
 `examples/011_rpc_request_response.rs` and `examples/015_rpc_serve_shared.rs`.
-More v5 is tracked in [docs/ROADMAP_v5.md](https://github.com/holovskyi/mqtt-typed-client/blob/main/docs/ROADMAP_v5.md).
+More v5 is tracked in [docs/ROADMAP_v5.md](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/docs/ROADMAP_v5.md).
 
 ## Examples
 
-See [examples/](https://github.com/holovskyi/mqtt-typed-client/tree/main/examples) - Complete usage examples with source code
+See [examples/](https://github.com/thehouseisonfire/mqtt-typed-client-next/tree/main/examples) - Complete usage examples with source code
 
 - `000_hello_world.rs` - Basic publish/subscribe with macros
 - `001_ping_pong.rs` - Multi-client communication
@@ -315,7 +313,7 @@ they need no feature flag:
 Enable additional (feature-gated) serializers:
 ```toml
 [dependencies]
-mqtt-typed-client = { path = "../mqtt-typed-client", features = ["messagepack", "cbor"] }
+mqtt-typed-client = { git = "https://github.com/thehouseisonfire/mqtt-typed-client-next.git", tag = "v0.5.0-rc.1", features = ["messagepack", "cbor"] }
 ```
 
 Custom serializers can be implemented by implementing the `MessageSerializer` trait.
@@ -454,7 +452,7 @@ let lwt = GreetingTopic::last_will_to(
 
 Parameter *reordering* (same set, different order) is not accepted yet — tracked in
 [#4](https://github.com/holovskyi/mqtt-typed-client/issues/4). See
-[`examples/007_custom_patterns.rs`](https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/007_custom_patterns.rs)
+[`examples/007_custom_patterns.rs`](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/examples/007_custom_patterns.rs)
 for a full runnable example.
 
 ## TLS and Transport
@@ -480,7 +478,7 @@ Both protocols remain available with defaults disabled. For example,
 a JSON client with macros and plain TCP needs only these features.
 
 ```toml
-mqtt-typed-client = { path = "../mqtt-typed-client", default-features = false, features = ["macros", "json"] }
+mqtt-typed-client = { git = "https://github.com/thehouseisonfire/mqtt-typed-client-next.git", tag = "v0.5.0-rc.1", default-features = false, features = ["macros", "json"] }
 ```
 
 The `unstable-backend-api` feature exposes `ConnectionOptions::backend_tweak`
@@ -505,7 +503,7 @@ ClientConfig::builder()
 # }
 ```
 
-See [`examples/004_hello_world_tls.rs`](https://github.com/holovskyi/mqtt-typed-client/blob/main/examples/004_hello_world_tls.rs) for a complete TLS example,
+See [`examples/004_hello_world_tls.rs`](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/examples/004_hello_world_tls.rs) for a complete TLS example,
 including loading a CA certificate from a PEM file.
 
 ## Advanced Usage: Low-Level API
@@ -572,7 +570,7 @@ topic_client.publish(&sensor_id, &data).await?;
 **Subscribing with routing:** see [The problem](#the-problem) above. The
 `eventloop.poll()` dispatch loop is replaced by per-topic typed subscribers.
 
-See also the [comparison with upstream rumqttc](https://github.com/holovskyi/mqtt-typed-client/blob/main/docs/COMPARISON_WITH_RUMQTTC.md)
+See also the [comparison with upstream rumqttc](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/docs/COMPARISON_WITH_RUMQTTC.md)
 
 ## Alternatives
 
@@ -588,8 +586,8 @@ See also the [comparison with upstream rumqttc](https://github.com/holovskyi/mqt
 
 This project is licensed under either of
 
- * Apache License, Version 2.0, ([LICENSE-APACHE](https://github.com/holovskyi/mqtt-typed-client/blob/main/LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
- * MIT license ([LICENSE-MIT](https://github.com/holovskyi/mqtt-typed-client/blob/main/LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+ * Apache License, Version 2.0, ([LICENSE-APACHE](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+ * MIT license ([LICENSE-MIT](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
 
@@ -603,7 +601,7 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
 
-See [CONTRIBUTING.md](https://github.com/holovskyi/mqtt-typed-client/blob/main/CONTRIBUTING.md) for detailed guidelines.
+See [CONTRIBUTING.md](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/CONTRIBUTING.md) for detailed guidelines.
 
 ## API Reference
 

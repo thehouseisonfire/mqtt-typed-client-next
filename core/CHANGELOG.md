@@ -5,11 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-This is the core crate of [`mqtt-typed-client`](https://crates.io/crates/mqtt-typed-client).
+This is the core crate of [`mqtt-typed-client`](https://github.com/thehouseisonfire/mqtt-typed-client-next).
 For the full, user-facing changelog see the
-[workspace CHANGELOG](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md).
+[workspace CHANGELOG](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/CHANGELOG.md).
 
 ## [Unreleased]
+
+## [0.5.0-rc.1] - 2026-12-29
 
 - Queued subscription setup survives a session reset. Late grants update
   the cached QoS, and closed registrations no longer cause retry conflicts.
@@ -31,7 +33,7 @@ For the full, user-facing changelog see the
 
 - **Breaking** — rumqttc-next handles MQTT 3.1.1 and MQTT 5 in every build.
   Remove backend selection features from your Cargo manifest. See the
-  [workspace changelog](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md) for the migration details.
+  [workspace changelog](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/CHANGELOG.md) for the migration details.
 
 ## [0.4.1] - 2026-07-27
 

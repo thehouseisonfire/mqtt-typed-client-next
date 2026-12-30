@@ -1,11 +1,11 @@
 [package]
 name = "mqtt-typed-client-macros"
-version = "0.4.0"
+version = "0.5.0-rc.1"
 edition = "2024"
 rust-version.workspace = true
 description = "Procedural macros for type-safe async MQTT client with automatic topic routing"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/holovskyi/mqtt-typed-client"
+repository = "https://github.com/thehouseisonfire/mqtt-typed-client-next"
 keywords = ["mqtt", "macros", "typed", "procedural"]
 categories = ["development-tools::procedural-macro-helpers"]
 authors = ["Artem Holovskyi <artem.holovskyi@gmail.com>"]
@@ -26,4 +26,4 @@ syn = "3.0"
 # Keep this requirement in step with `core/Cargo.toml`'s: a user's build can
 # resolve the two edges to different engine versions, and then patterns are
 # validated at expansion time by one engine and parsed at runtime by another.
-mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.2.0" }
+mqtt-topic-engine = { path = "../mqtt-topic-engine", version = "0.3.0-rc.1" }

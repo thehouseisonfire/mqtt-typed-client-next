@@ -1,12 +1,12 @@
 [package]
 name = "mqtt-topic-engine"
-version = "0.2.1"
+version = "0.3.0-rc.1"
 edition = "2021"
 rust-version.workspace = true
 
 description = "High-performance MQTT topic pattern matching and routing engine"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/holovskyi/mqtt-typed-client"
+repository = "https://github.com/thehouseisonfire/mqtt-typed-client-next"
 keywords = ["mqtt", "topic", "pattern", "matching", "routing"]
 categories = ["network-programming", "parser-implementations"]
 authors = ["Artem Holovskyi <artem.holovskyi@gmail.com>"]

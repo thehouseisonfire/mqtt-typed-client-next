@@ -6,9 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 This crate provides the procedural macros for
-[`mqtt-typed-client`](https://crates.io/crates/mqtt-typed-client). For the full,
+[`mqtt-typed-client`](https://github.com/thehouseisonfire/mqtt-typed-client-next). For the full,
 user-facing changelog see the
-[workspace CHANGELOG](https://github.com/holovskyi/mqtt-typed-client/blob/main/CHANGELOG.md).
+[workspace CHANGELOG](https://github.com/thehouseisonfire/mqtt-typed-client-next/blob/main/CHANGELOG.md).
+
+## [Unreleased]
+
+## [0.5.0-rc.1] - 2026-12-29
+
+- Generated RPC calls share one deadline across publishing and reply waiting.
+- The default binary serializer is now Wincode. Rust 1.89.0 is required.
 
 ## [0.4.0] - 2026-07-26
 
